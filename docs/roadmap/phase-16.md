@@ -1,8 +1,8 @@
 # Phase 16 Plan: Subdomains of a site
 
 > Scope: every site also answers on its subdomains, `https://<sub>.<name>.test`, with a certificate for them; accounts that may create databases; WordPress Multisite in `devid new` (D-065)
-> Verified against: 2026-11-28 (Devid 0.22.0, main c11bebd; `dns.rs`, `ca.rs`, `nginx.rs`, `caddy.rs`, `apache.rs`, `db.rs`)
-> Status: accepted 2026-11-28 (D-065): the owner chose this phase over a Linux desktop app and Windows ("Subdomain dulu") and took every recommendation ("Ya, ikuti semua"). Its answers are in "Owner's answers". **S1 done 2026-11-28** on the M1 and the Ubuntu VM (see "S1 results"). **S2 built 2026-11-28:** subdomains and their certificates on nginx, Caddy and Apache, checked on the M1 and in CI (see "S2 results"). **S3 built 2026-11-28:** accounts that may make databases, on MySQL and PostgreSQL in the CLI (see "S3 results"). **S4 built 2026-11-28:** `devid new wordpress --multisite subdomain|subdir`, served on nginx, Caddy and Apache (see "S4 results"). **S5 in progress 2026-11-28:** the TUI and the app built, with 0.23.0-rc.1 (see "S5 results"); the guide, the rc's checks and 0.23.0 follow.
+> Verified against: 2026-11-29 (Devid 0.23.0-rc.1 on the M1 and the Linux VMs; planned against Devid 0.22.0, main c11bebd; `dns.rs`, `ca.rs`, `nginx.rs`, `caddy.rs`, `apache.rs`, `db.rs`)
+> Status: accepted 2026-11-28 (D-065): the owner chose this phase over a Linux desktop app and Windows ("Subdomain dulu") and took every recommendation ("Ya, ikuti semua"). Its answers are in "Owner's answers". **S1 done 2026-11-28** on the M1 and the Ubuntu VM (see "S1 results"). **S2 built 2026-11-28:** subdomains and their certificates on nginx, Caddy and Apache, checked on the M1 and in CI (see "S2 results"). **S3 built 2026-11-28:** accounts that may make databases, on MySQL and PostgreSQL in the CLI (see "S3 results"). **S4 built 2026-11-28:** `devid new wordpress --multisite subdomain|subdir`, served on nginx, Caddy and Apache (see "S4 results"). **S5 done 2026-11-29:** the TUI and the app, 0.23.0-rc.1 on the M1 and the Linux VMs, the owner's try, and 0.23.0 (see "S5 results" and "rc.1 and 0.23.0").
 
 On 2026-11-26, Phase 15 left two things for later: WordPress Multisite (the owner said "ya nanti kamu catat") and a multi-tenant option for Laravel ("Ya, catat"). Both need the same serving, which Devid lacks: subdomains of a site and their certificates. Multi-tenant apps with one database per tenant also need an account that may create databases (`phase-15.md`, "Not in this phase"). On 2026-11-28 the owner chose this work as Phase 16. They asked for suggestions before any documentation, and this plan records the ones they accepted.
 
@@ -322,6 +322,31 @@ What changed is in the timeline record `docs/implementation-timeline/subdomains/
   - **The New project sheet:** WordPress shows PHP and Sites in one row. A first try had "Network in subfolders" and "Network on subdomains", which the third-width select cut ("Network on su…"), and a tool line that wrapped. The labels became In subfolders and On subdomains, and the tool line drops `--subdomains`. Create sent `multisite: "subdomain"`, and the ready view showed the Network row.
   - **Databases:** shop's line said "makes databases". Its menu offered "Stop making databases…", and the question sent `on: false`. New account with "May make databases" sent `create_databases: true`.
 - **Not checked yet:** the real app (WKWebView) and the owner's try, which come with the rc.
+
+## rc.1 and 0.23.0 (2026-11-29)
+
+- **The release:** the owner merged devid#170 and tagged `v0.23.0-rc.1`. Release run 46247025323 passed every job (both macOS builds, Linux, `arch-e2e`, publish). `devid-v0.23.0-rc.1` came out as a pre-release with 8 assets, each matching `checksums.txt`, and Latest stayed 0.22.0.
+- **The owner's M1** (owner: "Boleh"): `install.sh --gui --no-sudo` put the CLI and the app on 0.23.0-rc.1, and the daemon restarted.
+  - `devid doctor` said all good.
+  - **The eight sites' certificates were reissued once,** each with `<host>` and `*.<host>`.
+  - **Every site answered as before.** `erd-selfhost-local` was 502 before and after, from the app itself.
+  - **Subdomains:** `acme.bill-app.test`, `acme.erdbpro-saas.test` and `acme.devid-site.test` answered, and `a.b.bill-app.test` was refused.
+  - **DBngin's** MySQL and PostgreSQL were not touched.
+- **The Linux VMs,** one at a time. The script `vm-rc16.sh` installed rc.1, made a site and checked it and its subdomain over the real 443 with the system's CA store, made both kinds of WordPress network with a second site, and checked an account with `--create-databases`. Then Devid was uninstalled with `--purge --delete-databases`.
+
+  | | Ubuntu 24.04.5 | Arch Linux | CachyOS (fish) |
+  |---|---|---|---|
+  | `shop.test` and `acme.shop.test` | 200, same site | the same | the same |
+  | `a.b.shop.test` | refused | refused | refused |
+  | `--multisite subdomain`: `shop2.<name>.test` and its admin | made in 37 s; ok | 36 s; ok | 39 s; ok |
+  | `--multisite subdir`: `<name>.test/shop2/` and its admin | made in 17 s; ok | 17 s; ok | 18 s; ok |
+  | `--create-databases`: `tenant_t1` made and dropped, `other` refused | ok | ok | ok |
+  | After the uninstall | nothing left | systemd-resolved back off, as before | fish's `devid.fish` gone; resolved stays on, as before |
+
+  - **The VMs' addresses had moved:** Ubuntu to 192.168.1.7, Arch to 192.168.1.4. The M1 itself is now 192.168.1.6, where Arch used to be.
+  - **192.168.1.5 offered an unknown host key,** so nothing was sent there. Each VM was matched by its known SSH key.
+- **The owner's try** of the app on the M1: "Sudah, semua normal". The Subdomains row, the WordPress Sites select and the accounts' options all worked as built.
+- **0.23.0:** the version and the README come with this release. The guide's `/docs/subdomains` is devid-site#26, which merges after devid-site#25 (New project), with the roadmap's 0.23 entry.
 
 ## Milestones
 
