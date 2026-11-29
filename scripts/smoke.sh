@@ -56,11 +56,19 @@ case "$got" in
 esac
 
 # Subdomains (D-065): one level answers with a certificate that names it, checked against Devid's CA
-# (no -k); a deeper name gets no valid certificate and no site.
+# (no -k); a deeper name gets no valid certificate and no site. Right after a change, nginx's old
+# worker may still answer with the previous config, which does not know the site ("unrecognized
+# name"; 0.23.0's first release run failed so on Linux), so the subdomain must answer three times
+# in a row, as settle does below.
 subdomains() {
-  local server="$1" ca="$DEVID_HOME/ca/devid-ca.crt" got code
-  got="$(curl -fsS --cacert "$ca" --resolve acme.shop.test:28443:127.0.0.1 https://acme.shop.test:28443/ 2>&1 || true)"
-  case "$got" in "smoke "*) ;; *) echo "FAIL: acme.shop.test on $server: $got" >&2; exit 1 ;; esac
+  local server="$1" ca="$DEVID_HOME/ca/devid-ca.crt" got code n=0
+  for _ in $(seq 100); do
+    got="$(curl -fsS --cacert "$ca" --resolve acme.shop.test:28443:127.0.0.1 https://acme.shop.test:28443/ 2>&1 || true)"
+    case "$got" in "smoke "*) n=$((n + 1)) ;; *) n=0 ;; esac
+    [ "$n" -ge 3 ] && break
+    sleep 0.1
+  done
+  [ "$n" -ge 3 ] || { echo "FAIL: acme.shop.test on $server: $got" >&2; exit 1; }
   if curl -fsS -o /dev/null --cacert "$ca" --resolve a.b.shop.test:28443:127.0.0.1 https://a.b.shop.test:28443/ 2> /dev/null; then
     echo "FAIL: a.b.shop.test got a valid certificate on $server" >&2; exit 1
   fi
