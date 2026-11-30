@@ -1,8 +1,8 @@
 # Phase 16 Plan: Subdomains of a site
 
 > Scope: every site also answers on its subdomains, `https://<sub>.<name>.test`, with a certificate for them; accounts that may create databases; WordPress Multisite in `devid new` (D-065)
-> Verified against: 2026-11-29 (Devid 0.23.0-rc.1 on the M1 and the Linux VMs; planned against Devid 0.22.0, main c11bebd; `dns.rs`, `ca.rs`, `nginx.rs`, `caddy.rs`, `apache.rs`, `db.rs`)
-> Status: accepted 2026-11-28 (D-065): the owner chose this phase over a Linux desktop app and Windows ("Subdomain dulu") and took every recommendation ("Ya, ikuti semua"). Its answers are in "Owner's answers". **S1 done 2026-11-28** on the M1 and the Ubuntu VM (see "S1 results"). **S2 built 2026-11-28:** subdomains and their certificates on nginx, Caddy and Apache, checked on the M1 and in CI (see "S2 results"). **S3 built 2026-11-28:** accounts that may make databases, on MySQL and PostgreSQL in the CLI (see "S3 results"). **S4 built 2026-11-28:** `devid new wordpress --multisite subdomain|subdir`, served on nginx, Caddy and Apache (see "S4 results"). **S5 done 2026-11-29:** the TUI and the app, 0.23.0-rc.1 on the M1 and the Linux VMs, the owner's try, and 0.23.0 (see "S5 results" and "rc.1 and 0.23.0").
+> Verified against: 2026-11-30 (Devid 0.23.0-rc.1 on the M1 and the Linux VMs, and 0.23.0 on the M1; rc.1's release run 46247025323 and 0.23.0's release run 46260062377; main 06af2eb; planned against Devid 0.22.0, main c11bebd; `dns.rs`, `ca.rs`, `nginx.rs`, `caddy.rs`, `apache.rs`, `db.rs`)
+> Status: accepted 2026-11-28 (D-065): the owner chose this phase over a Linux desktop app and Windows ("Subdomain dulu") and took every recommendation ("Ya, ikuti semua"). Its answers are in "Owner's answers". **S1 done 2026-11-28** on the M1 and the Ubuntu VM (see "S1 results"). **S2 built 2026-11-28:** subdomains and their certificates on nginx, Caddy and Apache, checked on the M1 and in CI (see "S2 results"). **S3 built 2026-11-28:** accounts that may make databases, on MySQL and PostgreSQL in the CLI (see "S3 results"). **S4 built 2026-11-28:** `devid new wordpress --multisite subdomain|subdir`, served on nginx, Caddy and Apache (see "S4 results"). **S5 done 2026-11-29:** the TUI and the app, 0.23.0-rc.1 on the M1 and the Linux VMs, and the owner's try (see "S5 results" and "rc.1 and 0.23.0"). **Done 2026-11-29:** Devid 0.23.0 serves every site's subdomains with a certificate for them, lets MySQL and PostgreSQL accounts make databases, and makes WordPress networks (see "0.23.0").
 
 On 2026-11-26, Phase 15 left two things for later: WordPress Multisite (the owner said "ya nanti kamu catat") and a multi-tenant option for Laravel ("Ya, catat"). Both need the same serving, which Devid lacks: subdomains of a site and their certificates. Multi-tenant apps with one database per tenant also need an account that may create databases (`phase-15.md`, "Not in this phase"). On 2026-11-28 the owner chose this work as Phase 16. They asked for suggestions before any documentation, and this plan records the ones they accepted.
 
@@ -347,6 +347,19 @@ What changed is in the timeline record `docs/implementation-timeline/subdomains/
   - **192.168.1.5 offered an unknown host key,** so nothing was sent there. Each VM was matched by its known SSH key.
 - **The owner's try** of the app on the M1: "Sudah, semua normal". The Subdomains row, the WordPress Sites select and the accounts' options all worked as built.
 - **0.23.0:** the version and the README come with this release. The guide's `/docs/subdomains` is devid-site#26, which merges after devid-site#25 (New project), with the roadmap's 0.23 entry.
+
+## 0.23.0 (2026-11-29)
+
+- **Released:** the owner merged #171 (main 6621b14) and tagged `v0.23.0`. Release run 46260062377 needed two attempts:
+  - **The first failed** in `build-linux`. `scripts/smoke.sh` asked for `acme.shop.test` on nginx 9 ms after `shop.test` answered. An nginx worker from before the reload, whose config lacked the site, answered and refused the name (`tlsv1 unrecognized name`). S2's subdomain check asked once instead of waiting for the reload, and rc.1's run had passed it by timing alone. `arch-e2e` and publish were skipped, so nothing was published.
+  - **The second,** the owner's re-run of the failed jobs on the same commit, passed every job: both macOS builds, Linux, `arch-e2e` and publish.
+- **Published:** `devid-v0.23.0` in devid-binaries has been GitHub's Latest since 12:36 UTC, with 9 files. Each file listed in `checksums.txt` matches GitHub's digest, and `devid-latest` carries the release.
+- **The owner's M1:** the owner updated it from rc.1 to 0.23.0. `devid doctor` said all good, the eight sites and `acme.devid-site.test` answered as before, and DBngin's servers and the cloudflared tunnel kept running.
+- **The guide:** devid-site#25 (New project) merged on 2026-11-30, then devid-site#26: `/docs/subdomains` in English and Indonesian, and the roadmap's 0.23 entry, dated 29 November 2026.
+- **After the release (2026-11-30):**
+  - **#172:** `smoke.sh`'s subdomain check waits for three good answers in a row, as its `settle` already did for other sites.
+  - **#173:** main's CI after #172 (run 46328865119) failed in `db-e2e (ubuntu-24.04)`, where `psql` reached PostgreSQL while it was still starting up. The race is older than this phase: D-061 counted a database as running once its port and socket answered. PostgreSQL now also waits for `ready` in its `postmaster.pid` (`implementation-timeline/databases/2026-11-30-postgresql-ready.md`). Main's CI passed again on 06af2eb (run 46344963741).
+  - **The weekly template check** passed on 06af2eb (run 46423584829) on macOS and Ubuntu, both kinds of WordPress network included.
 
 ## Milestones
 

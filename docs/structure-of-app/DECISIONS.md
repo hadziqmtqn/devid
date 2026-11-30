@@ -1379,6 +1379,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Accounts:** the TUI's `m` and the app's checkbox and menu item let an account make databases.
   - **The app's labels:** the network labels are In subfolders and On subdomains, since longer ones were cut in the sheet's narrow select. 0.23.0-rc.1 follows (`phase-16.md`, "S5 results").
 - **rc.1 and 0.23.0 (2026-11-29):** the decision holds. 0.23.0-rc.1 passed on the owner's M1 (each site's certificate reissued once, subdomains answering, DBngin untouched) and on the Ubuntu, Arch and CachyOS VMs over the real 443 (subdomains, both kinds of WordPress network, an account that may make databases, a clean uninstall), and the owner's try of the app ("Sudah, semua normal"). 0.23.0 ships Phase 16; the guide's `/docs/subdomains` merges with it (`phase-16.md`, "rc.1 and 0.23.0").
+- **Released (2026-11-29):** 0.23.0, release run 46260062377, is GitHub's Latest, and `devid-latest` carries it. The run's first attempt failed in `scripts/smoke.sh`, whose subdomain check asked nginx once, right after a reload; the second attempt passed, and #172 makes the check wait (`phase-16.md`, "0.23.0").
 - **Not in this phase:** deeper subdomains, subdomains on a local port or through Share (D-037), a tenancy option in `devid new laravel`, MongoDB accounts that may create databases, and aliases.
 - **Plan:** `docs/roadmap/phase-16.md`, milestones S1 to S5, released as 0.23.0.
 - **Status:** accepted on 2026-11-28; S1 to S4 done on 2026-11-28; S5 done and released in 0.23.0 on 2026-11-29.
