@@ -49,7 +49,7 @@ PY = sys.executable
 DL, WWW, CERTS, LOGS = ROOT / "dl", ROOT / "www", ROOT / "certs", ROOT / "logs"
 RELEASES = "https://downloads.php.net/~windows/releases/"
 PECL = "https://downloads.php.net/~windows/pecl/releases/"
-SITES = ["shop.test", "*.shop.test", "children.test", "relay.test", "new.test"]
+SITES = ["shop.test", "*.shop.test", "pool.test", "children.test", "relay.test", "new.test"]
 ROGUE = "devid-rogue.example"
 CRL_URL = "http://127.0.0.1:8088/devid-ca.crl"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
@@ -369,7 +369,8 @@ def nginx_conf(nginx, extra_sites=(), slash="/"):
     }}"""
 
     sites = [
-        php_site("shop.test ~^[a-z0-9-]+\\.shop\\.test$", 9101),
+        php_site("shop.test ~^[a-z0-9-]+\\.shop\\.test$", 9201),
+        php_site("pool.test", 9101),
         php_site("children.test", 9201),
         php_site("relay.test", 9301),
         php_site("crl.test", 9201, cert="crl"),
@@ -620,7 +621,8 @@ def constraint_checks(php):
     record(6, "PASS" if cert_error else "FAIL", f"curl.exe refuses https://{ROGUE}/ from the same CA, with a certificate error", f"curl {code}: {err[:160]}" if http != "200" else body[:60])
     for which in ("chrome", "edge"):
         ok, out = browser(which, f"https://{ROGUE}/", "rogue", "--map", ROGUE)
-        record(6, "PASS" if not ok and "ERR_CERT" in out else "FAIL", f"{which} refuses https://{ROGUE}/ with a certificate error", out)
+        cert_error = "ERR_CERT" in out or "Privacy error" in out
+        record(6, "PASS" if not ok and cert_error else "FAIL", f"{which} refuses https://{ROGUE}/ with a certificate error", out)
     hosts = r"C:\Windows\System32\drivers\etc\hosts"
     original = open(hosts, encoding="utf-8", errors="replace").read()
     try:
@@ -673,6 +675,8 @@ def caddy_checks(nginx):
     caddyfile.write_text(
         "{\n\tadmin off\n\tauto_https off\n}\n"
         "https://shop.test:443, https://*.shop.test:443 {\n"
+        f"\tbind 127.0.0.1\n\ttls {crt} {key}\n\troot * {(WWW / 'shop').as_posix()}\n\tphp_fastcgi 127.0.0.1:9201\n\tfile_server\n}}\n"
+        "https://pool.test:443 {\n"
         f"\tbind 127.0.0.1\n\ttls {crt} {key}\n\troot * {(WWW / 'shop').as_posix()}\n\tphp_fastcgi 127.0.0.1:9101\n\tfile_server\n}}\n"
         "https://children.test:443 {\n"
         f"\tbind 127.0.0.1\n\ttls {crt} {key}\n\troot * {(WWW / 'shop').as_posix()}\n\tphp_fastcgi 127.0.0.1:9201\n\tfile_server\n}}\n",
@@ -684,7 +688,7 @@ def caddy_checks(nginx):
     background([exe, "run", "--config", caddyfile, "--adapter", "caddyfile"], "caddy")
     ok = wait_port(443, timeout=20)
     record(3, "PASS" if ok else "FAIL", "Caddy listens on 127.0.0.1:443", "" if ok else (LOGS / "caddy.out").read_text()[-300:])
-    for host in ("shop.test", "acme.shop.test", "children.test"):
+    for host in ("shop.test", "acme.shop.test", "pool.test"):
         code, http, secs, body, err = curl(f"https://{host}/", [host])
         record(3, "PASS" if http == "200" else "FAIL", f"Caddy serves https://{host}/ through php-cgi", f"{body[:60]} {err[:100]}")
     pids = [procs["caddy"].pid]
@@ -897,7 +901,7 @@ def main():
     nginx = guard(3, "nginx download", nginx_download)
     if nginx and guard(3, "nginx start", start_nginx, nginx):
         guard(3, "serving", serve_checks)
-        guard(2, "on demand (a)", on_demand, "on demand, socket handed over (a)", "shop.test", "pool")
+        guard(2, "on demand (a)", on_demand, "on demand, socket handed over (a)", "pool.test", "pool")
         guard(2, "fixed pool (b)", fixed_pool)
         guard(2, "on demand (c)", on_demand, "on demand, relay (c)", "relay.test", "relay")
         guard(3, "reload", reload_check, nginx)

@@ -14,6 +14,7 @@ The process puts itself in a kill-on-close job, so its php-cgi processes end wit
 is logged as `<monotonic seconds> <event> <php-cgi count>`.
 """
 
+import _winapi
 import os
 import select
 import socket
@@ -28,7 +29,8 @@ import winjob
 PHP_CGI, PORT, LOG = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 MAX = int(sys.argv[4]) if len(sys.argv) > 4 else 4
 IDLE = float(sys.argv[5]) if len(sys.argv) > 5 else 10.0
-INVALID_HANDLE_VALUE = -1
+# CreateProcess takes handles unsigned: -1 raised OverflowError in run 46533978044.
+INVALID_HANDLE_VALUE = _winapi.INVALID_HANDLE_VALUE
 
 job = winjob.kill_on_close_job()
 winjob.add_self(job)

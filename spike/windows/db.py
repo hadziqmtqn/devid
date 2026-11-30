@@ -145,11 +145,15 @@ def postgres():
 def pg_ctl_start(bin_, data):
     """pg_ctl start, run by an administrator: pg_ctl restarts itself under a restricted token."""
     log = LOGS / "pg_ctl.log"
-    r = run(
-        [str(bin_ / "pg_ctl.exe"), "start", "-D", str(data), "-o", "-p 5434 -c listen_addresses=127.0.0.1", "-l", str(log), "-w", "-t", "60"],
-        timeout=120,
-    )
-    record(9, "PASS" if r.returncode == 0 else "FAIL", "pg_ctl start, run by an administrator", tail(r.stdout + r.stderr, 160))
+    # No pipes: the server pg_ctl starts inherits them and keeps them open, which hung
+    # subprocess.run until the job's timeout in run 46533978044.
+    with open(LOGS / "pg_ctl.out", "w", encoding="utf-8") as out:
+        code = subprocess.run(
+            [str(bin_ / "pg_ctl.exe"), "start", "-D", str(data), "-o", "-p 5434 -c listen_addresses=127.0.0.1", "-l", str(log), "-w", "-t", "60"],
+            stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120,
+        ).returncode
+    said = (LOGS / "pg_ctl.out").read_text(errors="replace")
+    record(9, "PASS" if code == 0 else "FAIL", "pg_ctl start, run by an administrator", tail(said, 160))
     r = run([str(bin_ / "psql.exe"), "-h", "127.0.0.1", "-p", "5434", "-U", "postgres", "-At", "-c", "SELECT 1"])
     record(9, "PASS" if r.stdout.strip() == "1" else "FAIL", "psql reaches the pg_ctl-started server", r.stdout.strip() or tail(r.stderr))
     r = run([str(bin_ / "pg_ctl.exe"), "stop", "-D", str(data), "-m", "fast", "-w"], timeout=90)
