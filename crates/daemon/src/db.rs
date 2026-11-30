@@ -414,6 +414,8 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         // Its own socket shows that the server on the port is Devid's (D1: DBngin's MySQL could
         // hold a port), when the path fits.
         ready_file: sockets.then_some(sock),
+        // PostgreSQL listens on both while it still starts up, and turns connections away.
+        ready_in_pid_file: engine == Engine::Postgresql,
     }
 }
 
@@ -1070,6 +1072,7 @@ mod tests {
         assert!(a.contains("unix_socket_directories=/h/.devid/run") && a.contains("shared_buffers=32MB"), "{a}");
         assert_eq!(pg.pid_file, PathBuf::from("/h/.devid/data/postgresql-18/postmaster.pid"));
         assert_eq!(pg.stop_signal, libc::SIGINT, "PostgreSQL's fast shutdown");
+        assert!(pg.ready_in_pid_file && !mysql.ready_in_pid_file, "only PostgreSQL waits for its pid file");
 
         let mongo = spec(&p, Engine::Mongodb, "8.0", 27017);
         let a = args(&mongo).join(" ");

@@ -19,21 +19,22 @@ fn free_tcp_port() -> u16 {
 }
 
 /// Listens on its port and makes its socket like a database, writes its pid file, and on SIGTERM
-/// or SIGINT removes the socket and exits: perl <port> <socket or ""> <pid file or "">.
+/// or SIGINT removes the socket and exits: perl <port> <socket or ""> <pid file or ""> <state or "">.
+/// A state goes on the pid file's eighth line, as PostgreSQL's postmaster.pid has it.
 const SERVE: &str = r#"exec perl -MIO::Socket::INET -e '
-my ($port, $sock, $pidfile) = @ARGV;
+my ($port, $sock, $pidfile, $state) = @ARGV;
 my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1)
     or die "listen on $port: $!\n";
-if ($pidfile) { open(my $p, ">", $pidfile) or die; print $p "$$\n"; close $p; }
+if ($pidfile) { open(my $p, ">", $pidfile) or die; print $p "$$\n"; print $p "\n" x 6, "$state\n" if $state; close $p; }
 if ($sock) { open(my $f, ">", $sock) or die; close $f; }
 $SIG{TERM} = $SIG{INT} = sub { unlink $sock if $sock; exit 0 };
 while (1) { my $c = $s->accept; close $c if $c; }
-' "$port" "$sock" "$pidfile""#;
+' "$port" "$sock" "$pidfile" "$state""#;
 
-/// A fake server or client: `body` sets `port`, `sock` and `pidfile` from the arguments (or exits),
-/// then SERVE runs. Every call is logged to $DEVID_HOME/db-calls.log.
+/// A fake server or client: `body` sets `port`, `sock`, `pidfile` and `state` from the arguments (or
+/// exits), then SERVE runs. Every call is logged to $DEVID_HOME/db-calls.log.
 fn script(name: &str, body: &str) -> String {
-    format!("#!/bin/sh\necho \"{name} $*\" >> \"$DEVID_HOME/db-calls.log\"\nport=; sock=; pidfile=\n{body}\n")
+    format!("#!/bin/sh\necho \"{name} $*\" >> \"$DEVID_HOME/db-calls.log\"\nport=; sock=; pidfile=; state=\n{body}\n")
 }
 
 fn mysqld() -> String {
@@ -62,7 +63,7 @@ fn postgres() -> String {
                unix_socket_directories=*) dir=\"${{1#unix_socket_directories=}}\" ;;\n\
              esac; shift; done\n\
              [ -n \"$dir\" ] && sock=\"$dir/.s.PGSQL.$port\"\n\
-             pidfile=\"$data/postmaster.pid\"\n{SERVE}"
+             pidfile=\"$data/postmaster.pid\"; state=ready\n{SERVE}"
         ),
     )
 }

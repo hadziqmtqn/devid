@@ -342,6 +342,7 @@ pub fn spec(paths: &Paths) -> Spec {
         log: None,
         ready_port: None,
         ready_file: None,
+        ready_in_pid_file: false,
     }
 }
 
