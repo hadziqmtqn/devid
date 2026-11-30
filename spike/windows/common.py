@@ -61,9 +61,14 @@ def run(cmd, timeout=120, **kwargs):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace", **kwargs)
 
 
-def ps(script, timeout=120, shell="powershell"):
-    """Run a PowerShell script (Windows PowerShell 5.1 by default, `pwsh` for 7)."""
-    return run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], timeout=timeout)
+def ps(script, timeout=120, shell="powershell", env=None):
+    """Run a PowerShell script (Windows PowerShell 5.1 by default, `pwsh` for 7). Windows PowerShell
+    gets no PSModulePath: the one pwsh sets (the runner's shell) stops 5.1 loading its own modules,
+    such as Microsoft.PowerShell.Security, in run 46531834796."""
+    env = dict(env or os.environ)
+    if shell == "powershell":
+        env = {k: v for k, v in env.items() if k.upper() != "PSMODULEPATH"}
+    return run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], timeout=timeout, env=env)
 
 
 def get(url, timeout=60):
@@ -120,7 +125,7 @@ def unzip(archive, dest):
 def hrefs(url):
     """The href values of a page (directory listings, download pages)."""
     html = get(url).decode("utf-8", "replace")
-    return re.findall(r'href="([^"]+)"', html)
+    return re.findall(r"""href=["']([^"']+)["']""", html)
 
 
 def version_key(text):

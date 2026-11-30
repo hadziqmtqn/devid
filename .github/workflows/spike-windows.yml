@@ -47,7 +47,7 @@ jobs:
           name: w1-build
           path: |
             build.log
-            C:\w1\out
+            build-summary.md
 
   web:
     # Questions 1 to 6, 8 to 11 and 13: PHP, php-cgi on demand, nginx and Caddy, NRPT, the CA,

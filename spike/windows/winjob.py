@@ -57,6 +57,14 @@ def spawn_restricted(cmdline, cwd=None, output=None):
     )
     admins = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid, None)
     restricted = win32security.CreateRestrictedToken(token, DISABLE_MAX_PRIVILEGE, [(admins, 0)], None, None)
+    # An administrator's default DACL grants Administrators and SYSTEM only. With Administrators
+    # deny-only, the new process could not open its own objects and died silently (run
+    # 46531834796), so the user's SID joins the default DACL, as PostgreSQL's
+    # AddUserToTokenDacl does.
+    user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    dacl = win32security.GetTokenInformation(restricted, win32security.TokenDefaultDacl)
+    dacl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, user)
+    win32security.SetTokenInformation(restricted, win32security.TokenDefaultDacl, dacl)
     si = win32process.STARTUPINFO()
     inherit = False
     if output:
