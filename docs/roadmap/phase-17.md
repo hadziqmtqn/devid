@@ -1,0 +1,250 @@
+# Phase 17 Plan: Windows
+
+> Scope: Devid on Windows 11 x64 (the daemon, the CLI, the TUI and the desktop app), with `.test` DNS and its subdomains, HTTPS and ports 80/443 as on macOS and Linux (D-066)
+> Verified against: 2026-11-30 (Devid 0.23.0, main eff0157; `platform/`, `helper.rs`, `install.rs`, `php.rs`, `supervisor.rs`, `ondemand.rs`, `server.rs`, `db.rs`, `crates/gui`; the web sources in "What others do" and "Sources")
+> Status: accepted 2026-11-30 as a direction (D-066): Windows 11 x64 with the app, starting with a spike. The design under "Proposal" is Claude's; W1 tests it, and the owner confirms it with W1's results. The owner's words are in "Owner's answers".
+
+D-044 orders the platforms: Apple silicon, then Linux, then Windows. Linux shipped in 0.19.0 (Ubuntu) and 0.20.0 (Arch). On 2026-11-28 the owner put subdomains first (Phase 16, 0.23.0). On 2026-11-30 they asked whether Windows, the app included, could come next, and after Claude's answer said "Ya, tulis rencananya". The README and D-019 call Windows the largest platform effort: it needs its own PHP builds and has no php-fpm.
+
+## Where things stand (2026-11-30)
+
+- **Portable already:**
+  - The daemon's logic: site detection, the web servers' configs as text, the CA and certificates (rcgen with ring, no OpenSSL), the DNS responder, Mail, accounts, `devid new`'s jobs.
+  - The TUI: ratatui on crossterm, which supports Windows consoles.
+  - The app's interface, HTML and JavaScript in `crates/gui/ui`, and Tauri v2 (`wry`, `tray-icon`), which builds for Windows.
+- **Never built for Windows:** `libc` and `std::os::unix` appear in 20 files outside `platform/`, across the daemon, the CLI and the app. Nothing compiles for Windows today, and CI has no Windows job.
+- **Unix-only today:**
+
+  | Part | macOS and Linux (where) | Windows |
+  |---|---|---|
+  | The daemon's API | a Unix socket, `run/devid.sock` (`server.rs`, `protocol.rs`) | no Unix sockets in Rust's standard library |
+  | On-demand's wake | a Unix socket, `run/wake.sock`, that the web server proxies to (`ondemand.rs`, each server's `site_body`) | nginx for Windows has no Unix sockets |
+  | PHP | one php-fpm master per version on a Unix socket, `pm = ondemand`, 4 children, 10 s idle (`php.rs`) | no php-fpm |
+  | Child processes | `pre_exec` hooks (`setsid`, signal masks); stop and reload with SIGTERM, SIGINT, SIGHUP and SIGKILL (`supervisor.rs`, `commands.rs`, `db.rs`, `webserver.rs`, `server.rs`) | no POSIX signals or process groups |
+  | `.test` DNS | `/etc/resolver/test` on macOS, systemd-resolved on Linux, both to Devid's DNS on port 53535 (`helper.rs`, `platform/`) | neither exists |
+  | Ports 80/443 | a pf anchor or an nftables table redirects them to 8088/8443 (`helper.rs`, `platform/`) | no low-port privilege to work around |
+  | CA trust | the System keychain; the system store plus NSS (`platform/`) | the Windows certificate store |
+  | Start at login | a LaunchAgent; a systemd user unit (`platform/`) | neither exists |
+  | PATH | a line in the shell's startup files (`install.rs`, D-053) | the user's `Path` in the registry |
+  | Terminal commands | hard links to `devid` in `~/.devid/bin`, run by name (`cli/src/shim.rs`) | the same idea works with `.exe` names |
+  | On-demand's open-connection check | libproc; `/proc` (`platform/`) | neither exists |
+  | The home | `$HOME`, else the password database (`paths.rs`) | `%USERPROFILE%` |
+  | Runtime | PHP, its extensions and nginx built on macOS and Linux runners; Caddy and Mailpit mirrored; manifest keys `x86_64`, `arm64`, `linux-x86_64`, `linux-arm64` (devid-binaries, `releases.rs`) | no builds |
+  | Databases | D-058's builds in `db-latest`, for macOS and Linux (`db.rs`) | no builds |
+  | Apache | macOS's own httpd; not on Linux yet (`apache.rs`, `platform::unavailable_server`) | no system httpd |
+  | Install and update | `install.sh`; `devid-darwin-*`, `devid-linux-x86_64`, `Devid-darwin-*.zip` (`setup.rs`, `releases.rs`) | no installer |
+  | The app | WKWebView; NSUserNotification (D-050); an `osascript` folder picker; terminals found in the app folders; the Dock and menu-bar modes and the title bar (`crates/gui`) | WebView2 and the notification area |
+
+## What others do (2026-11-30)
+
+Most tools on Windows write each site's name into the hosts file, which holds exact names only. None of the four below documents wildcard subdomains there.
+
+- **Laravel Herd for Windows:**
+  - a HerdHelper Windows service, installed with admin rights, writes each name into the hosts file;
+  - php-cgi per PHP version, behind nginx;
+  - its troubleshooting page names IIS or Apache on port 80/443 as a reason nginx does not start.
+  - Sources: https://herd.laravel.com/docs/windows/troubleshooting/common-issues and https://herd.laravel.com/docs/windows/sites/workspaces
+- **Laragon:**
+  - writes the hosts file itself, and asks to run as administrator when it cannot;
+  - its public config runs php-cgi on 127.0.0.1:9001 for nginx, with more processes through `Upstream=N`, and mod_fcgid for Apache;
+  - version 7 is paid.
+  - Sources: https://laragon.org/docs/pretty-urls and https://github.com/leokhoa/laragon
+- **ServBay for Windows** (since June 2025): hosts entries, since its dnsmasq features are macOS-only; nginx, Apache and Caddy (https://support.servbay.com/getting-started/windows-release-notes).
+- **Local (WordPress):** a router on port 80 and hosts entries, which need admin rights. Without them, a site gets no HTTPS (https://localwp.com/help-docs/router-mode/).
+- **Two that resolve wildcards:**
+  - the community Valet port for Windows runs Acrylic DNS Proxy (https://github.com/cretueusebiu/valet-windows);
+  - a Docker-based dev tool documents an NRPT rule, `Add-DnsClientNrptRule -Namespace ".test" -NameServers "127.0.0.1"`, pointing at its own dnsmasq (https://rewardenv.readthedocs.io/en/latest/configuration/automatic-dns-resolution.html).
+
+So D-065's subdomains on Windows need a DNS route for all of `.test`, which most of these tools do not have.
+
+## Ground rules
+
+- **Where it is tested (D-013):**
+  - **GitHub's Windows runners,** for CI and most of the spike. They run as an administrator without prompts, so the elevated step runs for real there, and they carry Chrome, Edge and Firefox.
+  - **A Windows 11 x64 VM** in Parallels on the owner's old Intel Mac, beside the Linux VMs. The owner sets it up and turns on Windows' OpenSSH server, and Claude reaches it over SSH. What needs the screen, such as the UAC prompt, the notification area and the app, is checked by the owner in the VM's desktop.
+  - It runs on the old Mac, so D-013's rule against a VM on the owner's M1 still holds.
+- **The owner's M1 stays as it is:** nothing in this phase installs anything or changes a setting there. It has 8 GB of RAM (D-052).
+- **Admin rights:** Claude asks before any step that needs them, as CLAUDE.md requires, and never types a password.
+- **Same model as macOS and Linux:**
+  - One elevated step at setup, which `devid uninstall` undoes.
+  - Everything else runs as the user, in `%USERPROFILE%\.devid`.
+  - The CA stays name-constrained to `.test`, so trusting it vouches for no real domain.
+- **Resources:** idle cost is measured as on macOS: the daemon, the web server, and PHP with no request in progress. Windows gets no resident process that macOS does not have.
+- **One interface (D-013, D-019):** OS-specific code goes into `platform/windows.rs`, beside `macos.rs` and `linux.rs`, and builds on every system with only the OS calls behind `cfg`. The Unix-only code outside `platform/` moves behind small helpers with a Unix and a Windows side. The clients only show what the daemon says (D-012).
+- **Builds:** Windows binaries are built on GitHub's Windows runners, never on the M1 or the VM.
+
+## Proposal (D-066)
+
+- **Target:** Windows 11 x64, versions 25H2 and 26H2. Windows 10 and arm64 are not in this phase (see "Not in this phase").
+- **Interfaces:** the CLI, the TUI and the desktop app. The owner asked for the app with Windows, and on Windows it needs only WebView2, which Windows 11 has.
+- **Web servers:** nginx (the default, D-015) and Caddy. Apache waits, as on Linux.
+  - nginx's own page calls its Windows build a beta: it uses `select()` or `poll()`, and only one worker does any work. That is enough for one developer's sites, and Herd for Windows runs nginx too.
+  - `nginx -s reload` works on Windows. Caddy already restarts on a config change, since Devid runs it with its admin API off.
+- **The elevated step** (`devid helper apply`, once, at setup; W1 confirms each part):
+  - **DNS:** an NRPT rule sends `.test` names, and nothing else, to Devid's DNS on `127.0.0.1`. A rule takes addresses only, no port, so on Windows Devid's DNS listens on `127.0.0.1:53`, over UDP and TCP, and setup flushes the DNS cache. One rule for `.test` covers every name under it, D-065's subdomains included.
+    - Once any NRPT rule exists, Chrome and Edge leave their own DNS client for the system's, and Firefox turns off its automatic DNS over HTTPS.
+    - Rules from a domain's Group Policy replace local ones, so `devid doctor` reads the effective policy (`Get-DnsClientNrptPolicy -Effective`).
+  - **CA:** the Devid CA goes into the machine's Root store. The step runs elevated anyway, and the user's Root store asks for a confirmation for each certificate. Chrome and Edge, whose own verifier enforces a root's name constraints since version 128, Firefox since 120, and Node with `--use-system-ca` read both stores.
+  - **Ports:** nothing to set. Windows has no privileged ports, so the web server listens on `127.0.0.1:80` and `:443` itself, as the user, and a listener on loopback alone raises no firewall prompt. Setup and `devid doctor` name whatever already holds 53, 80 or 443: HTTP.sys shows as PID 4 (IIS, BranchCache), and ICS holds UDP 53 while WSL2 runs in NAT mode.
+- **As the user:**
+  - **The home:** `%USERPROFILE%\.devid`, the same layout as `~/.devid`.
+  - **Start at logon:** a Task Scheduler task at the user's logon, which needs no admin rights and no password. The defaults stop a task after 72 hours and on battery, so Devid's task turns both off. The daemon runs without a console window; W1 picks between a windowless entry point and a console allocation policy in the manifest.
+  - **The daemon's API:** a named pipe that only the user can open, in place of `run/devid.sock`. Windows' default access list lets every local user read a pipe, so Devid's names only the user. Devid also creates it as the first instance, so no other process can take the name, and refuses remote clients.
+  - **PATH:** Devid's `bin` folder in the user's `Path` in the registry. Devid writes the value itself, keeps it `REG_EXPAND_SZ`, and broadcasts `WM_SETTINGCHANGE`; .NET's `SetEnvironmentVariable` is reported to turn the value into `REG_SZ`. New terminals pick it up, open ones do not, as on macOS.
+  - **Terminal commands:** hard links to `devid.exe` named `php.exe`, `composer.exe`, `wp.exe` and the rest, run by name as on macOS (`cli/src/shim.rs`). No `.bat` or `.cmd` files.
+- **PHP:**
+  - **Builds:** the PHP project's own NTS x64 builds, mirrored in devid-binaries. They hold `php-cgi.exe` and load DLL extensions, so Xdebug and the extension catalog keep working (D-008, D-021).
+    - The current builds, all of 2026-11-19: 8.3.37 (VS16), 8.4.28 (VS17), 8.5.13 (VS17) and 8.6.0 (VS18).
+    - They need the Visual C++ runtime. W1 checks whether its DLLs can sit beside `php.exe`, so that setup installs nothing system-wide.
+    - **Not chosen, static-php-cli:** its 3.0.0, released on 2026-11-30, builds cli and micro on Windows, and its cgi there is untested. A static `php.exe` cannot load DLLs, so it could never load Xdebug or a catalog extension.
+  - **Extensions:** the catalog from the DLLs that the PHP Foundation's `php-windows-builder` publishes for more than 100 extensions, and Xdebug from xdebug.org. Xdebug and imagick have no 8.6 DLL yet.
+  - **On demand,** as `pm = ondemand` is elsewhere: no php-cgi while a version gets no request, up to 4 processes under load, stopped after 10 s idle. W1 picks how:
+    - the daemon holds each version's port and starts php-cgi on the first connection, handing the listening socket over as its standard input, the way php-cgi's own parent starts its children (php-src's `cgi_main.c`);
+    - php-cgi's own `PHP_FCGI_CHILDREN`, supported on Windows since PHP 7.1: a fixed pool with no idle stop, so the daemon would start and stop the whole pool;
+    - a FastCGI relay in the daemon.
+  - **The web server reaches PHP over TCP** on `127.0.0.1`, one port per version, since nginx for Windows has no Unix sockets.
+- **Child processes:** a job object holds every child, so they all stop with the daemon, even when it is killed.
+  - **Stops and reloads:** each server's own command. `nginx -s quit` and `-s reload` set named events; MySQL has `mysqladmin shutdown`; PostgreSQL has `pg_ctl stop`, fast by default; MongoDB has its `shutdown` command, since `mongod --shutdown` is Linux-only. Console control events reach only processes on the caller's console, so they are not the general way.
+  - **User commands (D-036)** run through `cmd /c`, as npm runs its scripts on Windows, in a job of their own and without a console window.
+- **On-demand dev servers (D-054):** the wake endpoint moves from `run/wake.sock` to a port on `127.0.0.1`. On-demand's open-connection check reads the TCP table with each connection's owning process (`GetExtendedTcpTable`) and matches it with the processes in the command's job, as libproc and `/proc` do.
+- **Binaries in devid-binaries,** each with a `windows-x86_64` key, which no Devid on macOS or Linux looks up:
+  - mirrors of PHP, nginx (1.30.8, nginx.org's Windows zip), Caddy (`windows_amd64`) and Mailpit (`windows-amd64`);
+  - in `db-latest`, the official Windows archives of MySQL (8.4 LTS and 9.7 LTS, "ZIP Archive") and MongoDB 8.0, mirrored as D-058 mirrors them for macOS and Linux, and EDB's binaries zip of PostgreSQL 17 and 18, which devid-binaries builds from source elsewhere;
+  - Share (D-037) uses the user's own cloudflared, as on macOS; Cloudflare publishes `cloudflared-windows-amd64.exe`.
+- **Install and update:**
+  - `install.ps1`, run from PowerShell, as `install.sh` is from a shell; `devid-windows-x86_64.exe` and the app's zip.
+  - Self-update renames the running `devid.exe` aside before putting the new one in its place, since Windows cannot overwrite a running program.
+- **The app:**
+  - WebView2, an icon in the notification area, and the window closing to it, as the menu-bar icon does on macOS;
+  - Windows' own folder dialog in place of `osascript`;
+  - Open in Terminal: Windows Terminal, else PowerShell;
+  - Explorer in place of Finder, and Windows wording wherever the text names macOS;
+  - notifications, which Windows shows only for an app whose Start menu shortcut carries its AppUserModelID, so `install.ps1 --gui` makes that shortcut;
+  - **its idle RAM,** which W1 measures. A third-party benchmark puts an empty Tauri app on Windows near 312 MB with WebView2's processes. If the webview stays alive behind the notification-area icon, the app closes it with the window.
+- **Signing:** none at first, as on macOS (D-010).
+  - Windows' curl and PowerShell write no Mark of the Web on what they download, so SmartScreen's download check does not run on what `install.ps1` fetches. Windows PowerShell 5.1 needs `-UseBasicParsing` since its updates of December 2025.
+  - Smart App Control checks the signature of every program, downloaded or not. Where it is on, an unsigned `devid.exe` may not run; W1 checks.
+  - If signing is needed, SignPath Foundation signs open-source releases built on CI for free, with itself as the publisher; Devid's AGPL is an OSI license. Microsoft's Artifact Signing takes individuals from the US and Canada only, and EV certificates no longer skip SmartScreen. The owner decides.
+- **Not chosen:**
+  - **The hosts file,** as Herd, Laragon and ServBay use it: it holds exact names, so D-065's subdomains would not resolve, and every new site would need admin rights.
+  - **Acrylic DNS Proxy:** a third-party program that replaces the system's DNS route, more than Devid needs for one suffix.
+  - **A Windows service running as SYSTEM:** the daemon works in the user's folders and starts the user's commands, so it runs as the user, as on macOS and Linux.
+  - **WSL:** a VM (D-001).
+
+## W1: what the spike must answer
+
+On GitHub's Windows runners (Windows Server 2025), except where a question names the VM. W1 can start on the runners before the VM is ready.
+
+1. **PHP's builds:** do the official NTS x64 builds of 8.4 and 8.6 run `php-cgi.exe` on the VM with the Visual C++ runtime's DLLs beside it and no runtime installed? Do Xdebug's DLL and two catalog DLLs (apcu, imagick) load?
+2. **PHP on demand:** the daemon holds a version's port and hands the listening socket to php-cgi as its standard input, as php-cgi's own parent does for its children.
+   - Does that give no process while idle, up to 4 at once, and a stop after 10 s idle?
+   - Compare it with `PHP_FCGI_CHILDREN` and with a relay: the first request's delay, RAM with 0 and 4 processes, and 4 requests at once, behind nginx and Caddy.
+3. **nginx and Caddy:** do nginx 1.30.8 from nginx.org and Caddy's Windows build serve a site over HTTPS on `127.0.0.1:443` with Devid's configs and drive-letter paths? Does `nginx -s reload` add a site without dropping a request in progress?
+4. **DNS,** with the NRPT rule and Devid's DNS on `127.0.0.1:53`:
+   - Do `Resolve-DnsName`, curl.exe, Edge, Chrome and Firefox reach `<site>.test` and `<sub>.<site>.test`, while every other name keeps its normal route? (the VM for the browsers)
+   - Does the negative cache hide a site added after a failed lookup, and for how long?
+   - What does Firefox do in its "max protection" DNS over HTTPS mode?
+5. **Ports** (the VM):
+   - Can the user's process listen on `127.0.0.1:53`, `:80` and `:443` without admin rights and without a firewall prompt?
+   - What happens with WSL2 in NAT mode (ICS on UDP 53) and in mirrored mode, with Hyper-V's excluded port ranges, and with IIS or BranchCache on 80?
+   - If `127.0.0.1:53` is taken, does `::1` work as the rule's address?
+6. **CA,** in the machine's Root store:
+   - Do Edge, Chrome, Firefox, curl.exe (Schannel) and PHP's curl reach a site?
+   - Is the `.test` name constraint enforced? Microsoft does not document it for CryptoAPI.
+   - Does adding the CA show any prompt?
+7. **The daemon's start** (the VM): does the logon task start the daemon without a console window, keep it running on battery, and bring it back after a reboot and login? What happens at sign-out?
+8. **The named pipe:** with its own access list, is another local user kept out? Does the CLI's request and answer format work unchanged over it?
+9. **Child processes:** does the job object take every child down when the daemon is killed? Do MySQL, PostgreSQL and MongoDB stop cleanly with their own commands?
+10. **On-demand's check:** does `GetExtendedTcpTable` find a dev server's open HMR connection among the processes of a job?
+11. **Install and signing** (the VM): does `install.ps1`, run from Windows PowerShell 5.1 and from PowerShell 7, install Devid without admin rights? With Smart App Control on, do the unsigned `devid.exe`, `php-cgi.exe` and `nginx.exe` run?
+12. **The app** (the VM):
+    - Does it start in the notification area, show a notification through its Start menu shortcut, and open Windows Terminal and Explorer?
+    - How much RAM does it hold with its window open, and after the window closes?
+13. **Idle cost:** the daemon, nginx, and no php-cgi, measured as on macOS.
+14. **Devid's own build:** which files fail to compile for `x86_64-pc-windows-msvc` today, to size W3.
+
+## Sources (2026-11-30)
+
+- **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule
+- **Chromium and NRPT:** https://chromium.googlesource.com/chromium/src/+/main/net/dns/public/win_dns_system_settings.cc
+- **Firefox and NRPT:** https://wiki.mozilla.org/Security/DNS_Over_HTTPS/Heuristics
+- **Ports:**
+  - https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse
+  - https://learn.microsoft.com/en-us/windows/wsl/wsl-config
+- **Root stores:**
+  - https://learn.microsoft.com/en-us/windows/win32/seccrypto/managing-certificates-with-certificate-stores
+  - https://chromium.googlesource.com/chromium/src/+/main/net/data/ssl/chrome_root_store/faq.md
+  - https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/enforcelocalanchorconstraintsenabled
+  - https://bugzilla.mozilla.org/show_bug.cgi?id=1848815
+  - https://nodejs.org/api/cli.html
+- **PHP:**
+  - https://www.php.net/downloads.php?os=windows
+  - https://www.php.net/manual/en/migration71.windows-support.php
+  - https://github.com/php/php-src/blob/master/sapi/cgi/cgi_main.c
+  - https://thephp.foundation/blog/2026/06/26/maintaining-php-build-infrastructure-for-windows-tooling-for-builds-and-security-updates/
+  - https://xdebug.org/download
+- **static-php-cli:** https://static-php.dev/en/guide/sapi-reference.html, https://static-php.dev/en/guide/extensions.html and https://github.com/crazywhalecc/static-php-cli/releases/tag/3.0.0
+- **nginx for Windows:** https://nginx.org/en/docs/windows.html
+- **Caddy:** https://caddyserver.com/docs/running
+- **Databases:**
+  - https://dev.mysql.com/downloads/mysql/8.4.html
+  - https://www.enterprisedb.com/download-postgresql-binaries
+  - https://www.mongodb.com/docs/manual/tutorial/manage-mongodb-processes/
+- **Named pipes:** https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights
+- **Logon tasks:**
+  - https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tsch/d90eccec-83e9-450c-b144-17633c47be9a
+  - https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings
+  - https://learn.microsoft.com/en-us/windows/console/console-allocation-policy
+- **Process control:** https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent
+- **PATH:** https://learn.microsoft.com/en-us/dotnet/api/system.environment.setenvironmentvariable
+- **Signing:**
+  - https://textslashplain.com/2016/04/04/downloads-and-the-mark-of-the-web/
+  - https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation
+  - https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart
+  - https://signpath.org/terms
+  - https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options
+- **Tauri on Windows:**
+  - https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
+  - https://v2.tauri.app/plugin/notification/
+  - https://github.com/Elanis/web-to-desktop-framework-comparison
+- **Windows versions:**
+  - https://www.microsoft.com/en-us/windows/extended-security-updates
+  - https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information
+
+## Milestones
+
+| # | Milestone | Done when |
+|---|---|---|
+| W1 | **Spike** on GitHub's Windows runners and the VM | the answers to "W1: what the spike must answer" are in this doc, and D-066 is confirmed or changed to match them |
+| W2 | **Runtime for Windows** (devid-binaries): PHP 8.3–8.6 from the PHP project's NTS builds, and the catalog's DLLs that exist for them; nginx, Caddy and Mailpit; MySQL, PostgreSQL and MongoDB; `windows-x86_64` entries in both manifests | a runtime release and `db-latest` hold Windows builds, and Devid 0.23 on macOS and Linux still updates from them |
+| W3 | **Daemon on Windows:** the workspace builds; the platform interface's Windows side (the elevated step, the logon start, PATH, browser trust); the named pipe; the child processes; the PHP pool; the wake port; `devid doctor` | clippy and the tests pass on a Windows runner; on a runner, `devid setup` serves a site and a subdomain at `https://<site>.test` (curl and headless Chrome and Edge), and `devid uninstall` removes what setup added |
+| W4 | **Install, update and CI:** `install.ps1` and self-update on Windows; a Windows build in `release.yml`; `scripts/windows-e2e.ps1` in CI, with Mail, a database, `devid new` and on-demand | a dry run builds macOS, Linux and Windows and passes the smoke tests on each |
+| W5 | **The app on Windows:** WebView2, the notification area, notifications, the folder dialog, Open in Terminal, Explorer, start at login, and Windows wording in the app's text | the app's checks pass on the VM, and the owner has tried it there |
+| W6 | **Docs and release 0.24.0:** README, CONTRIBUTING, CLAUDE.md's constraints, and the guide's requirements and install pages in English and Indonesian | released after an rc on the VM: install from `install.ps1`, setup, a site and its subdomain in Edge, Chrome and Firefox, a reboot, self-update and uninstall |
+
+W2 lands before W4, as it did for Linux: the runtime release first, then Devid.
+
+## Owner's answers (2026-11-30)
+
+- **The question:** "setelah ini, apakah sudah bisa masuk ke Windows app + desktop?"
+- **Claude's answer:** yes, once #174 merged. Windows is the largest effort so far:
+  - no php-fpm, so Devid needs its own php-cgi pool;
+  - Unix sockets and signals in 20 files outside `platform/`;
+  - NRPT for `.test`, which points at port 53 only, since a hosts file cannot hold D-065's wildcard;
+  - the Windows certificate store;
+  - Windows builds of every binary;
+  - the app's macOS-only code and wording;
+  - SmartScreen, without a code signing certificate.
+
+  Claude recommended Windows 11 x64 with the app as Phase 17, Windows 10 out, arm64 later, a spike first, and the Linux desktop app kept apart.
+- **The owner:** "Ya, tulis rencananya".
+
+## Not in this phase
+
+- **Windows 10:** out of support since 14 October 2025. Its paid consumer updates (ESU) run to 12 October 2027.
+- **Windows on Arm:** no arm64 builds. Whether the x64 builds run under emulation there is not tested.
+- **Apache on Windows,** as on Linux.
+- **The Linux desktop app:** on request (D-059), and kept apart from this phase.
+- **WSL:** neither Devid inside WSL nor sites on WSL's file system.
+- **A code signing certificate, MSI or MSIX packages, winget and Scoop:** the owner's call, after W1 shows what Smart App Control does.
+- **Windows-only PHP extensions,** such as `sqlsrv` and `pdo_sqlsrv`: on request.
