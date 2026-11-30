@@ -87,6 +87,10 @@ Implemented in M7:
   - `shortcut:` the first HTTPS vhost also answers unknown hosts.
 - **`Spec.stop_signal`:** the supervisor stops each service with its own graceful signal: SIGQUIT for php-fpm and nginx, SIGTERM for Caddy, Apache and Mailpit.
 - **`Spec.write_pid`:** for a service that writes no pid file of its own (Mailpit), the supervisor writes the child's pid to `pid_file`, so the next daemon can stop an orphan. Caddy writes none either and does not use it yet.
+- **Readiness of a database (D-061):** a database counts as starting, and `devid db start` waits, until it shows that it takes connections:
+  - `Spec.ready_port`: its port on 127.0.0.1 answers;
+  - `Spec.ready_file`: its own socket exists, so another program on the port never passes for it. The supervisor removes the socket before each start, so one left by a crash does not count;
+  - `Spec.ready_in_pid_file`, for PostgreSQL only: its `postmaster.pid` names the child and says `ready` on its eighth line, which is what `pg_ctl -w` waits for. PostgreSQL listens on its port and socket while it still starts up, and until then it answers "the database system is starting up" (2026-11-30, after a CI run's `psql` came 60 ms too early).
 - **Version probes** for `server install` time out after 5 s, so a wrong binary cannot hang the daemon.
 
 Implemented in Phase 5 R3:

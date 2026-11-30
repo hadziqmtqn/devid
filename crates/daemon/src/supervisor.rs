@@ -53,6 +53,18 @@ pub struct Spec {
     /// program on `ready_port` never counts as this service. Removed before each start, so a file
     /// left by a crash does not count either.
     pub ready_file: Option<PathBuf>,
+    /// PostgreSQL listens on its port and makes its socket while it still starts up, and until then
+    /// turns every connection away ("the database system is starting up"). With this set, the
+    /// service also counts as starting until `pid_file` names the child and says `ready` on its
+    /// eighth line, which is what `pg_ctl -w` waits for.
+    pub ready_in_pid_file: bool,
+}
+
+impl Spec {
+    /// Whether the service counts as starting until it shows that it takes connections.
+    fn waits(&self) -> bool {
+        self.ready_port.is_some() || self.ready_file.is_some() || self.ready_in_pid_file
+    }
 }
 
 struct Slot {
@@ -135,8 +147,7 @@ impl Supervisor {
         slots
             .iter()
             .map(|(name, s)| {
-                let waits = s.spec.ready_port.is_some() || s.spec.ready_file.is_some();
-                let ready = !waits || s.ready.load(Ordering::SeqCst);
+                let ready = !s.spec.waits() || s.ready.load(Ordering::SeqCst);
                 let state = if s.failed.load(Ordering::SeqCst) {
                     ProcState::Failed
                 } else {
@@ -190,7 +201,7 @@ fn watch(name: &str, slot: &Slot) {
         if slot.spec.write_pid {
             let _ = fs::write(&slot.spec.pid_file, child.id().to_string());
         }
-        let status = match slot.spec.ready_port.is_some() || slot.spec.ready_file.is_some() {
+        let status = match slot.spec.waits() {
             true => wait_ready(slot, &mut child),
             false => child.wait(),
         };
@@ -213,8 +224,8 @@ fn watch(name: &str, slot: &Slot) {
     }
 }
 
-/// Mark the service ready once its port answers and its ready file exists, unless it exits or is
-/// stopped first; then wait for it to exit.
+/// Mark the service ready once its port answers, its ready file exists and its pid file says ready
+/// (each when the spec asks for it), unless it exits or is stopped first; then wait for it to exit.
 fn wait_ready(slot: &Slot, child: &mut Child) -> io::Result<ExitStatus> {
     let spec = &slot.spec;
     loop {
@@ -224,7 +235,10 @@ fn wait_ready(slot: &Slot, child: &mut Child) -> io::Result<ExitStatus> {
         if slot.stop.load(Ordering::SeqCst) {
             break;
         }
-        if spec.ready_file.as_ref().is_none_or(|f| f.exists()) && spec.ready_port.is_none_or(crate::ports::in_use) {
+        if spec.ready_file.as_ref().is_none_or(|f| f.exists())
+            && spec.ready_port.is_none_or(crate::ports::in_use)
+            && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
+        {
             slot.ready.store(true, Ordering::SeqCst);
             break;
         }
@@ -288,6 +302,12 @@ pub(crate) fn keep_no_fds(cmd: &mut Command) {
 /// The pid on a pid file's first line.
 fn first_pid(text: &str) -> Option<i32> {
     text.lines().next()?.trim().parse().ok()
+}
+
+/// Whether PostgreSQL's postmaster.pid says that `pid` takes connections: its first line is the
+/// postmaster's pid, and its eighth is `starting`, `ready`, `standby` or `stopping`.
+fn says_ready(text: &str, pid: u32) -> bool {
+    first_pid(text) == Some(pid as i32) && text.lines().nth(7).is_some_and(|s| s.trim() == "ready")
 }
 
 /// Whether `pid` runs `spec`'s program. On Linux the executable's path says so (an updated binary
@@ -394,6 +414,7 @@ mod tests {
             log: None,
             ready_port: None,
             ready_file: None,
+            ready_in_pid_file: false,
         }
     }
 
@@ -459,6 +480,41 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// PostgreSQL answers on its port while it still starts up and turns connections away; it
+    /// counts as starting until its postmaster.pid names it and says `ready`.
+    #[test]
+    fn a_postgresql_server_counts_as_starting_until_its_pid_file_says_ready() {
+        let dir = std::env::temp_dir().join(format!("devid-supervisor-pg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut spec = sh(&format!("echo $$ > '{}'; exec sleep 30", dir.join("child").display()));
+        spec.ready_port = Some(listener.local_addr().unwrap().port());
+        spec.pid_file = dir.join("postmaster.pid");
+        spec.ready_in_pid_file = true;
+        let postmaster = |pid: &str, status: &str| {
+            let text =
+                format!("{pid}\n{}\n1700000000\n5432\n\n127.0.0.1\n  5432001    196608\n{status}\n", dir.display());
+            fs::write(dir.join("postmaster.pid"), text).unwrap();
+        };
+        // Left by a crash: a pid no system gives out.
+        postmaster("2147483646", "ready   ");
+        let sup = Supervisor::new();
+        sup.reconcile(&BTreeMap::from([("pg".to_string(), spec)]));
+        wait_until("the child's pid", || fs::read_to_string(dir.join("child")).is_ok_and(|t| t.ends_with('\n')));
+        let pid = fs::read_to_string(dir.join("child")).unwrap().trim().to_string();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(sup.state()["pg"], ProcState::Starting, "another postmaster's pid file does not count");
+        postmaster(&pid, "starting");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(sup.state()["pg"], ProcState::Starting, "the port answers, but it still starts up");
+        postmaster(&pid, "ready   ");
+        wait_until("running", || matches!(sup.state()["pg"], ProcState::Running(_)));
+        sup.stop_all();
+        drop(listener);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A service that ignores its stop signal is killed after its own stop timeout, and `state`
     /// answers while it stops.
     #[test]
@@ -495,5 +551,16 @@ mod tests {
         assert!(!runs_program(child.id() as i32, &spec), "another program's path");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// The eighth line of postmaster.pid, with an empty fifth when PostgreSQL has no socket.
+    #[test]
+    fn postgresql_says_ready_on_the_eighth_line_of_its_pid_file() {
+        let pg = |status: &str| format!("4242\n/data\n1700000000\n5433\n\n127.0.0.1\n  5433001    196608\n{status}\n");
+        assert!(says_ready(&pg("ready   "), 4242));
+        assert!(!says_ready(&pg("starting"), 4242), "still starting");
+        assert!(!says_ready(&pg("stopping"), 4242));
+        assert!(!says_ready(&pg("ready   "), 4343), "another postmaster's file");
+        assert!(!says_ready("4242\n/data\n1700000000\n5433\n", 4242), "no state yet");
     }
 }
