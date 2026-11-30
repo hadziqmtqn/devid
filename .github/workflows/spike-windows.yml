@@ -1,0 +1,95 @@
+name: Spike Windows (Phase 17 W1)
+
+# Phase 17 W1 (docs/roadmap/phase-17.md): answers the spike's questions on GitHub's Windows
+# runners, as far as a runner can. It runs only on spike/windows-* branches and publishes
+# nothing; the scripts are in spike/windows/. The VM's questions (a real desktop, UAC, Smart App
+# Control, the app) are not here.
+
+on:
+  push:
+    branches: ['spike/windows-**']
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  W1_ROOT: C:\w1
+
+jobs:
+  build:
+    # Question 14: what fails to compile for x86_64-pc-windows-msvc today.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo check on Windows
+        run: |
+          rustc --version
+          cargo check --workspace --all-targets --keep-going --message-format=short *> build.log
+          "cargo check exit code: $LASTEXITCODE"
+          Get-Content build.log -Tail 15
+          python spike/windows/build_summary.py build.log
+          exit 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: w1-build
+          path: |
+            build.log
+            C:\w1\out
+
+  web:
+    # Questions 1 to 6, 8 to 11 and 13: PHP, php-cgi on demand, nginx and Caddy, NRPT, the CA,
+    # ports, the named pipe, job objects, the TCP table and the Mark of the Web.
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Python packages
+        run: python -m pip install --quiet --disable-pip-version-check selenium pywin32 psutil cryptography pefile
+      - name: W1 checks
+        run: python spike/windows/web.py
+      - name: Logs
+        if: always()
+        run: |
+          Get-ChildItem C:\w1\logs -ErrorAction SilentlyContinue | ForEach-Object {
+            "== $($_.Name)"; Get-Content $_.FullName -Tail 20
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: w1-web
+          path: |
+            C:\w1\out
+            C:\w1\logs
+
+  db:
+    # Question 9 for MySQL, PostgreSQL and MongoDB, from their official Windows archives.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Python packages
+        run: python -m pip install --quiet --disable-pip-version-check pywin32 psutil pymongo pefile
+      - name: W1 checks
+        run: python spike/windows/db.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: w1-db
+          path: |
+            C:\w1\out
+            C:\w1\logs
