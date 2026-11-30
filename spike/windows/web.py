@@ -51,6 +51,7 @@ RELEASES = "https://downloads.php.net/~windows/releases/"
 PECL = "https://downloads.php.net/~windows/pecl/releases/"
 SITES = ["shop.test", "*.shop.test", "children.test", "relay.test", "new.test"]
 ROGUE = "devid-rogue.example"
+CRL_URL = "http://127.0.0.1:8088/devid-ca.crl"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 procs = {}
 state = {}
@@ -78,9 +79,15 @@ def stop(name):
         p.wait(10)
 
 
-def curl(url, hosts=(), *extra, timeout=40):
-    """(exit code, HTTP code, seconds, body, stderr) from Windows' own curl.exe (Schannel)."""
+def curl(url, hosts=(), *extra, timeout=40, revoke=False):
+    """(exit code, HTTP code, seconds, body, stderr) from Windows' own curl.exe (Schannel).
+
+    Schannel's revocation check fails for a leaf with no CRL or OCSP address
+    (CRYPT_E_NO_REVOCATION_CHECK, run 46531834796), so every check passes --ssl-no-revoke except
+    the ones about revocation (`revoke=True`)."""
     cmd = ["curl.exe", "-sS", "--max-time", "30", "-o", "-", "-w", "\n%{http_code} %{time_total}"]
+    if not revoke:
+        cmd.append("--ssl-no-revoke")
     for host in hosts:
         cmd += ["--resolve", f"{host}:443:127.0.0.1", "--resolve", f"{host}:80:127.0.0.1"]
     cmd += list(extra) + [url]
@@ -160,10 +167,11 @@ def install_php(series):
 
 
 def xdebug_url(series):
-    for h in hrefs("https://xdebug.org/download"):
-        name = h.rsplit("/", 1)[-1]
-        if name.endswith(".dll") and f"-{series}-" in name and "-nts-" in name and "x86_64" in name:
-            return h if h.startswith("http") else "https://xdebug.org" + h
+    html = get("https://xdebug.org/download").decode("utf-8", "replace")
+    for path in re.findall(r"/files/php_xdebug-[^\"'\s<>]+\.dll", html):
+        name = path.rsplit("/", 1)[-1]
+        if f"-{series}-" in name and "-nts-" in name and "x86_64" in name:
+            return "https://xdebug.org" + path
     return None
 
 
@@ -249,11 +257,15 @@ def certificates():
         )
         return key, cert
 
-    def leaf(ca_key, ca_cert, names, stem):
+    def leaf(ca_key, ca_cert, names, stem, crl=None):
         key = ec.generate_private_key(ec.SECP256R1())
         usage = x509.KeyUsage(True, False, False, False, False, False, False, False, False)
+        builder = x509.CertificateBuilder()
+        if crl:
+            point = x509.DistributionPoint([x509.UniformResourceIdentifier(crl)], None, None, None)
+            builder = builder.add_extension(x509.CRLDistributionPoints([point]), critical=False)
         cert = (
-            x509.CertificateBuilder()
+            builder
             .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
             .issuer_name(ca_cert.subject)
             .public_key(key.public_key())
@@ -276,6 +288,17 @@ def certificates():
     (CERTS / "ca.crt").write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
     leaf(ca_key, ca_cert, SITES, "shop")
     leaf(ca_key, ca_cert, [ROGUE], "rogue")
+    leaf(ca_key, ca_cert, ["crl.test"], "crl", crl=CRL_URL)
+    revoked = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(ca_cert.subject)
+        .last_update(now - datetime.timedelta(days=1))
+        .next_update(now + datetime.timedelta(days=30))
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.CRLNumber(1), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    (CERTS / "ca.crl").write_bytes(revoked.public_bytes(serialization.Encoding.DER))
     _, other = ca("Devid W1 spike CA, user store")
     (CERTS / "other-ca.crt").write_bytes(other.public_bytes(serialization.Encoding.PEM))
     record(6, "INFO", "a CA like ca.rs's (P-256, path length 0, permitted DNS `test`) and leaves", f"{SITES} and {ROGUE}")
@@ -349,6 +372,7 @@ def nginx_conf(nginx, extra_sites=(), slash="/"):
         php_site("shop.test ~^[a-z0-9-]+\\.shop\\.test$", 9101),
         php_site("children.test", 9201),
         php_site("relay.test", 9301),
+        php_site("crl.test", 9201, cert="crl"),
         f"""
     server {{
         listen 127.0.0.1:443 ssl;
@@ -372,8 +396,15 @@ http {{
     uwsgi_temp_path "{p(temp / 'uwsgi')}";
     scgi_temp_path "{p(temp / 'scgi')}";
     server {{
-        listen 127.0.0.1:80 default_server;
-        return 404;
+        listen 127.0.0.1:8088 default_server;
+        location = /devid-ca.crl {{
+            root "{p(CERTS)}";
+            try_files /ca.crl =404;
+            default_type application/pkix-crl;
+        }}
+        location / {{
+            return 404;
+        }}
     }}
     server {{
         listen 127.0.0.1:443 ssl default_server;
@@ -408,10 +439,13 @@ def serve_checks():
     code, http, secs, body, err = curl("https://shop.test/", ["shop.test"])
     ok = http == "200" and body.startswith("shop")
     detail = body[:80] if ok else f"curl {code} {err[:200]}"
-    record(3, "PASS" if ok else "FAIL", "https://shop.test/ through nginx, PHP on demand (curl.exe, Schannel)", detail)
-    if not ok:
-        code, http, _, body, err = curl("https://shop.test/", ["shop.test"], "--ssl-no-revoke")
-        record(6, "INFO", "the same with --ssl-no-revoke", f"curl {code} {http} {body[:60]} {err[:120]}")
+    record(3, "PASS" if ok else "FAIL", "https://shop.test/ through nginx, PHP on demand (curl.exe, Schannel, --ssl-no-revoke)", detail)
+    code, http, _, body, err = curl("https://shop.test/", ["shop.test"], revoke=True)
+    record(6, "INFO", "curl.exe's default revocation check, leaf with no CRL address", f"curl {code} HTTP {http} {err[:140]}")
+    code, http, _, body, err = curl("https://shop.test/", ["shop.test"], "--ssl-revoke-best-effort", revoke=True)
+    record(6, "INFO", "the same with --ssl-revoke-best-effort", f"curl {code} HTTP {http} {err[:140]}")
+    code, http, _, body, err = curl("https://crl.test/", ["crl.test"], revoke=True)
+    record(6, "PASS" if http == "200" else "FAIL", f"curl.exe's default revocation check, leaf naming a CRL at {CRL_URL}", f"curl {code} HTTP {http} {body[:40]} {err[:140]}")
     code, http, _, body, err = curl("https://acme.shop.test/", ["acme.shop.test"])
     record(3, "PASS" if http == "200" and "acme.shop.test" in body else "FAIL", "a subdomain, https://acme.shop.test/", body[:80] or err[:160])
     code, http, _, body, err = curl("https://a.b.shop.test/", ["a.b.shop.test"])
@@ -582,10 +616,11 @@ def constraint_checks(php):
     text = " ".join(r.stdout.split())
     record(6, "INFO", "certutil -verify on the shop.test leaf", text[-200:])
     code, http, _, body, err = curl(f"https://{ROGUE}/", [ROGUE])
-    record(6, "PASS" if http != "200" else "FAIL", f"curl.exe refuses https://{ROGUE}/ from the same CA", f"curl {code}: {err[:160]}" if http != "200" else body[:60])
+    cert_error = code in (35, 60) and any(m in err for m in ("CERT", "certificate", "SEC_E", "trust"))
+    record(6, "PASS" if cert_error else "FAIL", f"curl.exe refuses https://{ROGUE}/ from the same CA, with a certificate error", f"curl {code}: {err[:160]}" if http != "200" else body[:60])
     for which in ("chrome", "edge"):
         ok, out = browser(which, f"https://{ROGUE}/", "rogue", "--map", ROGUE)
-        record(6, "PASS" if not ok else "FAIL", f"{which} refuses https://{ROGUE}/ (name constraint)", out)
+        record(6, "PASS" if not ok and "ERR_CERT" in out else "FAIL", f"{which} refuses https://{ROGUE}/ with a certificate error", out)
     hosts = r"C:\Windows\System32\drivers\etc\hosts"
     original = open(hosts, encoding="utf-8", errors="replace").read()
     try:
@@ -593,7 +628,8 @@ def constraint_checks(php):
             f.write(f"\n127.0.0.1 {ROGUE}\n")
         ps("Clear-DnsClientCache")
         ok, out = browser("firefox", f"https://{ROGUE}/", "rogue")
-        record(6, "PASS" if not ok else "FAIL", f"firefox refuses https://{ROGUE}/ (name constraint)", out)
+        cert_error = any(m in out for m in ("Insecure", "SEC_ERROR", "nssFailure", "MOZILLA_PKIX"))
+        record(6, "PASS" if not ok and cert_error else "FAIL", f"firefox refuses https://{ROGUE}/ with a certificate error", out)
     finally:
         with open(hosts, "w", encoding="utf-8") as f:
             f.write(original)
@@ -662,18 +698,49 @@ def bind_as_user(name, *ports):
     out.unlink(missing_ok=True)
     cmd = f'"{PY}" "{HERE / "bindtest.py"}" "{out}" ' + " ".join(str(p) for p in ports)
     process, _ = winjob.spawn_restricted(cmd, output=LOGS / f"bind-{name}.log")
-    winjob.wait(process, 30)
+    ended = winjob.wait(process, 30)
     try:
         return json.loads(out.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"error": (LOGS / f"bind-{name}.log").read_text(errors="replace")[-300:]}
+        code = f"{winjob.exit_code(process):#x}" if ended else "still running"
+        return {"exit": code, "log": (LOGS / f"bind-{name}.log").read_text(errors="replace")[-300:]}
+
+
+def bind_as_admin(*ports):
+    out = OUT / "bind-admin.json"
+    run([PY, str(HERE / "bindtest.py"), str(out), *[str(p) for p in ports]])
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def port_checks():
     stop("dns")
     result = bind_as_user("free")
-    ok = result.get("admin") is False and all(result.get(k) == "ok" for k in ("tcp/80", "tcp/443", "tcp/53", "udp/53"))
-    record(5, "PASS" if ok else "FAIL", "without admin rights, a process listens on 127.0.0.1:80, :443 and :53 (TCP and UDP)", json.dumps(result))
+    ok = result.get("admin") is False and all(result.get(k) == "ok" for k in ("tcp/443", "tcp/53", "udp/53"))
+    record(5, "PASS" if ok else "FAIL", "without admin rights, a process listens on 127.0.0.1:443 and :53 (TCP and UDP)", json.dumps(result))
+    record(5, "INFO", "the same ports for an administrator", json.dumps(bind_as_admin()))
+
+
+def port80():
+    r = run(["netsh", "http", "show", "servicestate", "view=requestq"])
+    urls = sorted(set(re.findall(r"(https?://\S+)", r.stdout)))
+    record(5, "INFO", "HTTP.sys URLs before IIS (the System process, PID 4, holds :80)", ", ".join(urls[:8]) or "none")
+    r = run(["netsh", "int", "ipv4", "delete", "excludedportrange", "protocol=tcp", "startport=80", "numberofports=1"])
+    record(5, "INFO", "netsh int ipv4 delete excludedportrange for port 80", " ".join((r.stdout + r.stderr).split())[:160] or "done")
+    record(5, "INFO", "without admin rights, 127.0.0.1:80 after that", json.dumps(bind_as_user("no-exclusion", 80)))
+
+
+def conhost_check(cgi):
+    for label, flags in (("CREATE_NO_WINDOW", subprocess.CREATE_NO_WINDOW), ("DETACHED_PROCESS", subprocess.DETACHED_PROCESS)):
+        p = subprocess.Popen([str(cgi), "-n", "-b", "127.0.0.1:9401"], creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        serving = wait_port(9401, timeout=10)
+        try:
+            hosts = [c.pid for c in psutil.Process(p.pid).children() if c.name().lower() == "conhost.exe"]
+        except psutil.Error:
+            hosts = []
+        ws, _ = rss_mb(hosts)
+        record(13, "INFO", f"php-cgi started with {label}", f"{'serves' if serving else 'does not serve'}; conhost.exe children: {len(hosts)} ({ws} MB)")
+        p.kill()
+        p.wait(10)
 
 
 def iis_checks():
@@ -694,14 +761,24 @@ def iis_checks():
 
 # Q8: the named pipe.
 def pipe_checks():
+    import win32net
+    import win32netcon
+
     env = {**os.environ, "W1_PW": secrets.token_urlsafe(18) + "Aa1!"}
-    script = (
-        "$p = ConvertTo-SecureString $env:W1_PW -AsPlainText -Force; "
-        "New-LocalUser -Name w1user -Password $p -PasswordNeverExpires | Out-Null; "
-        "Add-LocalGroupMember -Group Users -Member w1user; 'created'"
+    win32net.NetUserAdd(
+        None,
+        1,
+        {
+            "name": "w1user",
+            "password": env["W1_PW"],
+            "priv": win32netcon.USER_PRIV_USER,
+            "home_dir": None,
+            "comment": "Devid W1 spike",
+            "flags": win32netcon.UF_SCRIPT | win32netcon.UF_DONT_EXPIRE_PASSWD,
+            "script_path": None,
+        },
     )
-    r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env)
-    record(8, "INFO", "a second local user, w1user, in Users", (r.stdout + r.stderr).strip()[:120])
+    record(8, "INFO", "a second local user, w1user, in Users (NetUserAdd)", "created")
     r = run([PY, str(HERE / "pipe_test.py"), "w1user", str(OUT / "pipes.json")], env=env, timeout=90)
     try:
         res = json.loads((OUT / "pipes.json").read_text(encoding="utf-8"))
@@ -830,6 +907,8 @@ def main():
         guard(6, "name constraint", constraint_checks, php84)
         guard(3, "Caddy", caddy_checks, nginx)
     guard(5, "ports", port_checks)
+    guard(5, "port 80", port80)
+    guard(13, "conhost", conhost_check, cgi)
     guard(8, "named pipe", pipe_checks)
     if nginx:
         guard(9, "job objects", job_checks, nginx, cgi)

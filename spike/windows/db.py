@@ -122,7 +122,14 @@ def postgres():
 
     ok = until(ready, 60)
     lines = pidfile.read_text().splitlines() if pidfile.exists() else []
-    record(9, "PASS" if ok else "FAIL", "postgres under a restricted token: postmaster.pid names it and says `ready` on line 8", " | ".join(lines[:8]))
+    detail = " | ".join(lines[:8])
+    if not ok:
+        ended = winjob.wait(process, 1)
+        detail += f" (process {'exited ' + format(winjob.exit_code(process), '#x') if ended else 'still running'}; log: {tail((LOGS / 'postgres.log').read_text(errors='replace'), 200)})"
+    record(9, "PASS" if ok else "FAIL", "postgres under a restricted token: postmaster.pid names it and says `ready` on line 8", detail)
+    if not ok:
+        pg_ctl_start(bin_, data)
+        return
     r = run([str(bin_ / "psql.exe"), "-h", "127.0.0.1", "-p", "5433", "-U", "postgres", "-At", "-c", "SELECT version()"])
     record(9, "PASS" if "PostgreSQL" in r.stdout else "FAIL", "psql connects", r.stdout.strip()[:80] or tail(r.stderr))
     record(13, "INFO", "postgres idle memory (all its processes)", "%s MB working set, %s MB private" % rss_mb([pid] + [c.pid for c in psutil.Process(pid).children(recursive=True)]))
@@ -132,6 +139,22 @@ def postgres():
     text = (LOGS / "postgres.log").read_text(errors="replace")
     clean = stopped and "database system is shut down" in text
     record(9, "PASS" if clean else "FAIL", "pg_ctl stop -m fast stops it cleanly", f"{time.monotonic() - start:.1f} s; pg_ctl: {tail(r.stdout + r.stderr, 100)}")
+    pg_ctl_start(bin_, data)
+
+
+def pg_ctl_start(bin_, data):
+    """pg_ctl start, run by an administrator: pg_ctl restarts itself under a restricted token."""
+    log = LOGS / "pg_ctl.log"
+    r = run(
+        [str(bin_ / "pg_ctl.exe"), "start", "-D", str(data), "-o", "-p 5434 -c listen_addresses=127.0.0.1", "-l", str(log), "-w", "-t", "60"],
+        timeout=120,
+    )
+    record(9, "PASS" if r.returncode == 0 else "FAIL", "pg_ctl start, run by an administrator", tail(r.stdout + r.stderr, 160))
+    r = run([str(bin_ / "psql.exe"), "-h", "127.0.0.1", "-p", "5434", "-U", "postgres", "-At", "-c", "SELECT 1"])
+    record(9, "PASS" if r.stdout.strip() == "1" else "FAIL", "psql reaches the pg_ctl-started server", r.stdout.strip() or tail(r.stderr))
+    r = run([str(bin_ / "pg_ctl.exe"), "stop", "-D", str(data), "-m", "fast", "-w"], timeout=90)
+    text = log.read_text(errors="replace") if log.exists() else ""
+    record(9, "PASS" if r.returncode == 0 and "database system is shut down" in text else "FAIL", "pg_ctl stop of that server", tail(r.stdout + r.stderr, 120))
 
 
 def mongodb():

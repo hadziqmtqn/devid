@@ -43,16 +43,16 @@ lines += ["", "| Error code | First message |", "|---|---|"]
 lines += [f"| {c} | {m.replace('|', '/')} |" for c, m in examples.items()]
 lines += ["", "| File | `libc::` and `std::os::unix` uses |", "|---|---|"]
 lines += [f"| `{f}` | {n} |" for f, n in unix.items()]
-for marker in ("icon", "Icon"):
-    hit = re.search(rf"^.*{marker}.*$", text, re.M)
-    if hit:
-        lines += ["", f"Tauri build script: `{hit.group(0).strip()[:200]}`"]
-        break
+for crate in scripts:
+    at = text.find(f"failed to run custom build command for `{crate}`")
+    context = [l for l in text[at:].splitlines()[1:40] if l.strip()][:25]
+    lines += ["", f"Build script of `{crate}`:", "", "```", *context, "```"]
 out = "\n".join(lines) + "\n"
 print(out)
 target = pathlib.Path(os.environ.get("W1_ROOT", r"C:\w1")) / "out"
 target.mkdir(parents=True, exist_ok=True)
 (target / "build.md").write_text(out, encoding="utf-8")
+pathlib.Path("build-summary.md").write_text(out, encoding="utf-8")
 summary = os.environ.get("GITHUB_STEP_SUMMARY")
 if summary:
     with open(summary, "a", encoding="utf-8") as f:
