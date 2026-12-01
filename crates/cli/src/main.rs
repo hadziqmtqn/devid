@@ -1544,9 +1544,10 @@ fn print_app(s: &serde_json::Value) {
 fn serving(s: &serde_json::Value) -> String {
     let path = s["path"].as_str().unwrap_or("");
     let docroot = s["docroot"].as_str().unwrap_or("");
-    let root = match docroot.strip_prefix(path).map(|r| r.trim_start_matches('/')) {
+    // The folder inside the project, written with `/` as in `--root`, Windows included.
+    let root = match docroot.strip_prefix(path).map(|r| r.trim_start_matches(['/', '\\'])) {
         Some("") | None => String::new(),
-        Some(r) => format!(" {r}/"),
+        Some(r) => format!(" {}/", r.replace('\\', "/")),
     };
     match s["mode"].as_str() {
         Some("static") => format!("static{root}{}", if s["spa"] == true { " (SPA)" } else { "" }),

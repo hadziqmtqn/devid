@@ -397,6 +397,11 @@ pub fn write_checked(paths: &Paths, text: &str) -> io::Result<bool> {
     let dir = conf.parent().expect("conf has a parent");
     fs::create_dir_all(dir)?;
     fs::create_dir_all(prefix(paths).join("tmp"))?;
+    // nginx.org's Windows build has the uwsgi and scgi modules, which Devid's own builds leave out,
+    // and makes their temp folders under `<prefix>/temp`, which must exist (D-066).
+    if cfg!(windows) {
+        fs::create_dir_all(prefix(paths).join("temp"))?;
+    }
     fs::create_dir_all(paths.log_dir())?;
     fs::write(dir.join("mime.types"), MIME_TYPES)?;
     fs::write(dir.join("fastcgi_params"), FASTCGI_PARAMS)?;
