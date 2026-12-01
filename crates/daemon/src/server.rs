@@ -445,6 +445,8 @@ fn spawn_signal_thread(state: Arc<State>) {
 
 /// Run the daemon until a `stop` request or a stop signal arrives.
 pub fn run(paths: Paths) -> io::Result<()> {
+    // On Windows a daemon started without a console (the logon task, the app) prints to its log.
+    let _ = sys::print_to_log_without_console(&paths.log_dir().join("daemon.log"));
     // Before any other thread exists, so that only the signal thread gets them.
     sys::block_stop_signals();
     if let Err(e) = sys::contain_children() {

@@ -3,7 +3,10 @@
 //! Binaries live in `db/<engine>-<series>`; data lives in `data/<engine>-<series>`, which nothing in
 //! Devid deletes without being asked. The settings are D1's (docs/roadmap/phase-14.md).
 
-use crate::{paths::Paths, supervisor::Spec};
+use crate::{
+    paths::Paths,
+    supervisor::{Spec, StopCommand},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -12,6 +15,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -301,6 +305,7 @@ pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
 }
 
 fn run(cmd: &mut Command, what: &str) -> io::Result<()> {
+    crate::sys::no_console(cmd);
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| err(format!("{what}: {e}")))?;
     if out.status.success() {
         return Ok(());
@@ -407,6 +412,13 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         write_pid: false,
         comm: engine.comm(),
         stop_signal,
+        // Windows has no signals (D-066): the server's own shutdown, as Devid's account.
+        stop_command: Some(StopCommand::Database {
+            home: paths.home.clone(),
+            engine,
+            series: series.to_string(),
+            port,
+        }),
         stop_timeout: STOP_TIMEOUT,
         log: Some(log),
         ready_port: Some(port),
@@ -602,10 +614,18 @@ pub fn pg_host(paths: &Paths, port: u16) -> String {
     }
 }
 
+/// A file in `run` for one client run: `<stem>-<pid>-<n>.<ext>`, so that two at once, such as a
+/// stop and a request, never share one.
+fn run_file(paths: &Paths, stem: &str, ext: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    paths.run_dir().join(format!("{stem}-{}-{n}.{ext}", std::process::id()))
+}
+
 /// Run a mongosh script against the server on `port` and return what it printed; the script,
 /// credentials included, goes in through a file only the user can read rather than the command line.
 fn mongo_script(paths: &Paths, port: u16, js: &str) -> io::Result<String> {
-    let script = paths.run_dir().join(format!("mongosh-{}.js", std::process::id()));
+    let script = run_file(paths, "mongosh", "js");
     let _ = fs::remove_file(&script);
     let mut file = crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&script)?;
     file.write_all(js.as_bytes())?;
@@ -619,6 +639,7 @@ fn mongo_script(paths: &Paths, port: u16, js: &str) -> io::Result<String> {
 
 /// Run `cmd` with `input` on stdin; what it printed, or why it failed.
 fn feed(cmd: &mut Command, input: &str, what: &str) -> io::Result<String> {
+    crate::sys::no_console(cmd);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -669,20 +690,7 @@ impl<'a> Admin<'a> {
     /// 127.0.0.1, which is trusted for it), in `database`; what it printed.
     fn sql(&self, database: &str, sql: &str) -> io::Result<String> {
         match self.engine {
-            Engine::Mysql => {
-                let cnf = self.paths.run_dir().join(format!("mysql-devid-{}.cnf", std::process::id()));
-                let _ = fs::remove_file(&cnf);
-                let mut file =
-                    crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&cnf)?;
-                write!(file, "[client]\nuser=devid\npassword={}\n", self.accounts()?.devid)?;
-                drop(file);
-                let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, "mysql"));
-                cmd.arg(format!("--defaults-file={}", cnf.display())).args(["--batch", "-N"]);
-                cmd.args(mysql_target(self.paths, self.port));
-                let out = feed(&mut cmd, sql, "mysql");
-                let _ = fs::remove_file(&cnf);
-                out
-            }
+            Engine::Mysql => self.mysql("mysql", &["--batch", "-N"], sql),
             Engine::Postgresql => {
                 let host = pg_host(self.paths, self.port);
                 let mut cmd = Command::new(bin(self.paths, Engine::Postgresql, self.series, "psql"));
@@ -692,6 +700,53 @@ impl<'a> Admin<'a> {
                 feed(&mut cmd, sql, "psql")
             }
             Engine::Mongodb => unreachable!("MongoDB takes scripts"),
+        }
+    }
+
+    /// MySQL's `program` (mysql, mysqladmin) as Devid's own account, with `args` after where to
+    /// reach the server, and `input`; what it printed. The password goes in through an option file
+    /// only the user can read, never the command line.
+    fn mysql(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
+        let password = self.accounts()?.devid;
+        let cnf = run_file(self.paths, "mysql-devid", "cnf");
+        let _ = fs::remove_file(&cnf);
+        let mut file = crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&cnf)?;
+        let written = write!(file, "[client]\nuser=devid\npassword={password}\n");
+        drop(file);
+        let out = written.and_then(|()| {
+            let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, program));
+            cmd.arg(format!("--defaults-file={}", cnf.display())).args(mysql_target(self.paths, self.port)).args(args);
+            feed(&mut cmd, input, program)
+        });
+        let _ = fs::remove_file(&cnf);
+        out
+    }
+
+    /// Ask the server to stop cleanly, where no signal can (Windows, D-066): `mysqladmin shutdown`
+    /// as Devid's account, `pg_ctl stop` in fast mode, or MongoDB's `shutdown` command as its
+    /// administrator. Before Devid's account exists, MySQL's `root` has no password and MongoDB's
+    /// localhost exception lets this computer in. MongoDB closes the connection as it stops, so
+    /// mongosh may report a failure that is none.
+    pub fn shutdown(&self) -> io::Result<()> {
+        let devid = read_accounts(self.paths, self.engine, self.series).map(|a| a.devid).filter(|d| !d.is_empty());
+        match (self.engine, devid) {
+            (Engine::Mysql, Some(_)) => self.mysql("mysqladmin", &["shutdown"], "").map(drop),
+            (Engine::Mysql, None) => {
+                let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, "mysqladmin"));
+                cmd.args(["--no-defaults", "-uroot"]).args(mysql_target(self.paths, self.port)).arg("shutdown");
+                feed(&mut cmd, "", "mysqladmin").map(drop)
+            }
+            (Engine::Postgresql, _) => {
+                let mut cmd = Command::new(bin(self.paths, Engine::Postgresql, self.series, "pg_ctl"));
+                cmd.args(["stop", "-D"]).arg(data(self.paths, self.engine, self.series)).args(["-m", "fast", "-W"]);
+                feed(&mut cmd, "", "pg_ctl").map(drop)
+            }
+            (Engine::Mongodb, devid) => {
+                let auth = devid
+                    .map_or_else(String::new, |d| format!("db.getSiblingDB('admin').auth('devid', {});\n", quote(&d)));
+                let js = format!("{auth}db.getSiblingDB('admin').shutdownServer();\n");
+                mongo_script(self.paths, self.port, &js).map(drop)
+            }
         }
     }
 
@@ -1073,6 +1128,9 @@ mod tests {
         assert!(a.contains("unix_socket_directories=/h/.devid/run") && a.contains("shared_buffers=32MB"), "{a}");
         assert_eq!(pg.pid_file, PathBuf::from("/h/.devid/data/postgresql-18/postmaster.pid"));
         assert_eq!(pg.stop_signal, crate::sys::SIGINT, "PostgreSQL's fast shutdown");
+        let stop =
+            StopCommand::Database { home: p.home.clone(), engine: Engine::Postgresql, series: "18".into(), port: 5433 };
+        assert_eq!(pg.stop_command, Some(stop), "Windows: its own shutdown, by series and port (D-066)");
         assert!(pg.ready_in_pid_file && !mysql.ready_in_pid_file, "only PostgreSQL waits for its pid file");
 
         let mongo = spec(&p, Engine::Mongodb, "8.0", 27017);

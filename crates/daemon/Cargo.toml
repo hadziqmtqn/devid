@@ -19,8 +19,8 @@ time = "0.3"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Phase 17 (D-066): the named pipe, the job object and the console's stop events (sys/win32.rs).
-# Already in the tree through crossterm.
+# Phase 17 (D-066): the named pipe, the job objects, the console's stop events and the user's
+# environment (sys/win32.rs). Already in the tree through crossterm.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -28,6 +28,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",

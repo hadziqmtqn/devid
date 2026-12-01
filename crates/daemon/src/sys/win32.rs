@@ -1,9 +1,11 @@
-//! Windows' own API behind `sys` (D-066, Phase 17 W3b): the daemon's named pipe, the job object
-//! that holds its children, process checks, and Ctrl+C. It uses windows-sys and std's portable
-//! parts only, so it also type-checks on macOS and Linux, where windows-sys declares the calls
-//! without linking them.
+//! Windows' own API behind `sys` (D-066, Phase 17 W3b): the daemon's named pipe, the job objects
+//! that hold its children and each user command, process checks, the user's environment, and
+//! Ctrl+C. It uses windows-sys and std's portable parts only, so it also type-checks on macOS and
+//! Linux, where windows-sys declares the calls without linking them.
 
 use std::{
+    collections::BTreeMap,
+    ffi::c_void,
     io,
     mem::size_of,
     path::Path,
@@ -22,20 +24,29 @@ use windows_sys::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
-            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-            TokenUser,
+            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE,
+            TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
             ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
         },
         System::{
-            Console::{CTRL_BREAK_EVENT, SetConsoleCtrlHandler},
+            Console::{
+                CTRL_BREAK_EVENT, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+                SetStdHandle,
+            },
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+            },
+            Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+                TerminateJobObject,
             },
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
@@ -43,7 +54,8 @@ use windows_sys::{
             },
             Threading::{
                 CreateEventW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+                OpenThread, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
             },
         },
     },
@@ -82,15 +94,25 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+/// The length of a NUL-terminated UTF-16 string, in units.
+///
 /// # Safety
 /// `text` points to a NUL-terminated UTF-16 string.
-unsafe fn from_wide(text: *const u16) -> String {
+unsafe fn wide_len(text: *const u16) -> usize {
     let mut len = 0;
     // SAFETY: the caller promises a terminating NUL.
     while unsafe { *text.add(len) } != 0 {
         len += 1;
     }
-    // SAFETY: `len` units were just read.
+    len
+}
+
+/// # Safety
+/// `text` points to a NUL-terminated UTF-16 string.
+unsafe fn from_wide(text: *const u16) -> String {
+    // SAFETY: the caller promises a terminating NUL.
+    let len = unsafe { wide_len(text) };
+    // SAFETY: `len` units were just counted.
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) })
 }
 
@@ -128,8 +150,9 @@ fn with_token_user<T>(process: HANDLE, f: impl FnOnce(PSID) -> io::Result<T>) ->
     f(user.User.Sid)
 }
 
-/// This process's user as a string SID, such as `S-1-5-21-…`.
-fn user_sid() -> io::Result<String> {
+/// This process's user as a string SID, such as `S-1-5-21-…`: the pipe's access list and the
+/// logon task name the user by it.
+pub fn user_sid() -> io::Result<String> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
     with_token_user(unsafe { GetCurrentProcess() }, |sid| {
         let mut text: PWSTR = null_mut();
@@ -449,10 +472,8 @@ fn check_server(pipe: &Handle) -> io::Result<()> {
     }
 }
 
-/// Puts this process in a new job object that ends every process in it when its last handle
-/// closes. Children join their parent's job, so no service or command outlives the daemon, even
-/// when it is killed (W1). The handle stays open until the process exits.
-pub fn contain_children() -> io::Result<()> {
+/// A new job object that ends every process in it when its last handle closes.
+fn kill_on_close_job() -> io::Result<Handle> {
     // SAFETY: no attributes and no name; the handle is owned below.
     let job = unsafe { CreateJobObjectW(null(), null()) };
     if job.is_null() {
@@ -475,11 +496,227 @@ pub fn contain_children() -> io::Result<()> {
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
     };
+    if limited == 0 {
+        return Err(last_error());
+    }
+    Ok(job)
+}
+
+/// Puts this process in a new job object that ends every process in it when its last handle
+/// closes. Children join their parent's job, so no service or command outlives the daemon, even
+/// when it is killed (W1). The handle stays open until the process exits.
+pub fn contain_children() -> io::Result<()> {
+    let job = kill_on_close_job()?;
     // SAFETY: both handles are valid; GetCurrentProcess's needs no closing.
-    if limited == 0 || unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
+    if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
         return Err(last_error());
     }
     std::mem::forget(job);
+    Ok(())
+}
+
+/// The jobs of the running user commands, by the pid of each one's first process: the number that
+/// `sys::signal_group` and `sys::group_alive` know a command by, as a Unix process group's.
+static GROUPS: Mutex<BTreeMap<u32, Arc<Handle>>> = Mutex::new(BTreeMap::new());
+
+fn group_job(pid: u32) -> Option<Arc<Handle>> {
+    GROUPS.lock().unwrap().get(&pid).cloned()
+}
+
+/// A user command's processes (D-036) in a job of their own, nested in the daemon's, which a stop
+/// ends together. Dropping it ends whatever is left, since the job ends its processes when its last
+/// handle closes.
+pub struct Group {
+    pid: u32,
+    job: Arc<Handle>,
+}
+
+impl Group {
+    /// Puts `process`, the caller's child, started suspended, in a new job, then lets it run, so
+    /// that even its first child starts inside the job.
+    ///
+    /// # Safety
+    /// `process` is an open handle to process `pid`.
+    pub unsafe fn adopt(process: HANDLE, pid: u32) -> io::Result<Self> {
+        let job = Arc::new(kill_on_close_job()?);
+        // SAFETY: the job's handle is open, and the caller promises the process's.
+        if unsafe { AssignProcessToJobObject(job.0, process) } == 0 {
+            return Err(last_error());
+        }
+        // On an error the job goes, and the suspended process with it.
+        resume(pid)?;
+        GROUPS.lock().unwrap().insert(pid, Arc::clone(&job));
+        Ok(Self { pid, job })
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let mut groups = GROUPS.lock().unwrap();
+        // A later command may have the same pid, and its own entry.
+        if groups.get(&self.pid).is_some_and(|job| Arc::ptr_eq(job, &self.job)) {
+            groups.remove(&self.pid);
+        }
+    }
+}
+
+/// Lets process `pid`, started suspended, run: it has one thread so far, its first.
+fn resume(pid: u32) -> io::Result<()> {
+    // SAFETY: a snapshot of the system's threads; the handle is owned below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut resumed = false;
+    // SAFETY: `entry` carries its size, as the walk requires.
+    let mut more = unsafe { Thread32First(snapshot.0, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: the handle, if any, is owned below.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread.is_null() {
+                return Err(last_error());
+            }
+            let thread = Handle(thread);
+            // SAFETY: the handle is open with the right to resume the thread.
+            if unsafe { ResumeThread(thread.0) } == u32::MAX {
+                return Err(last_error());
+            }
+            resumed = true;
+        }
+        // SAFETY: as for Thread32First.
+        more = unsafe { Thread32Next(snapshot.0, &mut entry) } != 0;
+    }
+    if resumed { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, "the new process has no thread")) }
+}
+
+/// Ends every process in the job of user command `pid` at once.
+pub fn end_group(pid: u32) {
+    if let Some(job) = group_job(pid) {
+        // SAFETY: the job's handle is open.
+        unsafe { TerminateJobObject(job.0, 1) };
+    }
+}
+
+/// Whether the job of user command `pid` still has a process.
+pub fn group_alive(pid: u32) -> bool {
+    let Some(job) = group_job(pid) else { return false };
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: `info` is the structure that this information class names, with its size.
+    let read = unsafe {
+        QueryInformationJobObject(
+            job.0,
+            JobObjectBasicAccountingInformation,
+            (&raw mut info).cast(),
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            null_mut(),
+        )
+    };
+    read != 0 && info.ActiveProcesses > 0
+}
+
+/// The pids in the job of user command `pid`; on-demand's open-connection check will match them
+/// with the TCP table (W3c).
+#[cfg(test)]
+pub fn group_processes(pid: u32) -> Vec<u32> {
+    use windows_sys::Win32::System::JobObjects::{JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList};
+    const MAX: usize = 256;
+    let Some(job) = group_job(pid) else { return Vec::new() };
+    let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+    let bytes = header + MAX * size_of::<usize>();
+    let mut buf = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    // SAFETY: `buf` holds `bytes` bytes, aligned for the structure.
+    let read = unsafe {
+        QueryInformationJobObject(job.0, JobObjectBasicProcessIdList, buf.as_mut_ptr().cast(), bytes as u32, null_mut())
+    };
+    if read == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the call wrote the structure's counts at the start of `buf`.
+    let count = unsafe { (*buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()).NumberOfProcessIdsInList } as usize;
+    // SAFETY: the call wrote `count` pids, at most MAX, after the counts, inside `buf`.
+    let ids =
+        unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(header).cast::<usize>(), count.min(MAX)) };
+    ids.iter().map(|&id| id as u32).collect()
+}
+
+/// What a new process of this user gets from the system's and the user's settings, read now, so
+/// that a variable set after logon is in it: each name and value in UTF-16. Windows' per-drive
+/// folders (`=C:`) are left out.
+pub fn user_environment() -> io::Result<Vec<(Vec<u16>, Vec<u16>)>> {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
+        return Err(last_error());
+    }
+    let token = Handle(token);
+    let mut block: *mut c_void = null_mut();
+    // SAFETY: `block` receives a new environment block, freed below; FALSE leaves this process's
+    // own variables out.
+    if unsafe { CreateEnvironmentBlock(&mut block, token.0, 0) } == 0 {
+        return Err(last_error());
+    }
+    let mut vars = Vec::new();
+    let mut at = block.cast::<u16>().cast_const();
+    loop {
+        // SAFETY: the block is a run of NUL-terminated strings that ends with an empty one.
+        let len = unsafe { wide_len(at) };
+        if len == 0 {
+            break;
+        }
+        // SAFETY: `len` units were just counted.
+        let entry = unsafe { std::slice::from_raw_parts(at, len) };
+        let eq = u16::from(b'=');
+        if entry[0] != eq
+            && let Some(at_eq) = entry.iter().position(|&c| c == eq)
+        {
+            vars.push((entry[..at_eq].to_vec(), entry[at_eq + 1..].to_vec()));
+        }
+        // SAFETY: the next string starts after this one's NUL, inside the block.
+        at = unsafe { at.add(len + 1) };
+    }
+    // SAFETY: the block came from CreateEnvironmentBlock and is not used after this.
+    unsafe { DestroyEnvironmentBlock(block) };
+    Ok(vars)
+}
+
+/// The program file of process `pid`, in UTF-16, if this user may read it.
+pub fn program_path(pid: u32) -> Option<Vec<u16>> {
+    // SAFETY: the handle, if any, is owned below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let process = Handle(process);
+    let mut path = vec![0u16; 32 * 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: `path` holds `len` units; the call sets `len` to the units it wrote.
+    if unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    path.truncate(len as usize);
+    Some(path)
+}
+
+/// Whether this process has a standard error to print to. One the logon task starts has none.
+pub fn has_stderr() -> bool {
+    // SAFETY: GetStdHandle has no preconditions.
+    let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    !handle.is_null() && handle != INVALID_HANDLE_VALUE
+}
+
+/// Makes `file` this process's standard output and error, which std reads at each write and
+/// children inherit.
+///
+/// # Safety
+/// `file` is an open handle that nothing closes for the life of the process.
+pub unsafe fn print_to(file: HANDLE) -> io::Result<()> {
+    // SAFETY: the caller promises an open handle that stays open.
+    if unsafe { SetStdHandle(STD_OUTPUT_HANDLE, file) } == 0 || unsafe { SetStdHandle(STD_ERROR_HANDLE, file) } == 0 {
+        return Err(last_error());
+    }
     Ok(())
 }
 
@@ -610,5 +847,24 @@ mod tests {
         child.wait().unwrap();
         assert!(!alive(child.id()));
         assert!(!alive(u32::MAX - 1), "no such process");
+    }
+
+    /// The environment a new process of this user gets, as Explorer would give it.
+    #[test]
+    fn the_users_environment_is_read() {
+        let vars = user_environment().unwrap();
+        let names: Vec<String> = vars.iter().map(|(k, _)| String::from_utf16_lossy(k).to_ascii_uppercase()).collect();
+        for name in ["PATH", "USERPROFILE", "SYSTEMROOT", "COMSPEC"] {
+            assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        }
+        assert!(names.iter().all(|n| !n.is_empty() && !n.starts_with('=')), "{names:?}");
+    }
+
+    #[test]
+    fn a_process_names_its_program() {
+        let path = String::from_utf16_lossy(&program_path(std::process::id()).unwrap());
+        let me = std::env::current_exe().unwrap();
+        assert!(path.eq_ignore_ascii_case(&me.to_string_lossy()), "{path} is {}", me.display());
+        assert!(program_path(u32::MAX - 1).is_none(), "no such process");
     }
 }

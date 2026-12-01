@@ -6,10 +6,11 @@ use crate::{
     paths::Paths,
     php,
     sites::{Mode, Site},
-    supervisor::Spec,
+    supervisor::{Spec, StopCommand},
     webserver::NO_SITE,
 };
 use std::{
+    ffi::OsString,
     fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
@@ -410,23 +411,19 @@ pub fn write_checked(paths: &Paths, text: &str) -> io::Result<bool> {
 }
 
 pub fn spec(paths: &Paths) -> Spec {
+    let config: Vec<OsString> =
+        vec!["-e".into(), error_log(paths).into(), "-p".into(), prefix(paths).into(), "-c".into(), conf(paths).into()];
     Spec {
         program: bin(paths),
-        args: vec![
-            "-e".into(),
-            error_log(paths).into(),
-            "-p".into(),
-            prefix(paths).into(),
-            "-c".into(),
-            conf(paths).into(),
-            "-g".into(),
-            "daemon off;".into(),
-        ],
+        args: [config.clone(), vec!["-g".into(), "daemon off;".into()]].concat(),
         env: Vec::new(),
         pid_file: pid_file(paths),
         write_pid: false,
         comm: "nginx",
         stop_signal: crate::sys::SIGQUIT,
+        // Windows (D-066): the running nginx's graceful quit, which `-s` sends it through a named
+        // event, after reading its pid from the config's pid file.
+        stop_command: Some(StopCommand::Program(bin(paths), [config, vec!["-s".into(), "quit".into()]].concat())),
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,
@@ -626,5 +623,19 @@ mod tests {
         let conf = render(&paths, &Config::default(), &[dev]);
         assert_eq!(conf.matches("upstream devid_again_dev {").count(), 1);
         assert_eq!(conf.matches("proxy_pass http://devid_again_dev;").count(), 2);
+    }
+
+    /// nginx runs in the foreground, and on Windows its stop reads the same config (D-066).
+    #[test]
+    fn spec_runs_in_the_foreground_and_quits_through_its_config() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let spec = spec(&paths);
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args[args.len() - 2..], ["-g", "daemon off;"]);
+        let Some(StopCommand::Program(program, stop)) = spec.stop_command else { panic!("a stop command") };
+        assert_eq!(program, spec.program);
+        let stop: Vec<String> = stop.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(stop[..stop.len() - 2], args[..args.len() - 2], "the same error log, prefix and config");
+        assert_eq!(stop[stop.len() - 2..], ["-s", "quit"]);
     }
 }

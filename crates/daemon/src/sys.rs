@@ -1,10 +1,11 @@
 //! The calls into the OS that differ between Unix and Windows outside `platform/` (D-066): signals
 //! and processes, how a child starts, the daemon's socket, file modes and links, the account's
-//! home and login shell, and curl. Each has a Unix side and a Windows side.
+//! home, login shell and environment, and curl. Each has a Unix side and a Windows side.
 //!
 //! Phase 17 brings Windows in steps (docs/roadmap/phase-17.md). From W3b the daemon runs there: its
-//! API is a named pipe, and a job object holds its children (`win32`). User commands' own jobs and
-//! each server's stop command come next; until then a stop ends a process at once.
+//! API is a named pipe, a job object holds its children, each user command has a job of its own,
+//! and a server gets its own stop command where Unix sends a signal (`win32`,
+//! `supervisor::StopCommand`).
 
 #[cfg(windows)]
 mod win32;
@@ -13,8 +14,12 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
+    process::{Child, Command, ExitStatus},
 };
+
+/// Whether this system stops processes with signals. Windows has none: a service there gets its own
+/// stop command or is ended at once (`supervisor::StopCommand`), and a user command's job is ended.
+pub const SIGNALS: bool = cfg!(unix);
 
 /// A stop or reload signal, by its POSIX number.
 #[cfg(unix)]
@@ -47,8 +52,9 @@ pub fn signal(pid: i32, sig: Signal) {
     }
 }
 
-/// A detached process on Windows gets no Ctrl+C, so a stop ends it at once. A reload is not a
-/// signal there.
+/// Windows has no signals: a stop ends the process at once, since no Ctrl+C reaches a process
+/// without a console. A server gets its own stop command first (`supervisor::StopCommand`). A
+/// reload is not a signal there.
 #[cfg(windows)]
 pub fn signal(pid: i32, sig: Signal) {
     if pid > 0 && matches!(sig, SIGINT | SIGQUIT | SIGTERM | SIGKILL) {
@@ -91,9 +97,15 @@ pub fn signal_group(pgid: i32, sig: Signal) {
     }
 }
 
-/// W3b: a job object holds each command's processes.
+/// Ends every process of the user command whose first process is `pgid`, which its job holds
+/// (`command_started`), at once: Ctrl+C reaches only the processes on the sender's console, and the
+/// command has a console of its own.
 #[cfg(windows)]
-pub fn signal_group(_pgid: i32, _sig: Signal) {}
+pub fn signal_group(pgid: i32, sig: Signal) {
+    if pgid > 0 && matches!(sig, SIGINT | SIGQUIT | SIGTERM | SIGKILL) {
+        win32::end_group(pgid as u32);
+    }
+}
 
 /// Whether group `pgid` still has a process this one may signal.
 #[cfg(unix)]
@@ -102,10 +114,10 @@ pub fn group_alive(pgid: i32) -> bool {
     unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
-/// W3b.
+/// Whether the job of the user command whose first process is `pgid` still has a process.
 #[cfg(windows)]
-pub fn group_alive(_pgid: i32) -> bool {
-    false
+pub fn group_alive(pgid: i32) -> bool {
+    pgid > 0 && win32::group_alive(pgid as u32)
 }
 
 /// The signal that ended a process, if one did.
@@ -137,7 +149,8 @@ pub fn service_child(cmd: &mut Command) {
     keep_no_fds(cmd);
 }
 
-/// No console window, and so no `conhost.exe` of its own (W1); the job object follows in W3b.
+/// No console, and so no `conhost.exe` of its own (W1). It joins the daemon's job, as every child
+/// does (`contain_children`).
 #[cfg(windows)]
 pub fn service_child(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
@@ -163,17 +176,209 @@ pub fn command_child(cmd: &mut Command) {
     keep_no_fds(cmd);
 }
 
-/// A process group of its own and no console window; W3b puts it in a job object.
+/// A console without a window, which the console programs the command starts inherit (npm's
+/// `cmd.exe`, node), so none of them opens one; a child of a process without a console would get a
+/// console window of its own. It starts suspended, so that `command_started` puts it in a job
+/// before it runs anything.
 #[cfg(windows)]
 pub fn command_child(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
 }
 
 #[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+#[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A short-lived tool whose output the daemon reads through pipes, such as `mysqladmin`. Unix needs
+/// nothing.
+#[cfg(unix)]
+pub fn no_console(_cmd: &mut Command) {}
+
+/// No console, so the tool opens no console window when the daemon has none (W3b's database tools;
+/// W3c's web server checks).
+#[cfg(windows)]
+pub fn no_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(DETACHED_PROCESS);
+}
+
+/// A user command's processes, which a stop reaches together: on Unix its session's process group,
+/// which needs nothing kept; on Windows its job, ended with whatever is left when this is dropped.
+#[cfg(unix)]
+pub struct Group;
+#[cfg(windows)]
+pub use win32::Group;
+
+/// Takes a user command that `command_child` prepared, once spawned. On Unix its session already
+/// holds what it starts.
+#[cfg(unix)]
+pub fn command_started(_child: &mut Child) -> io::Result<Group> {
+    Ok(Group)
+}
+
+/// Puts the command, still suspended, in a job of its own and lets it run (D-066). If that fails,
+/// the command is ended, never left suspended.
+#[cfg(windows)]
+pub fn command_started(child: &mut Child) -> io::Result<Group> {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the handle is the child's own, open while `child` lives.
+    unsafe { win32::Group::adopt(child.as_raw_handle(), child.id()) }.inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })
+}
+
+/// A shell that runs the line `run` (D-036): the login shell from `env`'s `SHELL`, else zsh, as
+/// `shell -c run`.
+#[cfg(unix)]
+pub fn shell_command(env: &[(OsString, OsString)], run: &str) -> Command {
+    let shell = env.iter().find(|(k, _)| k == "SHELL").map_or_else(|| "/bin/zsh".into(), |(_, v)| v.clone());
+    let mut cmd = Command::new(shell);
+    cmd.arg("-c").arg(run);
+    cmd
+}
+
+/// `cmd.exe /d /s /c "run"`, as npm runs a script: `/d` skips AutoRun commands, and `/s` takes the
+/// line between the outer quotes as it is.
+#[cfg(windows)]
+pub fn shell_command(env: &[(OsString, OsString)], run: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let comspec = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("ComSpec"))
+        .map_or_else(|| system32("cmd.exe"), |(_, v)| PathBuf::from(v));
+    let mut cmd = Command::new(comspec);
+    cmd.raw_arg("/d /s /c").raw_arg(format!("\"{run}\""));
+    cmd
+}
+
+/// The login shell's environment: what a new Terminal tab gets from the login files, through
+/// `$SHELL -l -c 'env -0'`, without the slow interactive part (A1: 5.9 s with the owner's
+/// .zshrc). Ten seconds at most.
+#[cfg(unix)]
+pub fn login_environment() -> Result<Vec<(OsString, OsString)>, String> {
+    use std::{process::Stdio, sync::mpsc, thread, time::Duration};
+    let shell = PathBuf::from(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
+    let child = Command::new(&shell)
+        .args(["-l", "-c", "env -0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", shell.display()))?;
+    let pid = child.id() as i32;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(out) => out.map_err(|e| e.to_string())?,
+        Err(_) => {
+            signal(pid, SIGKILL);
+            return Err(format!("{} -l took longer than 10 s", shell.display()));
+        }
+    };
+    if !out.status.success() {
+        return Err(format!("{} -l failed ({})", shell.display(), out.status));
+    }
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|kv| {
+            let eq = kv.iter().position(|b| *b == b'=')?;
+            Some((os_string_from_bytes(kv[..eq].to_vec()), os_string_from_bytes(kv[eq + 1..].to_vec())))
+        })
+        .collect())
+}
+
+/// Windows has no login shell: what a new process of this user gets from the system's and the
+/// user's settings, read now, so that a variable set since logon is in it.
+#[cfg(windows)]
+pub fn login_environment() -> Result<Vec<(OsString, OsString)>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    let vars = win32::user_environment().map_err(|e| format!("the user's environment: {e}"))?;
+    Ok(vars.into_iter().map(|(k, v)| (OsString::from_wide(&k), OsString::from_wide(&v))).collect())
+}
+
+/// An environment variable's name as a key: as it is on Unix; in capitals on Windows, where `Path`
+/// and `PATH` are one variable.
+#[cfg(unix)]
+pub fn env_name(name: OsString) -> OsString {
+    name
+}
+
+#[cfg(windows)]
+pub fn env_name(name: OsString) -> OsString {
+    name.to_ascii_uppercase()
+}
+
+/// Whether process `pid` runs the program file `program`, where the system says: Linux's
+/// `/proc/<pid>/exe` (an updated binary shows " (deleted)" after it). None on macOS, where `ps`
+/// shows the path (`supervisor::runs_program`).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn runs_program(pid: i32, program: &Path) -> Option<bool> {
+    let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let exe = exe.to_string_lossy();
+    let exe = Path::new(exe.strip_suffix(" (deleted)").unwrap_or(&exe));
+    Some(exe == program || fs::canonicalize(program).is_ok_and(|p| p == exe))
+}
+
+#[cfg(target_os = "macos")]
+pub fn runs_program(_pid: i32, _program: &Path) -> Option<bool> {
+    None
+}
+
+/// The process's image name. Windows' paths ignore case, and a program named without `.exe` runs
+/// with it.
+#[cfg(windows)]
+pub fn runs_program(pid: i32, program: &Path) -> Option<bool> {
+    use std::os::windows::ffi::OsStringExt;
+    let image = OsString::from_wide(&win32::program_path(u32::try_from(pid).ok()?)?);
+    let program = match program.extension() {
+        None => program.with_extension("exe"),
+        Some(_) => program.to_path_buf(),
+    };
+    Some(image.eq_ignore_ascii_case(program.as_os_str()))
+}
+
+/// What the daemon prints goes to `log` when it has nowhere else to go. launchd and systemd send it
+/// to the log file themselves.
+#[cfg(unix)]
+pub fn print_to_log_without_console(_log: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Started by the logon task, the daemon has no console, and Task Scheduler cannot send its output
+/// to a file as launchd and systemd do; without this, what it prints would be lost.
+#[cfg(windows)]
+pub fn print_to_log_without_console(log: &Path) -> io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    if win32::has_stderr() {
+        return Ok(());
+    }
+    if let Some(dir) = log.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = fs::OpenOptions::new().create(true).append(true).open(log)?;
+    // SAFETY: the handle is the file's, given up here and never closed.
+    unsafe { win32::print_to(file.into_raw_handle()) }
+}
+
+/// This user's SID, which the logon task names.
+#[cfg(windows)]
+pub fn user_sid() -> io::Result<String> {
+    win32::user_sid()
+}
+
+/// Only Windows names a user by a SID.
+#[cfg(unix)]
+pub fn user_sid() -> io::Result<String> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "a SID names a Windows user"))
+}
 
 /// Clears the signal mask the child inherited. Only for `pre_exec`.
 #[cfg(unix)]
@@ -407,8 +612,15 @@ pub fn curl() -> PathBuf {
 /// Windows has had curl.exe in System32 since Windows 10 1803.
 #[cfg(windows)]
 pub fn curl() -> PathBuf {
+    system32("curl.exe")
+}
+
+/// A program in Windows' System32 folder, by its full path, so that no other one on PATH stands in
+/// for it.
+#[cfg(windows)]
+fn system32(name: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").filter(|r| !r.is_empty()).unwrap_or_else(|| "C:\\Windows".into());
-    PathBuf::from(root).join("System32").join("curl.exe")
+    PathBuf::from(root).join("System32").join(name)
 }
 
 /// An OS string from bytes a program printed, such as `env -0`'s output.
@@ -420,4 +632,74 @@ pub fn os_string_from_bytes(bytes: Vec<u8>) -> OsString {
 #[cfg(windows)]
 pub fn os_string_from_bytes(bytes: Vec<u8>) -> OsString {
     String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{
+        process::Stdio,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+
+    fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A user command and what it starts share a job, which a stop ends together (D-066).
+    #[test]
+    fn a_user_command_and_what_it_starts_end_together() {
+        let mut cmd = shell_command(&[], "ping -n 60 127.0.0.1 >nul");
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command_child(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = command_started(&mut child).unwrap();
+        let pgid = child.id() as i32;
+        let mut pids = Vec::new();
+        let is_ping = |pid: &u32| {
+            win32::program_path(*pid)
+                .is_some_and(|p| String::from_utf16_lossy(&p).to_ascii_lowercase().ends_with(r"\ping.exe"))
+        };
+        wait_until("ping in the command's job", || {
+            pids = win32::group_processes(pgid as u32);
+            pids.iter().any(is_ping)
+        });
+        assert!(group_alive(pgid));
+        signal_group(pgid, SIGINT);
+        wait_until("the job's end", || !group_alive(pgid));
+        assert!(pids.iter().all(|&pid| !alive(pid as i32)), "every process of the job ended: {pids:?}");
+        assert_eq!(child.wait().unwrap().code(), Some(1), "ended, not finished");
+        drop(group);
+        assert!(!group_alive(pgid), "forgotten once dropped");
+    }
+
+    /// The line reaches cmd as it is, quotes and spaces included.
+    #[test]
+    fn a_command_line_reaches_cmd_as_it_is() {
+        let out = shell_command(&[], r#"echo "a  b"& echo %OS%"#).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(r#""a  b""#) && text.contains("Windows_NT"), "{text}");
+    }
+
+    #[test]
+    fn the_login_environment_is_the_users() {
+        let names: Vec<OsString> = login_environment().unwrap().into_iter().map(|(k, _)| env_name(k)).collect();
+        for name in ["PATH", "USERPROFILE", "SYSTEMROOT", "COMSPEC"] {
+            assert!(names.contains(&OsString::from(name)), "{name} in {names:?}");
+        }
+    }
+
+    #[test]
+    fn a_process_runs_its_program() {
+        let me = std::env::current_exe().unwrap();
+        let pid = std::process::id() as i32;
+        assert_eq!(runs_program(pid, &me), Some(true));
+        assert_eq!(runs_program(pid, &me.with_extension("")), Some(true), "named without .exe");
+        assert_eq!(runs_program(pid, &system32("cmd.exe")), Some(false));
+    }
 }

@@ -338,6 +338,8 @@ pub fn spec(paths: &Paths) -> Spec {
         comm: "httpd",
         // SIGTERM stops Apache and its children; it does not handle SIGQUIT.
         stop_signal: crate::sys::SIGTERM,
+        // Apache does not run on Windows (D-066).
+        stop_command: None,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

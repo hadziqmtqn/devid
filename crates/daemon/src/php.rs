@@ -201,6 +201,8 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
         write_pid: false,
         comm: "php-fpm",
         stop_signal: crate::sys::SIGQUIT,
+        // php-fpm does not exist on Windows, where the daemon runs php-cgi itself (W3c).
+        stop_command: None,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

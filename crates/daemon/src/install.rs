@@ -32,8 +32,9 @@ pub fn bin_dir(paths: &Paths) -> PathBuf {
     paths.home.join("bin")
 }
 
+/// `bin/devid`, or `bin\devid.exe` on Windows, which the logon task runs.
 pub fn installed_bin(paths: &Paths) -> PathBuf {
-    bin_dir(paths).join("devid")
+    bin_dir(paths).join(format!("devid{}", std::env::consts::EXE_SUFFIX))
 }
 
 pub fn composer_phar(paths: &Paths) -> PathBuf {
