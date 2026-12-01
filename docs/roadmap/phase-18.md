@@ -325,6 +325,16 @@ On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP featu
   - The owner tries the page in the real app, with their own Claude Code (it changes `~/.claude.json`, so with their OK).
   - The installed `devid` must have MCP for that.
 
+## M6: 0.24.0-rc.1 (2026-12-01)
+
+- **On the M1:**
+  - rc.1 installed with `install.sh --gui --no-sudo`; `doctor` all ok. DBngin, cloudflared and the shell files were untouched.
+  - `devid mcp add claude` added Devid to the owner's Claude Code (user scope, Connected). A `claude -p` session in `~/Projects/test-laravel`, with only Devid's tools, read the site's URL, PHP version and Xdebug state.
+- **The owner's try of the AI Agents page:** everything worked: Add, Remove, the switch, the JSON tabs and Copy.
+  - One change asked for on the board: the official logos instead of the "CC" and "Cx" letters.
+  - Branch `phase18-logos` draws them: Claude's mark on Claude's clay (#D97757) for Claude Code, and OpenAI's mark on black for Codex. The path data comes from Simple Icons 15.0.0 (CC0); the marks stay their owners' trademarks and only name the agent.
+  - It changes only `app.js` and `app.css`, and it goes into 0.24.0 without another rc.
+
 ## Sources (2026-12-01)
 
 - **Herd:**
