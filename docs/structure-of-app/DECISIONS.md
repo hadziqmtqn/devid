@@ -45,7 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
-| D-066 | 2026-11-30 | accepted 2026-11-30 as a direction (Phase 17; continues D-044, builds on D-013, D-019 and D-065, amends D-004 and D-008 for Windows); the design is proposed until W1 | Devid comes to Windows 11 x64 with the daemon, the CLI, the TUI and the desktop app. Proposed: `.test` through an NRPT rule to Devid's DNS on `127.0.0.1:53`, subdomains included; the CA in the machine's Root store; the web server on `127.0.0.1:80/443`; PHP from the PHP project's NTS builds through php-cgi, started on demand by the daemon; the daemon's API on a named pipe; nginx and Caddy, not Apache; Windows 10 and arm64 out |
+| D-066 | 2026-11-30 | accepted 2026-11-30 as a direction (Phase 17; continues D-044, builds on D-013, D-019 and D-065, amends D-004 and D-008 for Windows); W1 on GitHub's runners done 2026-12-01, its VM part next | Devid comes to Windows 11 x64 with the daemon, the CLI, the TUI and the desktop app. Proposed: `.test` through an NRPT rule to Devid's DNS on `127.0.0.1:53`, subdomains included; the CA in the machine's Root store; the web server on `127.0.0.1:80/443`; PHP from the PHP project's NTS builds through php-cgi, started on demand by the daemon; the daemon's API on a named pipe; nginx and Caddy, not Apache; Windows 10 and arm64 out |
 | D-065 | 2026-11-28 | accepted 2026-11-28 (Phase 16; builds on D-008, D-035, D-061 and D-063); S1 to S4 done 2026-11-28; done in 0.23.0 2026-11-29 | Every site also answers on one level of subdomains, `<sub>.<name>.test`, with one certificate for `<name>.test` and `*.<name>.test` from the same CA, on nginx, Caddy and Apache, proxy sites included; MySQL and PostgreSQL accounts may be allowed to create databases (MySQL by the `<name>_` prefix, PostgreSQL `CREATEDB`); `devid new wordpress --multisite subdomain|subdir` |
 | D-063 | 2026-11-25 | accepted 2026-11-25 (Phase 15; builds on D-035, D-036, D-054 and D-061); done in 0.22.0 2026-11-27 | `devid new` creates projects with each framework's official tool: blank PHP, Laravel and its starter kits, WordPress (WP-CLI, a Devid MySQL account), Symfony, CodeIgniter 4, static, and Node.js (Vite's React, Vue, Svelte and vanilla, Next.js, Nuxt, SvelteKit, Astro, an Express API) on the user's own Node; the daemon runs the job, and the project is served at `https://<name>.test` with its database, Mail and dev-server commands set up |
 | D-062 | 2026-11-25 | accepted 2026-11-25 (amends D-009); done in 0.20.1 2026-11-25 | PHP 8.6 joins 8.3, 8.4 and 8.5 in devid 0.20.1, built with static-php-cli 2.8.5 plus small fixes for 8.6 only, Xdebug 3.6.0alpha1, phpredis 6.4.0RC1 and pcov's fix commit; 8.3 stays until 2027-12-31; 8.5 stays the default until Xdebug 3.6.0 is stable and the catalog builds for 8.6, which has imagick, ldap and mongodb so far |
@@ -1414,5 +1414,17 @@ See ARCHITECTURE, "PHP runtime".
   - a Windows service running as SYSTEM;
   - WSL (D-001);
   - static-php-cli's Windows build, whose `php.exe` cannot load DLL extensions.
+- **W1 on GitHub's runners (2026-12-01):** the direction holds. Runs 46531834796 to 46542144210 on `windows-2025` back the design, with these changes (`phase-17.md`, "W1 results"):
+  - **DNS:** an NRPT rule to Devid's DNS on `127.0.0.1:53` works in curl.exe, Chrome, Edge and Firefox, subdomains included. `::1` serves when `127.0.0.1:53` is taken.
+  - **The CA** goes in the machine's Root store, and CryptoAPI and the browsers enforce its `.test` constraint. Each leaf also names a CRL that Devid serves, since Windows' own curl.exe refuses a leaf with no CRL address.
+  - **PHP on demand:** the daemon hands its listening socket to php-cgi as standard input, the way php-cgi starts its own children. No php-cgi runs while idle; the first request takes about 50 ms, and 4 run at once.
+  - **Port 80** can be held on Windows: IIS, HTTP.sys, administered exclusions. Setup and `devid doctor` name the cause, and HTTPS on 443 works either way.
+  - **Smaller rules:**
+    - nginx's config uses forward slashes;
+    - children start with `DETACHED_PROCESS`, so none brings a `conhost.exe`;
+    - PostgreSQL never runs under an elevated token;
+    - MongoDB stops with its `shutdown` command;
+    - the app needs `icons/icon.ico`.
+  - **Still open:** the VM's questions (the runtime DLLs, the firewall prompt, WSL, the logon task, Smart App Control and the app).
 - **Plan:** `docs/roadmap/phase-17.md`, milestones W1 to W6, released as 0.24.0.
-- **Status:** accepted on 2026-11-30 as a direction. The design stays proposed until W1's results, which the owner confirms.
+- **Status:** accepted on 2026-11-30 as a direction. W1's runner part was done on 2026-12-01. The design stays proposed until W1's VM part and the owner's confirmation.

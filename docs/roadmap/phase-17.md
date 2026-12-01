@@ -1,8 +1,8 @@
 # Phase 17 Plan: Windows
 
 > Scope: Devid on Windows 11 x64 (the daemon, the CLI, the TUI and the desktop app), with `.test` DNS and its subdomains, HTTPS and ports 80/443 as on macOS and Linux (D-066)
-> Verified against: 2026-11-30 (Devid 0.23.0, main eff0157; `platform/`, `helper.rs`, `install.rs`, `php.rs`, `supervisor.rs`, `ondemand.rs`, `server.rs`, `db.rs`, `crates/gui`; the web sources in "What others do" and "Sources")
-> Status: accepted 2026-11-30 as a direction (D-066): Windows 11 x64 with the app, starting with a spike. The design under "Proposal" is Claude's; W1 tests it, and the owner confirms it with W1's results. The owner's words are in "Owner's answers".
+> Verified against: 2026-11-30 (Devid 0.23.0, main eff0157; `platform/`, `helper.rs`, `install.rs`, `php.rs`, `supervisor.rs`, `ondemand.rs`, `server.rs`, `db.rs`, `crates/gui`; the web sources in "What others do" and "Sources"; W1's runs 46531834796 to 46542144210 on GitHub's `windows-2025`)
+> Status: accepted 2026-11-30 as a direction (D-066): Windows 11 x64 with the app, starting with a spike. The design under "Proposal" is Claude's; W1 tests it, and the owner confirms it with W1's results. The owner's words are in "Owner's answers". **W1's runner part done 2026-12-01** (see "W1 results"): the design holds with the changes listed there; the VM's questions wait for the VM.
 
 D-044 orders the platforms: Apple silicon, then Linux, then Windows. Linux shipped in 0.19.0 (Ubuntu) and 0.20.0 (Arch). On 2026-11-28 the owner put subdomains first (Phase 16, 0.23.0). On 2026-11-30 they asked whether Windows, the app included, could come next, and after Claude's answer said "Ya, tulis rencananya". The README and D-019 call Windows the largest platform effort: it needs its own PHP builds and has no php-fpm.
 
@@ -163,6 +163,127 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 13. **Idle cost:** the daemon, nginx, and no php-cgi, measured as on macOS.
 14. **Devid's own build:** which files fail to compile for `x86_64-pc-windows-msvc` today, to size W3.
 
+## W1 results (2026-12-01)
+
+### Setup
+
+- **The spike:** `.github/workflows/spike-windows.yml` runs `spike/windows/` on every push to a `spike/windows-*` branch. It has three jobs on `windows-2025` (Windows Server 2025 Datacenter 10.0.26100):
+  - **build:** `cargo check` of the workspace;
+  - **web:** PHP, the web servers, DNS, the CA, ports, the pipe, job objects and the TCP table;
+  - **db:** the three databases.
+- **The runner:**
+  - It is an administrator without prompts, so the elevated steps ran for real.
+  - "Without admin rights" means a process under a restricted token: the Administrators group deny-only, no privileges, and the user added to the default DACL.
+- **Runs:**
+  - 46531834796, 46533978044 and 46540966101 found and fixed the spike's own bugs;
+  - 46542144210 is the run every number below comes from, unless one names another.
+- **Not on a runner:** the VM's questions (1's missing runtime, 5's firewall prompt and WSL, 7, 11's Smart App Control, and 12) wait for the owner's Windows 11 VM.
+
+### Answers
+
+1. **PHP's builds:**
+   - **The builds run:** the PHP project's 8.4.28 (VS17) and 8.6.0 (VS18) run as `php-cgi`. Each zip's SHA-256 matched `releases.json`.
+   - **No runtime inside:** neither zip carries the Visual C++ runtime. The runner has 14.52, new enough for the VS18 build. Whether its DLLs can sit beside `php.exe` on a machine without it is the VM's question.
+   - **Extensions on 8.4:** apcu 5.1.28, imagick 3.8.1 (273 formats) and Xdebug 3.5.3 load.
+   - **Extensions on 8.6:** none of the three has a DLL for 8.6 yet.
+2. **PHP on demand,** behind nginx, 4 requests of 1 s at once:
+
+   | Way | php-cgi while idle | First request | Next request | 4 at once | Memory |
+   |---|---|---|---|---|---|
+   | (a) the socket handed over as stdin | 0 | 55 ms | 15 ms | 1.11 s | 55 MB for 4 |
+   | (b) `PHP_FCGI_CHILDREN=4` | 5, always | — | — | 1.05 s | 69 MB working set, idle |
+   | (c) a relay in front of php-cgi on ports of their own | 0 | 519 ms | 35 ms | 1.56 s | 55 MB for 4 |
+
+   - **Idle stop:** (a) and (c) stopped every php-cgi after 10 s idle. Caddy reached (a) as nginx did.
+   - **Way (a) is the fastest:** php-cgi starts in about 50 ms, and no hop is added, since php-cgi accepts on the daemon's own socket.
+   - **Counting busy php-cgi:** the TCP table names the daemon, which created that socket, as the owner of the connections php-cgi accepts. So the daemon counts busy php-cgi by the established connections on the port, not by pid.
+3. **nginx and Caddy:**
+   - **nginx 1.30.8** (nginx.org's Windows zip) runs as an ordinary child.
+     - It takes Devid-style config with `C:/` paths. It refuses backslash paths, since `\` escapes in its config, so Devid writes forward slashes.
+     - It serves a site, its subdomain, and PHP over HTTPS on `127.0.0.1:443`. `ssl_reject_handshake` refuses `a.b.shop.test`.
+     - `nginx -s reload` (a named event) added a site, and a 4 s request in flight finished with 200.
+   - **Caddy 2.11.9,** with its admin API and automatic HTTPS off, served the same sites through php-cgi.
+4. **DNS:**
+   - **The NRPT rule:** `Add-DnsClientNrptRule -Namespace .test -NameServers 127.0.0.1` needs admin rights. With it, `Resolve-DnsName` sent `shop.test`, `acme.shop.test` and `a.b.shop.test` to the stand-in on `127.0.0.1:53`, while `github.com` kept its normal route.
+   - **Clients:** curl.exe and the browsers reached `https://acme.shop.test/` with no other setting, through the rule and the machine's Root store: Chrome 158, Edge 158 and Firefox 160. `nslookup` bypasses the rule, since it has its own resolver.
+   - **With Devid's DNS down:** a lookup fails at once ("forcibly closed"), nothing is cached, and the name resolves as soon as the DNS is back.
+   - **Firefox's "max protection" DNS over HTTPS** cannot resolve `.test`. It can once `test` is in `network.trr.excluded-domains`.
+5. **Ports:**
+   - **Without admin rights:** a process listens on `127.0.0.1:443`, and on `127.0.0.1:53` over TCP and UDP. ICS's DNS proxy on the runner held port 53 on its own address only (`172.x.x.1`), not on loopback.
+   - **An NRPT rule to `::1`** works, for when `127.0.0.1:53` is taken.
+   - **Port 80 on the runner:**
+     - it is an administered port exclusion, and HTTP.sys (the System process, PID 4) listens on `[::]:80`, so a bind to `127.0.0.1:80` failed with 10013 even for an administrator;
+     - `netsh int ipv4 delete excludedportrange` was refused;
+     - after IIS was installed and `W3SVC` and `WAS` were stopped, the bind succeeded.
+   - **Excluded ranges:** Hyper-V/WinNAT's were 5985–5986, 47001 and 49696–49895. Devid's ports stay out of them.
+6. **CA:**
+   - **Adding it:** in the machine's Root store, `certutil -addstore Root` needs no prompt when elevated. The user's store waits for a confirmation dialog.
+   - **The `.test` constraint is enforced.** `certutil -verify` flags `CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT` on a leaf outside `.test`, and the same CA's leaf for `devid-rogue.example` is refused by:
+     - curl.exe (`SEC_E_WRONG_PRINCIPAL`);
+     - Firefox (an insecure-certificate error);
+     - Chrome and Edge (`ERR_CERT_INVALID`).
+   - **Revocation:**
+     - curl.exe (Schannel) refuses a leaf with no CRL address: `CRYPT_E_NO_REVOCATION_CHECK`. `--ssl-no-revoke` and `--ssl-revoke-best-effort` get past it.
+     - A leaf that names a CRL, which nginx served from `http://127.0.0.1:8088/devid-ca.crl`, passes curl.exe's default check. The browsers do not ask.
+   - **PHP's curl** (OpenSSL) trusts the CA through `curl.cainfo`, as on macOS and Linux, or through `CURLSSLOPT_NATIVE_CA`. With neither, it fails.
+7. **The daemon's start:** the VM's question.
+8. **The named pipe:**
+   - **The user's pipe:** with an access list naming only the user, the user sent a JSON line and got one back, and another local user was refused (5).
+   - **The default access list** lets that user open a pipe for reading.
+   - **The name:** a second `FILE_FLAG_FIRST_PIPE_INSTANCE` pipe of a taken name fails.
+9. **Child processes:**
+   - **The job object:** `taskkill /F` of a stand-in daemon in a kill-on-close job ended all 12 of its processes: nginx's master and worker, php-cgi's parent and children, a sleeper, and their `conhost.exe`.
+   - **MySQL 8.4.13** (ZIP Archive, 268 MB) initialised, ran on `127.0.0.1:3307` and stopped cleanly with `mysqladmin shutdown` in under 1.1 s.
+   - **PostgreSQL 18.7** (EDB's binaries zip, 371 MB):
+     - it refuses to run under an administrator's token;
+     - under a restricted token it ran, and `postmaster.pid` named it with `ready` on line 8, as on Unix;
+     - `pg_ctl stop -m fast` stopped it cleanly in 0.1 s;
+     - `pg_ctl start`, run by an administrator, restricts itself and works too.
+   - **MongoDB 8.0.38** (771 MB) ran and stopped cleanly with its `shutdown` command. `mongod --shutdown` does not exist on Windows.
+10. **On-demand's check:** psutil's reading of the TCP table with owning processes found a process's open connection only while it was open, at 0.4 to 0.7 ms a read. For a socket handed over from another process, the table names the process that created it (question 2).
+11. **The Mark of the Web:** none on files that Windows PowerShell 5.1 (`Invoke-WebRequest -UseBasicParsing`), PowerShell 7 or curl.exe downloaded. Smart App Control is the VM's question.
+12. **The app:** the VM's question.
+13. **Idle cost:**
+    - **nginx:** 31 MB working set, 7 MB private.
+    - **Caddy:** 33 MB working set, 56 MB private.
+    - **php-cgi:** none in ways (a) and (c).
+    - **The databases** (working set): MySQL 28 MB; PostgreSQL 130 MB across its processes, 32 MB private; MongoDB 137 MB.
+    - **conhost.exe:** each console program started with `CREATE_NO_WINDOW` gets one, 6.9 MB each; with `DETACHED_PROCESS` it gets none.
+14. **Devid's own build:**
+    - **The daemon:** `cargo check` stops in `devid-daemon` with 92 errors in 16 files: `supervisor.rs` 21, `commands.rs` 16, `server.rs` 14, `install.rs` 9, `helper.rs` 7, `db.rs` 6, `ca.rs` 5, `paths.rs` 5, and 1 or 2 in eight more. They are Unix-only APIs:
+      - `libc` functions such as `setsid` (E0425, 44);
+      - methods such as `Permissions::mode`, `Command::pre_exec` and `Metadata::ino` (E0599, 28);
+      - `std::os::unix` (E0433, 17).
+    - **The CLI and the app** were not checked behind it.
+    - **The app's build script** needs `crates/gui/icons/icon.ico`.
+
+### What this changes in the plan
+
+- **DNS:** NRPT to `127.0.0.1:53` as proposed, with `::1` when `127.0.0.1:53` is taken. `devid doctor` checks the effective policy.
+- **The CA:**
+  - in the machine's Root store, as proposed;
+  - a site's leaf also names a CRL, which Devid serves on `127.0.0.1`, so Windows' own curl.exe accepts Devid's sites as browsers do;
+  - PHP gets the CA through `curl.cainfo` and `openssl.cafile`, as on macOS and Linux.
+- **Port 80** can be unavailable on Windows: IIS, HTTP.sys and administered exclusions. Setup and `devid doctor` name the cause, and Devid serves HTTPS on 443 either way.
+- **PHP on demand:** way (a).
+  - The daemon holds each version's port and hands the socket to php-cgi as its standard input on the first connection.
+  - It starts another php-cgi while every one is busy, up to 4, and stops them after 10 s idle.
+  - It counts busy php-cgi by the established connections on the port.
+- **nginx's config** uses forward slashes on Windows.
+- **Children start with `DETACHED_PROCESS`,** not `CREATE_NO_WINDOW`, so none brings a `conhost.exe`.
+- **PostgreSQL** starts as the daemon starts it elsewhere, from a daemon that is not elevated. The logon task runs it that way. If the daemon is ever elevated, it starts PostgreSQL under a restricted token with the user in the default DACL, as `pg_ctl` does.
+- **MongoDB** stops with its `shutdown` command.
+- **Extensions for 8.6:** neither Xdebug, apcu nor imagick has an 8.6 DLL yet. W2 builds them with `php-windows-builder` or waits.
+- **The app** needs `icons/icon.ico` (W5).
+
+### Still open, on the VM
+
+- The Visual C++ runtime's DLLs beside `php.exe` on a machine without it (question 1).
+- The firewall prompt, and WSL (question 5).
+- The logon task (question 7).
+- Smart App Control (question 11).
+- The app (question 12).
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule
@@ -215,7 +336,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 
 | # | Milestone | Done when |
 |---|---|---|
-| W1 | **Spike** on GitHub's Windows runners and the VM | the answers to "W1: what the spike must answer" are in this doc, and D-066 is confirmed or changed to match them |
+| W1 | **Spike** on GitHub's Windows runners and the VM | the answers to "W1: what the spike must answer" are in this doc, and D-066 is confirmed or changed to match them (the runners' part done 2026-12-01, see "W1 results"; the VM's part next) |
 | W2 | **Runtime for Windows** (devid-binaries): PHP 8.3–8.6 from the PHP project's NTS builds, and the catalog's DLLs that exist for them; nginx, Caddy and Mailpit; MySQL, PostgreSQL and MongoDB; `windows-x86_64` entries in both manifests | a runtime release and `db-latest` hold Windows builds, and Devid 0.23 on macOS and Linux still updates from them |
 | W3 | **Daemon on Windows:** the workspace builds; the platform interface's Windows side (the elevated step, the logon start, PATH, browser trust); the named pipe; the child processes; the PHP pool; the wake port; `devid doctor` | clippy and the tests pass on a Windows runner; on a runner, `devid setup` serves a site and a subdomain at `https://<site>.test` (curl and headless Chrome and Edge), and `devid uninstall` removes what setup added |
 | W4 | **Install, update and CI:** `install.ps1` and self-update on Windows; a Windows build in `release.yml`; `scripts/windows-e2e.ps1` in CI, with Mail, a database, `devid new` and on-demand | a dry run builds macOS, Linux and Windows and passes the smoke tests on each |
