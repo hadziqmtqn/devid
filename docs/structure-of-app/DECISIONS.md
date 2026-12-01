@@ -1469,4 +1469,10 @@ See ARCHITECTURE, "PHP runtime".
 - **Plan:** `docs/roadmap/phase-18.md`, milestones M1 to M6.
 - **M2 (2026-12-01):** the six other read tools, in `src/mcp/` only. `mail` lists 50 messages at most, since 100 came to about 24,000 tokens with the answer's two copies; a message's HTML comes only when asked for or when it has no text. On a throwaway Devid, Claude Code read a Laravel site's `.env` lines for Devid's MySQL and the email the site sent, through these tools only (`phase-18.md`, "M2 results").
 - **M3 (2026-12-01):** the ten change tools, only with `devid mcp --allow-changes`; `mail_clear` is the one marked destructive, `db_start` and `new_project` the ones marked as reaching the internet. On a throwaway Devid, Claude Code started MySQL, created a Laravel project with a kit and MySQL, turned Xdebug on and started Vite through them; Claude Code waited for a 37 s `new_project` without a timeout, and a call dropped mid-way left the daemon's job to finish (`phase-18.md`, "M3 results").
-- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 and M3 done on 2026-12-01.
+- **M4 (2026-12-01):**
+  - `devid mcp add|remove|agents`, with Devid's own record of what it added in `mcp-agents.json`.
+  - `devid uninstall` removes those entries first.
+  - Agents are found on PATH with PATHEXT's extensions, so Windows needs no OS-specific code.
+  - The guide's `/docs/mcp`, README, and the competitors note's Trust line ("no AI built in" plus the optional MCP server).
+  - The check with the owner's own Claude Code moves to M6's rc, since `add` registers the installed `devid`, which is 0.23.0 on the M1 (`phase-18.md`, "M4 results").
+- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 and M3 done on 2026-12-01; M4 built on 2026-12-01.

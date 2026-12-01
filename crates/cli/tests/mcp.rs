@@ -342,3 +342,101 @@ fn mcp_code_has_no_platform_code() {
         }
     }
 }
+
+/// A stand-in for `claude` or `codex`: `mcp add` keeps one entry and refuses a second, as Claude
+/// Code does; `mcp remove` fails when there is nothing to remove. Every call is logged.
+fn stand_in(bin: &Path, name: &str) {
+    let script = format!(
+        r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo "$*" >> "$dir/{name}.log"
+entry="$dir/{name}.entry"
+case "$1 $2" in
+  "mcp add") [ -f "$entry" ] && {{ echo "MCP server devid already exists" >&2; exit 1; }}; echo "$*" > "$entry"; echo "Added devid" ;;
+  "mcp remove") [ -f "$entry" ] || {{ echo "No MCP server named devid" >&2; exit 1; }}; rm "$entry"; echo "Removed devid" ;;
+  *) exit 2 ;;
+esac
+"#
+    );
+    let path = bin.join(name);
+    fs::write(&path, script).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&path).status().unwrap().success());
+}
+
+#[test]
+fn adding_devid_to_agents_with_their_own_commands() {
+    let root = temp_root("devid-mcp-agents");
+    let (home, bin) = (root.join("home"), root.join("agents-bin"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    stand_in(&bin, "claude");
+    stand_in(&bin, "codex");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("DEVID_HOME", &home)
+            .env("HOME", &root)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let entry = |name: &str| fs::read_to_string(bin.join(format!("{name}.entry"))).ok();
+    let record =
+        || fs::read_to_string(home.join("mcp-agents.json")).ok().map(|s| serde_json::from_str::<Value>(&s).unwrap());
+
+    let (ok, out) = run(&["mcp", "agents", "--json"]);
+    assert!(ok, "{out}");
+    let listed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(listed["agents"][0]["command"], bin.join("claude").display().to_string());
+    assert_eq!(listed["agents"][0]["added"], false);
+    assert_eq!(listed["json_clients"][0]["json"]["mcpServers"]["devid"]["args"], json!(["mcp"]));
+    assert_eq!(listed["json_clients"][1]["json"]["servers"]["devid"]["type"], "stdio", "VS Code's own key");
+
+    // Added read-only: the agent's own command, with DEVID_HOME since this Devid runs from one.
+    let (ok, out) = run(&["mcp", "add", "claude"]);
+    assert!(ok, "{out}");
+    let added = entry("claude").unwrap();
+    let want = format!("mcp add --scope user devid -e DEVID_HOME={} -- ", home.display());
+    assert!(added.starts_with(&want), "{added}");
+    assert!(added.trim_end().ends_with("/devid mcp"), "{added}");
+    assert_eq!(record().unwrap()["claude"]["allow_changes"], false);
+
+    // Adding again switches the flag: Devid removes its entry first, which the agent requires.
+    let (ok, out) = run(&["mcp", "add", "claude", "--allow-changes"]);
+    assert!(ok, "{out}");
+    assert!(entry("claude").unwrap().trim_end().ends_with("/devid mcp --allow-changes"));
+    assert_eq!(record().unwrap()["claude"]["allow_changes"], true);
+    let (ok, out) = run(&["mcp", "add", "codex"]);
+    assert!(ok, "{out}");
+    assert!(entry("codex").unwrap().starts_with(&format!("mcp add devid --env DEVID_HOME={} -- ", home.display())));
+    let (_, out) = run(&["mcp", "agents"]);
+    assert!(out.contains("added, its tools may change things") && out.contains("added, its tools only read"), "{out}");
+
+    // One agent out; then uninstall's dry run names the other, and `remove` with no agent takes it out.
+    let (ok, out) = run(&["mcp", "remove", "codex"]);
+    assert!(ok && out.contains("removed Devid from Codex"), "{out}");
+    assert!(entry("codex").is_none());
+    assert!(record().unwrap().get("codex").is_none());
+    let (ok, out) = run(&["uninstall", "--dry-run"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("remove Devid from Claude Code, with their own commands"), "{out}");
+    assert!(entry("claude").is_some(), "a dry run changes nothing");
+    let (ok, out) = run(&["mcp", "remove"]);
+    assert!(ok && out.contains("removed Devid from Claude Code"), "{out}");
+    assert!(entry("claude").is_none());
+    assert!(record().is_none(), "the record goes once it is empty");
+    let (_, out) = run(&["uninstall", "--dry-run"]);
+    assert!(!out.contains("remove Devid from"), "nothing left to remove: {out}");
+
+    // Clients Devid does not add itself to, and an agent that is not installed.
+    let (ok, out) = run(&["mcp", "add", "cursor"]);
+    assert!(!ok && out.contains("devid mcp agents"), "{out}");
+    fs::remove_file(bin.join("codex")).unwrap();
+    let (ok, out) = run(&["mcp", "add", "codex"]);
+    assert!(!ok && out.contains("`codex`, is not on PATH"), "{out}");
+}

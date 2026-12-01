@@ -6,8 +6,11 @@
 //! platform serves it too. When stdin closes, the process ends at once, calls in flight included,
 //! so an agent that quits or dies leaves nothing behind.
 
+mod agents;
 mod rpc;
 mod tools;
+
+pub use agents::{add, agents, recorded, remove, remove_recorded};
 
 use devid_daemon::{paths::Paths, protocol::request};
 use rpc::Incoming;
@@ -84,14 +87,14 @@ fn help(paths: &Paths) -> String {
         "devid mcp is Devid's MCP server for AI coding agents. The agent starts it and talks to it\n\
          over stdin and stdout, so there is nothing to type here. To add it:\n\
          \n\
-         Claude Code:  claude mcp add --scope user devid -- {bin} mcp\n\
-         Codex:        codex mcp add devid -- {bin} mcp\n\
-         Cursor, VS Code, Claude Desktop: in their MCP settings, under \"mcpServers\":\n\
-         \x20 \"devid\": {{ \"command\": \"{bin}\", \"args\": [\"mcp\"] }}\n\
+         Claude Code:  devid mcp add claude\n\
+         Codex:        devid mcp add codex\n\
+         Cursor, VS Code, Claude Desktop: `devid mcp agents` prints the JSON for their settings,\n\
+         \x20 which runs {bin} mcp\n\
          \n\
          The tools read the site of the folder the agent works in, PHP, logs, Devid's databases\n\
          and their .env lines, Mail, and what `devid new` can make. To let the agent also change\n\
-         things (serve a folder, Xdebug, start dev servers and databases, create projects), add\n\
-         `--allow-changes` after `mcp`.\n"
+         things (serve a folder, Xdebug, start dev servers and databases, create projects), add it\n\
+         with `--allow-changes`: `devid mcp add claude --allow-changes`.\n"
     )
 }
