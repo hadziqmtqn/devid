@@ -4,7 +4,7 @@ Devid is a local development environment for Laravel, PHP and Node.js on Macs wi
 
 **Website and guide:** [devid.bekenweb.com](https://devid.bekenweb.com), with the user guide at [devid.bekenweb.com/docs](https://devid.bekenweb.com/docs).
 
-> **Status:** v0.23, used daily on an M1 Mac (an Intel Mac before November 2026, D-052). Apple silicon builds (since v0.14) are tested by hand on the M1 and smoke-tested on GitHub's runners before each release (D-046). Linux builds (Ubuntu since v0.19, D-057; Arch since v0.20, D-059) go through setup, a site over HTTPS and uninstall on Ubuntu and on Arch on GitHub's runners before each release, and were tested by hand on Ubuntu 24.04 Desktop, Arch Linux with KDE Plasma and CachyOS. This repository holds the source, under the [GNU AGPL v3](LICENSE) (D-043). Issues are [here](https://github.com/hadziqmtqn/devid/issues/new/choose) (D-045). The builds and the releases are in [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries); the website and the guide are in [`devid-site`](https://github.com/hadziqmtqn/devid-site).
+> **Status:** v0.24, used daily on an M1 Mac (an Intel Mac before November 2026, D-052). Apple silicon builds (since v0.14) are tested by hand on the M1 and smoke-tested on GitHub's runners before each release (D-046). Linux builds (Ubuntu since v0.19, D-057; Arch since v0.20, D-059) go through setup, a site over HTTPS and uninstall on Ubuntu and on Arch on GitHub's runners before each release, and were tested by hand on Ubuntu 24.04 Desktop, Arch Linux with KDE Plasma and CachyOS. This repository holds the source, under the [GNU AGPL v3](LICENSE) (D-043). Issues are [here](https://github.com/hadziqmtqn/devid/issues/new/choose) (D-045). The builds and the releases are in [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries); the website and the guide are in [`devid-site`](https://github.com/hadziqmtqn/devid-site).
 
 ```sh
 devid park ~/Projects                  # every subfolder becomes <folder>.test
@@ -72,7 +72,7 @@ sudo pacman -S --needed curl nss nftables
 curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.sh | sh
 ```
 
-Devid is an open-source personal project, provided as is. The macOS builds are ad-hoc signed and not notarized; the command installs them without a Gatekeeper prompt. Setup asks for your password once for `.test` DNS, Devid's CA and ports 80/443, and `devid uninstall` undoes it. The [guide](https://devid.bekenweb.com/docs) covers the install options, sites, subdomains, new projects, dev servers on demand, Laravel and Vite, PHP and extensions, web servers, Mail, databases, the desktop app, the TUI, terminal commands, HTTPS, updates, troubleshooting and uninstall.
+Devid is an open-source personal project, provided as is. The macOS builds are ad-hoc signed and not notarized; the command installs them without a Gatekeeper prompt. Setup asks for your password once for `.test` DNS, Devid's CA and ports 80/443, and `devid uninstall` undoes it. The [guide](https://devid.bekenweb.com/docs) covers the install options, sites, subdomains, new projects, dev servers on demand, Laravel and Vite, PHP and extensions, web servers, Mail, databases, the desktop app, the TUI, terminal commands, HTTPS, AI agents, updates, troubleshooting and uninstall.
 
 ## Requirements
 
@@ -109,6 +109,7 @@ No dates yet. New macOS versions are added as GitHub's macOS runners make testin
 - Databases: MySQL, PostgreSQL and MongoDB, each off until started, with an account and its `.env` lines in one step, in the CLI, the TUI and the app (D-061).
 - New projects: `devid new` makes PHP, Laravel, WordPress, Symfony, CodeIgniter, static and Node.js projects with each framework's own tool, served at once with their database and dev server, in the CLI, the TUI and the app. A weekly check makes every template with the real tools on macOS and Ubuntu (D-063).
 - Subdomains: every site also answers on `<sub>.<name>.test` with a certificate for it, on nginx, Caddy and Apache; database accounts that may make databases, one per tenant; and WordPress Multisite networks from `devid new` (D-065).
+- AI agents: `devid mcp`, an MCP server that Claude Code, Codex, Cursor, VS Code and Claude Desktop start themselves, read-only unless added with `--allow-changes`; `devid mcp add` and the app's AI Agents page add it in one step (D-067).
 
 **Next**
 
