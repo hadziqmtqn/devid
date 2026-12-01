@@ -292,6 +292,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -317,6 +318,7 @@ mod tests {
         assert!(!conf.contains("{env.HOME}"));
     }
 
+    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_static_and_proxy() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -334,6 +336,7 @@ mod tests {
         assert!(!conf.contains("devid_refused") && !conf.contains("requests-"), "no on-demand");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -346,6 +349,7 @@ mod tests {
         assert!(block.find(rules).unwrap() < block.find("php_fastcgi").unwrap(), "before php_fastcgi");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -404,6 +408,7 @@ mod tests {
         assert_eq!(conf.matches("keepalive off").count(), 12, "on demand only: 2 sites x 3 blocks x 2 proxies");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };

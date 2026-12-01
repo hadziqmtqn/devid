@@ -495,6 +495,7 @@ mod tests {
         assert_eq!(rfc2822(951_868_800), "Wed, 01 Mar 2000 00:00:00 +0000");
     }
 
+    #[cfg_attr(windows, ignore = "W3b: Mailpit on Windows")]
     #[test]
     fn mailpit_listens_on_loopback_and_answers_only_its_own_host() {
         let paths = Paths { home: PathBuf::from("/Users/x/.devid") };

@@ -908,6 +908,7 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg_attr(windows, ignore = "a systemd unit, checked on Linux and macOS")]
     #[test]
     fn service_unit_runs_the_installed_binary() {
         let paths = Paths { home: PathBuf::from("/home/me/.devid") };

@@ -416,6 +416,7 @@ mod tests {
         assert!(commands().contains(&"mailpit"));
     }
 
+    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
     #[test]
     fn rc_line_is_added_once_and_removed_cleanly() {
         let dir = std::env::temp_dir().join(format!("devid-rc-test-{}", std::process::id()));
@@ -443,6 +444,7 @@ mod tests {
     }
 
     /// fish (D-059): Devid's own file in conf.d, on every OS, made with its folder and deleted again.
+    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
     #[test]
     fn fish_gets_its_own_conf_d_file() {
         let home = std::env::temp_dir().join(format!("devid-fish-test-{}", std::process::id()));
@@ -470,6 +472,7 @@ mod tests {
     }
 
     /// Taking Devid off PATH cleans every file it may have written, whatever the shell is now.
+    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
     #[test]
     fn every_startup_file_devid_may_have_written() {
         let home = Path::new("/home/me");

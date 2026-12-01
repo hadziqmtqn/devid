@@ -1042,6 +1042,7 @@ mod tests {
     }
 
     /// D1's settings, and the paths: binaries in db/, data in data/, logs in log/.
+    #[cfg_attr(windows, ignore = "W3b: the database servers on Windows")]
     #[test]
     fn each_server_runs_with_d1s_settings_on_127_0_0_1() {
         let p = paths("/h/.devid");

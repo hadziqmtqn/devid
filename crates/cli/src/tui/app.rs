@@ -2057,6 +2057,7 @@ mod tests {
         assert_eq!(daemon_json(app.handle_key(ch('y'))), json!({"cmd": "unlink", "name": "shop"}));
     }
 
+    #[cfg_attr(windows, ignore = "W3b: ~ in the TUI on Windows")]
     #[test]
     fn link_park_unpark() {
         let mut app = with_sites();
@@ -2580,6 +2581,7 @@ mod tests {
         assert!(matches!(app.handle_key(key(KeyCode::Esc)), Action::Refresh));
     }
 
+    #[cfg_attr(windows, ignore = "W3b: ~ in the TUI on Windows")]
     #[test]
     fn tilde() {
         let home = std::env::var("HOME").unwrap();
