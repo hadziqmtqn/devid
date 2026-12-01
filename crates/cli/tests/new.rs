@@ -1,18 +1,17 @@
 //! `devid new` end to end (D-063), with a fake PHP that plays Composer and artisan: the checks made
 //! before anything is written, each PHP template's settings files, the site it ends as (parked or
 //! linked, isolated), the progress, and what a failure leaves.
-// Unix only until Phase 17 W3c's second part: its fake PHP, which plays Composer and artisan, is a
-// shell script.
-#![cfg(unix)]
+//! On Windows (D-066) the stand-in `php.exe` plays Composer and artisan the same way.
 
 mod common;
 
 use common::*;
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 /// PHP that acts as composer.phar (`create-project` makes a folder that looks like the package's)
 /// and as artisan, and records what it was asked in `<DEVID_HOME>/calls`.
+#[cfg(unix)]
 const FAKE_PHP: &str = r#"#!/bin/sh
 case "$1" in
   *composer.phar)
@@ -66,8 +65,12 @@ fn new_projects_from_the_php_templates() {
     fs::create_dir_all(&sites).unwrap();
     fs::create_dir_all(&elsewhere).unwrap();
     let build = fake_build(&root, "8.5");
-    fs::write(build.join("php"), FAKE_PHP).unwrap();
-    fs::set_permissions(build.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(build.join("php"), FAKE_PHP).unwrap();
+        fs::set_permissions(build.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::create_dir_all(home.join("composer")).unwrap();
     fs::write(home.join("composer/composer.phar"), "").unwrap();
     let s = |p: &Path| p.to_str().unwrap().to_string();
@@ -127,15 +130,19 @@ fn new_projects_from_the_php_templates() {
     assert_eq!(site(&listed, "shop")["preset"], "laravel");
 
     // A starter kit saves Vite as the site's command (Node is checked first; skip without one).
-    let kit = devid(&home, &["new", "laravel", "kit", "--kit", "react"]);
-    if kit.status.success() {
-        let calls = fs::read_to_string(home.join("calls")).unwrap();
-        assert!(calls.contains("laravel/react-starter-kit") && calls.contains("--stability=dev"), "{calls}");
-        let cmds = request_json(&home, r#"{"cmd":"sites"}"#);
-        let kit_site = site(&cmds["sites"], "kit");
-        assert!(kit_site["commands"].to_string().contains("npm run dev"), "{kit_site}");
-    } else {
-        assert!(stderr(&kit).contains("Node.js"), "{}", stderr(&kit));
+    // Windows' runner has a real Node, which real npm would run on: W3c's Node part brings fakes.
+    #[cfg(unix)]
+    {
+        let kit = devid(&home, &["new", "laravel", "kit", "--kit", "react"]);
+        if kit.status.success() {
+            let calls = fs::read_to_string(home.join("calls")).unwrap();
+            assert!(calls.contains("laravel/react-starter-kit") && calls.contains("--stability=dev"), "{calls}");
+            let cmds = request_json(&home, r#"{"cmd":"sites"}"#);
+            let kit_site = site(&cmds["sites"], "kit");
+            assert!(kit_site["commands"].to_string().contains("npm run dev"), "{kit_site}");
+        } else {
+            assert!(stderr(&kit).contains("Node.js"), "{}", stderr(&kit));
+        }
     }
 
     // Symfony's web app: no Docker files, and SQLite in .env.local.
@@ -176,7 +183,9 @@ fn new_projects_from_the_php_templates() {
 /// Node, npm and npx in `<DEVID_HOME>/bin`, which comes first on the PATH Devid gives tools: the
 /// create tools make a package.json like the framework's, `npm install` a node_modules folder,
 /// and `npm view` answers with Vite's `engines.node`. `<DEVID_HOME>/node-version` sets the Node.
+#[cfg(unix)]
 const FAKE_NODE: &str = "#!/bin/sh\ncat \"$DEVID_HOME/node-version\" 2>/dev/null || echo v24.22.3\n";
+#[cfg(unix)]
 const FAKE_NPM: &str = r#"#!/bin/sh
 echo "$(basename "$0") $*" >> "$DEVID_HOME/calls"
 case "$1" in
@@ -188,8 +197,11 @@ esac
 exit 0
 "#;
 
+/// Unix only until W3c's third part, which brings on-demand dev servers to Windows.
+#[cfg(unix)]
 #[test]
 fn new_node_projects_are_proxied_and_start_on_demand() {
+    use std::os::unix::fs::PermissionsExt;
     let root = temp_root("devid-new-node-it");
     let home = root.join("home");
     let sites = root.join("sites");

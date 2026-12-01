@@ -251,7 +251,7 @@ pub fn write_config(paths: &Paths, version: &str) -> io::Result<()> {
 /// A path as an ini value: as it is on Unix (Devid's own paths need no quotes there), and on
 /// Windows quoted with forward slashes, which PHP reads there too, so that no `\\` or `$` in it
 /// means anything to the ini parser.
-fn ini_path(path: &Path) -> String {
+pub(crate) fn ini_path(path: &Path) -> String {
     match cfg!(windows) {
         true => format!("\"{}\"", path.display().to_string().replace('\\', "/")),
         false => path.display().to_string(),
@@ -326,13 +326,23 @@ fn write_windows_ini(paths: &Paths, version: &str) -> io::Result<()> {
 }
 
 /// The environment php-fpm, php-cgi and the command-line PHP run with. D-008: never fall back to
-/// compiled-in ini paths.
+/// compiled-in ini paths. On Windows, catalog extensions that bring DLLs of their own put their
+/// folders before this process's PATH (`phpext::dll_dirs`).
 pub fn env(paths: &Paths, version: &str) -> Vec<(String, std::ffi::OsString)> {
     let etc = etc(paths, version);
-    [("PHPRC".into(), etc.clone().into()), ("PHP_INI_SCAN_DIR".into(), etc.join("conf.d").into())]
-        .into_iter()
-        .chain(crate::phpext::env(paths, version).into_iter().map(|(k, v)| (k, v.into())))
-        .collect()
+    let mut env: Vec<(String, std::ffi::OsString)> =
+        [("PHPRC".into(), etc.clone().into()), ("PHP_INI_SCAN_DIR".into(), etc.join("conf.d").into())]
+            .into_iter()
+            .chain(crate::phpext::env(paths, version).into_iter().map(|(k, v)| (k, v.into())))
+            .collect();
+    let dlls = crate::phpext::dll_dirs(paths, version);
+    if cfg!(windows) && !dlls.is_empty() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(joined) = std::env::join_paths(dlls.into_iter().chain(std::env::split_paths(&path))) {
+            env.push(("PATH".into(), joined));
+        }
+    }
+    env
 }
 
 /// How the supervisor runs PHP for `version`: php-fpm, or on Windows Devid's own pool

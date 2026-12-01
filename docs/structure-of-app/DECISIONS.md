@@ -1440,6 +1440,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Extensions:** a Devid-owned `conf.d\devid-windows.ini` turns on Devid's extensions that the build has as DLLs. php.ini stays the owner's.
   - **PHP's CA bundle** is the Root store's certificates plus the Devid CA.
   - **nginx reloads** with `nginx -s reload`.
+- **W3c's extensions and new projects (2026-12-01)** (`phase-17.md`, "W3c's extensions and new projects"): a catalog extension's own DLLs stay in its folder under `php-ext`, which goes on PHP's PATH, rather than beside `php.exe`, where a PHP update would remove them.
 - **Amended (2026-12-01), the version:** Phase 18's MCP (D-067) ships first and takes 0.24.0, as D-067 provides, so Windows ships as 0.25.0. Where this entry and `phase-17.md` said 0.24.0, they now mean 0.25.0.
 - **Plan:** `docs/roadmap/phase-17.md`, milestones W1 to W6, released as 0.24.0 (now 0.25.0, see the amendment above).
 - **Status:** accepted on 2026-11-30 as a direction. W1's runner part was done on 2026-12-01. The design stays proposed until W1's VM part and the owner's confirmation.
