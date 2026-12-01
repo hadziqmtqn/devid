@@ -1,6 +1,8 @@
 //! D-053: Devid's commands on PATH for new terminals. The app's Add to PATH goes through the
 //! daemon's `shell_path`; `devid path` does the same without it. Both write only to the HOME the
 //! test gives them.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 mod common;
 use common::*;
 use std::fs;

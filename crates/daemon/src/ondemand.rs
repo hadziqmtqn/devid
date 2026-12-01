@@ -23,13 +23,13 @@ use crate::{
     paths::Paths,
     ports,
     sites::Site,
+    sys::Stream,
 };
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    os::unix::net::UnixStream,
     sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -139,7 +139,7 @@ fn redirect_target(target: &str) -> String {
 }
 
 /// Read one wake request from the web server, its body read and dropped; None for anything else.
-pub fn read_request(stream: &mut UnixStream) -> io::Result<Option<WakeRequest>> {
+pub fn read_request(stream: &mut Stream) -> io::Result<Option<WakeRequest>> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
@@ -518,9 +518,11 @@ mod tests {
     }
 
     /// Send `raw` as the web server would and read it as the daemon does; then send "NEXT", which
-    /// must be all that is left: the request was read to its end, and no further.
+    /// must be all that is left: the request was read to its end, and no further. Over a socket
+    /// pair, which Windows gets with the named pipe (W3b).
+    #[cfg(unix)]
     fn read_raw(raw: &[u8]) -> (Option<WakeRequest>, Vec<u8>) {
-        let (mut server, mut daemon) = UnixStream::pair().unwrap();
+        let (mut server, mut daemon) = Stream::pair().unwrap();
         let (done, read) = std::sync::mpsc::channel::<()>();
         let raw = raw.to_vec();
         let writer = thread::spawn(move || {
@@ -536,6 +538,7 @@ mod tests {
         (req, rest)
     }
 
+    #[cfg(unix)]
     #[test]
     fn bodies_are_read_and_dropped() {
         let head = "GET / HTTP/1.1\r\nX-Devid-Site: shop\r\nX-Devid-Request: POST /f HTTP/1.1\r\n";

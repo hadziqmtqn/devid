@@ -1,5 +1,7 @@
 //! Output to a reader that went away (`devid sites | head -1`): the CLI ends quietly with success
 //! instead of panicking on the broken pipe, so such pipelines hold under `set -o pipefail`.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

@@ -1,5 +1,7 @@
 //! M7: switching the active web server between nginx, Caddy and Apache (fakes, so CI can run it).
 //! Apache is macOS's own httpd; Linux refuses it (D-057), and the test checks that instead.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

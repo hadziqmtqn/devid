@@ -6,10 +6,9 @@
 //! The CA is name-constrained to `.<tld>` (see ca.rs), so trusting it cannot vouch for any real
 //! domain.
 
-use crate::sites;
+use crate::{sites, sys};
 use std::{
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -133,7 +132,7 @@ pub fn apply(actions: &[Action], mut log: impl FnMut(&str)) -> io::Result<()> {
                     fs::create_dir_all(dir)?;
                 }
                 fs::copy(from, to)?;
-                fs::set_permissions(to, fs::Permissions::from_mode(0o644))?;
+                sys::set_mode(to, 0o644)?;
             }
             // Links count as present, dangling or not: a backup that is a link to a missing file
             // still goes back, rather than the path being removed.
@@ -155,7 +154,7 @@ pub fn apply(actions: &[Action], mut log: impl FnMut(&str)) -> io::Result<()> {
                         fs::rename(path, &backup_file)?;
                     }
                 }
-                std::os::unix::fs::symlink(target, path)?;
+                sys::symlink(target, path)?;
             }
             Action::Restore { path } => {
                 let backup_file = backup_path(path);
@@ -203,10 +202,14 @@ mod tests {
         assert!(validate(&Plan { tld: "te st".into(), ..ok.clone() }).is_err());
         assert!(validate(&Plan { http_port: 80, ..ok.clone() }).is_err(), "targets must be unprivileged");
         assert!(validate(&Plan { ca_cert: "/etc/passwd".into(), ..ok.clone() }).is_err());
-        std::os::unix::fs::symlink("/etc/hosts", dir.join("ca/link.crt")).unwrap();
-        fs::create_dir_all(dir.join("x/ca")).unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", dir.join("x/ca/devid-ca.crt")).unwrap();
-        assert!(validate(&Plan { ca_cert: dir.join("x/ca/devid-ca.crt"), ..ok }).is_err(), "no symlinks");
+        // A symlink needs Developer Mode on Windows; the elevated step there takes no links (W3d).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", dir.join("ca/link.crt")).unwrap();
+            fs::create_dir_all(dir.join("x/ca")).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", dir.join("x/ca/devid-ca.crt")).unwrap();
+            assert!(validate(&Plan { ca_cert: dir.join("x/ca/devid-ca.crt"), ..ok }).is_err(), "no symlinks");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -231,15 +234,19 @@ mod tests {
         let copy = dir.join("ca/devid-ca.crt");
         apply(&[Action::Copy { from: target.clone(), to: copy.clone() }], |_| {}).unwrap();
         assert_eq!(fs::read_to_string(&copy).unwrap(), "nameserver 127.0.0.1\n");
-        assert_eq!(fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o644, "readable by all");
-
-        let failing = Action::Run { program: "/usr/bin/false".into(), args: vec![], ok_to_fail: false };
-        assert!(apply(&[failing], |_| {}).is_err());
+        #[cfg(unix)]
+        {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&copy).unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o644, "readable by all");
+            let failing = Action::Run { program: "/usr/bin/false".into(), args: vec![], ok_to_fail: false };
+            assert!(apply(&[failing], |_| {}).is_err());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
     /// /etc/resolv.conf on Arch (D-059): a regular file NetworkManager writes, or a link. Linking it
     /// to systemd-resolved's stub and putting it back must keep its type and content exactly.
+    #[cfg(unix)]
     #[test]
     fn link_backs_up_once_and_restore_puts_back_a_file_or_a_link() {
         use std::os::unix::fs::symlink;

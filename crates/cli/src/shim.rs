@@ -21,7 +21,6 @@ use devid_daemon::{
 };
 use std::{
     ffi::OsString,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -58,7 +57,7 @@ fn php_bin(paths: &Paths, version: &str) -> Result<PathBuf, String> {
 /// exec() into the program; only returns on error.
 fn run(name: &str, args: Vec<OsString>, paths: &Paths) -> String {
     match command(name, args, paths) {
-        Ok(mut cmd) => cmd.exec().to_string(),
+        Ok(mut cmd) => devid_daemon::sys::exec(&mut cmd).to_string(),
         Err(e) => e,
     }
 }
@@ -120,7 +119,7 @@ fn php_command(paths: &Paths, name: &str, version: &str, bin: PathBuf, args: Vec
     } else {
         // PHP_BINARY comes from argv[0] through PATH, so child processes (`artisan serve`, parallel
         // tests) come back through this same shim, and `php8.4`'s children stay on 8.4.
-        cmd.arg0(name);
+        devid_daemon::sys::set_arg0(&mut cmd, name);
     }
     cmd.args(args);
     Ok(cmd)

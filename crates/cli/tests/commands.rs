@@ -1,5 +1,7 @@
 //! User commands (D-036, Phase 8 A4): saved per site, run by the daemon in their own process
 //! group with output in a log, stopped completely, and stopped after a daemon crash.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 use common::*;

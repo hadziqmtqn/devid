@@ -284,6 +284,20 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 - Smart App Control (question 11).
 - The app (question 12).
 
+## W3 in steps (2026-12-01)
+
+W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.
+
+| Step | What | Done when |
+|---|---|---|
+| W3a | **The build:** the daemon and the CLI compile on Windows. The calls that differ between Unix and Windows move behind `sys`, with a Unix and a Windows side: signals, how a child starts, the daemon's socket, file modes and links, the account's home and login shell, and curl. `platform/windows.rs` holds the platform functions, which the steps below fill. | CI's `windows` job passes clippy and the unit tests. The integration tests stay Unix-only, since their stand-ins are shell scripts. |
+| W3b | **The daemon runs:** the named pipe; child processes in a job object, started with `DETACHED_PROCESS`; each server's own stop command; `cmd /c` for user commands; the logon task. The integration tests' stand-ins become programs that run on Windows too. | `devid daemon run` answers the CLI on a runner, and the integration tests run on Windows. |
+| W3c | **PHP and the web servers:** the php-cgi pool (way (a)); nginx's and Caddy's configs with forward slashes; the wake port; on-demand's TCP table. | A site's PHP answers through nginx and through Caddy on a runner. |
+| W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. | `devid setup` and `devid uninstall` work on a runner. |
+| W3e | **End to end:** `scripts/windows-e2e.ps1` in CI, which W4 extends. | W3's "Done when" (see "Milestones"). |
+
+Until W3b, the Windows side of `sys` either does nothing or answers `Unsupported`, and setup stops at `platform::prerequisites`. Nobody can run a Devid build on Windows before W4 makes one.
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule

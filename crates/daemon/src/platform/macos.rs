@@ -220,8 +220,13 @@ pub fn agent_plist(paths: &Paths) -> String {
 }
 
 fn gui_domain() -> String {
+    #[cfg(unix)]
     // SAFETY: getuid has no preconditions.
-    format!("gui/{}", unsafe { libc::getuid() })
+    let uid = unsafe { libc::getuid() };
+    // launchd exists only on macOS; this keeps the module building on Windows.
+    #[cfg(not(unix))]
+    let uid = 0;
+    format!("gui/{uid}")
 }
 
 /// Write the LaunchAgent and (re)load it so it starts the daemon now and at every login.

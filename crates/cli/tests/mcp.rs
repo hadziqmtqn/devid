@@ -1,5 +1,7 @@
 //! `devid mcp` end to end (D-067): an agent's side of the pipe, against a test daemon. Both kinds
 //! of client, the read tools, and the process ending when its stdin closes or its agent dies.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

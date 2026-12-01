@@ -2,6 +2,8 @@
 //! runs the server with the daemon and gives Devid its own account. Fake servers (a shell script
 //! and perl, which listen on the port and make the socket as the real ones do) stand in for MySQL,
 //! PostgreSQL and MongoDB; the real ones ran through the same steps in D1's spike (spike/db/).
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

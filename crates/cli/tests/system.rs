@@ -1,5 +1,7 @@
 //! M5 without root: the daemon's DNS responder over real UDP, and the helper's dry run and
 //! root guard. The root-only `helper apply` itself is verified manually (it changes the system).
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

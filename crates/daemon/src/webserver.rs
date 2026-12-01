@@ -7,7 +7,7 @@ pub const SERVERS: [&str; 3] = ["nginx", "caddy", "apache"];
 
 /// How a running server picks up a new config.
 pub enum Reload {
-    Signal(libc::c_int),
+    Signal(crate::sys::Signal),
     /// Caddy has no signal reload while its admin API is off.
     Restart,
 }
@@ -64,8 +64,8 @@ pub fn reload(name: &str) -> Reload {
     match name {
         "caddy" => Reload::Restart,
         // Graceful restart: finish in-flight requests, then load the new config.
-        "apache" => Reload::Signal(libc::SIGUSR1),
-        _ => Reload::Signal(libc::SIGHUP),
+        "apache" => Reload::Signal(crate::sys::SIGUSR1),
+        _ => Reload::Signal(crate::sys::SIGHUP),
     }
 }
 

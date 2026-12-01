@@ -1,6 +1,8 @@
 //! Phase 9 M3 (D-049): Mail runs Mailpit, downloaded from the release the first time. A fake
 //! Mailpit (a shell script) stands in for the real one; the real SMTP and API calls are covered by
 //! the daemon's unit tests and by scripts/smoke.sh.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 
