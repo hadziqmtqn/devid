@@ -64,13 +64,19 @@ def spawn():
 
 
 def busy(pids):
-    if not pids:
-        return 0
-    return sum(
-        1
+    """Established connections on the port. This process never accepts, so each one is a php-cgi's.
+    Run 46540966101 matched them by php-cgi pid and found none: the TCP table may name the
+    listening socket's creator, this process, as their owner. The owners are logged to see."""
+    conns = [
+        c
         for c in psutil.net_connections(kind="tcp")
-        if c.status == psutil.CONN_ESTABLISHED and c.laddr and c.laddr.port == PORT and c.pid in pids
-    )
+        if c.status == psutil.CONN_ESTABLISHED and c.laddr and c.laddr.port == PORT
+    ]
+    owners = sorted({"pool" if c.pid == os.getpid() else ("php-cgi" if c.pid in pids else str(c.pid)) for c in conns})
+    if conns and owners != getattr(busy, "last", None):
+        busy.last = owners
+        note("owners:" + ",".join(owners), len(pids))
+    return len(conns)
 
 
 kids = []
