@@ -133,8 +133,7 @@ pub fn env(paths: &Paths, version: &str) -> Vec<(String, PathBuf)> {
 /// The module API of the installed PHP `version`, from its compiled extension dir
 /// (".../no-debug-non-zts-20240924"). `php -i` would be simpler but too large for `probe`.
 pub fn php_api(paths: &Paths, version: &str) -> io::Result<String> {
-    let bin = php::dir(paths, version).join("bin/php");
-    let out = crate::webserver::probe(&bin, &["-n", "-r", "echo PHP_EXTENSION_DIR;"])?;
+    let out = crate::webserver::probe(&php::cli_bin(paths, version), &["-n", "-r", "echo PHP_EXTENSION_DIR;"])?;
     let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let api: String =
         dir.chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
@@ -145,7 +144,7 @@ pub fn php_api(paths: &Paths, version: &str) -> io::Result<String> {
     }
 }
 
-/// `php -m` and `php-fpm -m` of `version` with its real php.ini and conf.d, as sites and the shim
+/// `php -m` and `php-fpm -m` (php-cgi's on Windows) of `version` with its real php.ini and conf.d, as sites and the shim
 /// run it. Ok when every name in `want` is listed and PHP printed no startup warning or error;
 /// otherwise the output, for the error message.
 pub fn preflight(paths: &Paths, version: &str, want: &[&str]) -> Result<(), String> {
@@ -153,8 +152,10 @@ pub fn preflight(paths: &Paths, version: &str, want: &[&str]) -> Result<(), Stri
     let mut env = vec![("PHPRC".to_string(), etc.clone()), ("PHP_INI_SCAN_DIR".to_string(), etc.join("conf.d"))];
     env.extend(self::env(paths, version));
     let ini = etc.join("php.ini").to_string_lossy().into_owned();
-    for (bin, args) in [("php", vec!["-m"]), ("php-fpm", vec!["-c", ini.as_str(), "-m"])] {
-        let program = php::dir(paths, version).join("bin").join(bin);
+    let programs =
+        [(php::cli_bin(paths, version), vec!["-m"]), (php::server_bin(paths, version), vec!["-c", ini.as_str(), "-m"])];
+    for (program, args) in programs {
+        let bin = program.file_name().unwrap_or_default().to_string_lossy();
         let out = crate::webserver::probe_env(&program, &args, &env).map_err(|e| e.to_string())?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let listed = |name: &str| text.lines().any(|l| l.trim().eq_ignore_ascii_case(name));

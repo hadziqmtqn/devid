@@ -225,7 +225,7 @@ impl State {
             let running = matches!(self.supervisor.state().get(server), Some(ProcState::Running(_)));
             // Reload only a server that is already up; a fresh one reads the new config anyway.
             if (changed || reissued) && running {
-                reload = Some(webserver::reload(server));
+                reload = Some(webserver::reload(&self.paths, server));
             }
             wanted.insert(server.into(), webserver::spec(&self.paths, server));
         }
@@ -258,8 +258,8 @@ impl State {
                 self.supervisor.restart(&name);
             }
         }
-        // A just-started php-fpm needs a moment to create its socket; reloading nginx or replying
-        // before that gives the first request a 502.
+        // A just-started php-fpm needs a moment to create its socket, and Windows' PHP pool its
+        // port; reloading nginx or replying before that gives the first request a 502.
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         for name in wanted.keys().filter_map(|n| n.strip_prefix("php-")) {
             let sock = php::socket(&self.paths, name);
@@ -272,6 +272,11 @@ impl State {
                 self.supervisor.signal(server, sig);
             }
             Some(webserver::Reload::Restart) => self.supervisor.restart(server),
+            Some(webserver::Reload::Command(program, args)) => {
+                if let Err(e) = webserver::run_reload(&program, &args) {
+                    eprintln!("devid: {server} did not reload: {e}");
+                }
+            }
             None => {}
         }
         *self.own_ports.lock().unwrap() = sites.iter().filter_map(|s| s.port).collect();
@@ -738,7 +743,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             if !php::installed(&state.paths).contains(&version) {
                 return Err(format!("PHP {version} is not installed"));
             }
-            let bin = php::dir(&state.paths, &version).join("bin/php");
+            let bin = php::cli_bin(&state.paths, &version);
             let out = crate::webserver::probe(&bin, &["-n", "-m"]).map_err(|e| e.to_string())?;
             let bundled = phpext::module_names(&String::from_utf8_lossy(&out.stdout));
             let shipped: serde_json::Map<String, Value> = php::EXTENSIONS
@@ -1775,7 +1780,9 @@ fn php_list(state: &State) -> Value {
                 .map(|e| (e.to_string(), json!(php::extension_enabled(&state.paths, &v, e))))
                 .collect();
             json!({"version": v, "default": v == default, "status": status, "pid": pid,
-                   "socket": php::socket(&state.paths, &v).display().to_string(),
+                   // php-fpm's socket, or on Windows the PHP pool's port (D-066).
+                   "socket": cfg!(unix).then(|| php::socket(&state.paths, &v).display().to_string()),
+                   "port": cfg!(windows).then(|| php::port(&v)),
                    "extensions": extensions,
                    "ini": php::etc(&state.paths, &v).join("php.ini").display().to_string()})
         })

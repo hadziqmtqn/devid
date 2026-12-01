@@ -1,4 +1,6 @@
 //! PHP versions under `~/.devid/php/<ver>/`: install, list, and the files php-fpm runs with (D-008, D-009).
+//! On Windows (D-066) the version's folder holds the PHP project's build as it is, and php-cgi
+//! serves the web server through Devid's own pool (`phpcgi`), since Windows has no php-fpm.
 
 use crate::{paths::Paths, supervisor::Spec};
 use std::{
@@ -31,14 +33,62 @@ pub fn dir(paths: &Paths, version: &str) -> PathBuf {
     paths.home.join("php").join(version)
 }
 
-pub fn fpm_bin(paths: &Paths, version: &str) -> PathBuf {
-    dir(paths, version).join("bin/php-fpm")
+/// The command-line PHP: `bin/php`, or on Windows `php.exe` at the top of the version's folder,
+/// beside the DLLs it loads.
+pub fn cli_bin(paths: &Paths, version: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => dir(paths, version).join("php.exe"),
+        false => dir(paths, version).join("bin/php"),
+    }
+}
+
+/// What serves the version's PHP to the web server: php-fpm, or on Windows php-cgi, which Devid's
+/// pool starts on demand (`phpcgi`).
+pub fn server_bin(paths: &Paths, version: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => dir(paths, version).join("php-cgi.exe"),
+        false => dir(paths, version).join("bin/php-fpm"),
+    }
+}
+
+/// A shipped extension's file (D-008): `modules/<ext>.so`, or `modules\php_<ext>.dll` on Windows.
+pub fn module(paths: &Paths, version: &str, ext: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => dir(paths, version).join("modules").join(format!("php_{ext}.dll")),
+        false => dir(paths, version).join("modules").join(format!("{ext}.so")),
+    }
+}
+
+/// Where the web server reaches a version's PHP.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FastCgi {
+    /// php-fpm's socket.
+    Socket(PathBuf),
+    /// The pool's port on 127.0.0.1 on Windows, whose nginx has no Unix sockets.
+    Port(u16),
+}
+
+pub fn fastcgi(paths: &Paths, version: &str) -> FastCgi {
+    match cfg!(windows) {
+        true => FastCgi::Port(port(version)),
+        false => FastCgi::Socket(socket(paths, version)),
+    }
+}
+
+/// The pool's port on Windows: 9083 for PHP 8.3, up to 9086 for 8.6. Ports are the whole
+/// computer's, unlike php-fpm's sockets in each Devid home, so tests that run daemons side by side
+/// give each one a base of its own in `DEVID_PHP_PORT_BASE`.
+pub fn port(version: &str) -> u16 {
+    let base = std::env::var("DEVID_PHP_PORT_BASE").ok().and_then(|b| b.parse().ok()).unwrap_or(9000);
+    base + tag(version).parse::<u16>().unwrap_or(0)
 }
 
 pub fn etc(paths: &Paths, version: &str) -> PathBuf {
     dir(paths, version).join("etc")
 }
 
+/// php-fpm's socket. On Windows the pool writes its address here once it listens, as the sign
+/// that it is ready.
 pub fn socket(paths: &Paths, version: &str) -> PathBuf {
     paths.run_dir().join(format!("php{}.sock", tag(version)))
 }
@@ -50,21 +100,29 @@ pub fn pid_file(paths: &Paths, version: &str) -> PathBuf {
 /// Installed versions, sorted, newest last.
 pub fn installed(paths: &Paths) -> Vec<String> {
     let mut found: Vec<String> =
-        SUPPORTED.iter().filter(|v| fpm_bin(paths, v).is_file()).map(|v| v.to_string()).collect();
+        SUPPORTED.iter().filter(|v| server_bin(paths, v).is_file()).map(|v| v.to_string()).collect();
     found.sort();
     found
 }
 
-/// Install `php`, `php-fpm` and `modules/*.so` from a build folder (spike/php/out/<ver>).
-// shortcut: installs from a local folder only; downloading release assets comes with the Phase 5 pipeline.
+/// The programs a build folder must hold: the command-line PHP, and php-fpm or on Windows php-cgi.
+const BUILD_PROGRAMS: [&str; 2] = match cfg!(windows) {
+    true => ["php.exe", "php-cgi.exe"],
+    false => ["php", "php-fpm"],
+};
+
+/// Install a version from a build folder: from a release archive, or spike/php/out/<ver>.
+/// - **macOS and Linux:** `php`, `php-fpm` and `modules/*.so`.
+/// - **Windows:** the whole folder, since `php.exe` and `php-cgi.exe` load `php8.dll`, the
+///   libraries beside them and `ext\*.dll` (D-066).
 pub fn install(paths: &Paths, version: &str, from: &Path) -> io::Result<()> {
     check_supported(version)?;
-    for bin in ["php", "php-fpm"] {
+    for bin in BUILD_PROGRAMS {
         if !from.join(bin).is_file() {
             return Err(err(format!("{} not found", from.join(bin).display())));
         }
     }
-    let reported = php_version(&from.join("php"))?;
+    let reported = php_version(&from.join(BUILD_PROGRAMS[0]))?;
     if reported != version {
         return Err(err(format!("{} is PHP {reported}, not {version}", from.display())));
     }
@@ -73,15 +131,20 @@ pub fn install(paths: &Paths, version: &str, from: &Path) -> io::Result<()> {
     let target = dir(paths, version);
     let tmp = paths.home.join("php").join(format!(".install-{version}"));
     let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(tmp.join("bin"))?;
-    fs::create_dir_all(tmp.join("modules"))?;
-    for bin in ["php", "php-fpm"] {
-        fs::copy(from.join(bin), tmp.join("bin").join(bin))?;
-    }
-    if let Ok(entries) = fs::read_dir(from.join("modules")) {
-        for entry in entries.flatten() {
-            if entry.path().extension().is_some_and(|e| e == "so") {
-                fs::copy(entry.path(), tmp.join("modules").join(entry.file_name()))?;
+    if cfg!(windows) {
+        copy_dir(from, &tmp)?;
+        let _ = fs::remove_dir_all(tmp.join("etc"));
+    } else {
+        fs::create_dir_all(tmp.join("bin"))?;
+        fs::create_dir_all(tmp.join("modules"))?;
+        for bin in BUILD_PROGRAMS {
+            fs::copy(from.join(bin), tmp.join("bin").join(bin))?;
+        }
+        if let Ok(entries) = fs::read_dir(from.join("modules")) {
+            for entry in entries.flatten() {
+                if entry.path().extension().is_some_and(|e| e == "so") {
+                    fs::copy(entry.path(), tmp.join("modules").join(entry.file_name()))?;
+                }
             }
         }
     }
@@ -98,7 +161,9 @@ pub fn install(paths: &Paths, version: &str, from: &Path) -> io::Result<()> {
 
 /// `php -r` reports "major.minor" of a binary, ignoring any ini.
 fn php_version(php: &Path) -> io::Result<String> {
-    let out = Command::new(php).args(["-n", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"]).output()?;
+    let mut cmd = Command::new(php);
+    crate::sys::no_console(&mut cmd);
+    let out = cmd.args(["-n", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"]).output()?;
     if !out.status.success() {
         return Err(err(format!("{} -r failed: {}", php.display(), String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -146,9 +211,12 @@ pub fn write_config(paths: &Paths, version: &str) -> io::Result<()> {
                  opcache.revalidate_freq = 0\n\
                  openssl.cafile = {ca}\n\
                  curl.cainfo = {ca}\n",
-                ca = ca.display()
+                ca = ini_path(&ca)
             ),
         )?;
+    }
+    if cfg!(windows) {
+        return write_windows_ini(paths, version);
     }
 
     let t = tag(version);
@@ -180,11 +248,117 @@ pub fn write_config(paths: &Paths, version: &str) -> io::Result<()> {
     )
 }
 
-/// How the supervisor runs php-fpm for `version`.
+/// A path as an ini value: as it is on Unix (Devid's own paths need no quotes there), and on
+/// Windows quoted with forward slashes, which PHP reads there too, so that no `\\` or `$` in it
+/// means anything to the ini parser.
+fn ini_path(path: &Path) -> String {
+    match cfg!(windows) {
+        true => format!("\"{}\"", path.display().to_string().replace('\\', "/")),
+        false => path.display().to_string(),
+    }
+}
+
+/// Devid's extensions, which the macOS and Linux builds have built in (devid-binaries'
+/// build-php.sh, less pcntl and posix). Windows' PHP loads most of them from DLLs in `ext`
+/// (devid-binaries' windows-runtime.py checks that each one loads); one without a DLL is built in.
+/// mbstring comes before exif, which uses it.
+const WINDOWS_EXTENSIONS: [&str; 34] = [
+    "bcmath",
+    "ctype",
+    "curl",
+    "dom",
+    "mbstring",
+    "exif",
+    "fileinfo",
+    "filter",
+    "gd",
+    "iconv",
+    "intl",
+    "mysqli",
+    "opcache",
+    "openssl",
+    "pdo",
+    "pdo_mysql",
+    "pdo_pgsql",
+    "pdo_sqlite",
+    "pgsql",
+    "phar",
+    "readline",
+    "redis",
+    "session",
+    "simplexml",
+    "soap",
+    "sockets",
+    "sodium",
+    "sqlite3",
+    "tokenizer",
+    "xml",
+    "xmlreader",
+    "xmlwriter",
+    "zip",
+    "zlib",
+];
+
+/// Windows (D-066): `conf.d/devid-windows.ini`, which Devid owns, turns on the extensions above
+/// that the build has as DLLs, so php.ini stays the owner's.
+fn write_windows_ini(paths: &Paths, version: &str) -> io::Result<()> {
+    let ext = dir(paths, version).join("ext");
+    let lines: String = WINDOWS_EXTENSIONS
+        .iter()
+        .filter(|name| ext.join(format!("php_{name}.dll")).is_file())
+        .map(|name| match *name {
+            "opcache" => "zend_extension=opcache\n".to_string(),
+            _ => format!("extension={name}\n"),
+        })
+        .collect();
+    fs::write(
+        etc(paths, version).join("conf.d").join("devid-windows.ini"),
+        format!(
+            "; Generated by Devid; changes are overwritten. Windows' PHP loads these extensions from\n\
+             ; DLLs; the rest of Devid's are built in.\n\
+             extension_dir = {ext}\n\
+             ; php-cgi answers FastCGI from nginx and Caddy, which pass SCRIPT_FILENAME.\n\
+             cgi.force_redirect = 0\n\
+             {lines}",
+            ext = ini_path(&ext),
+        ),
+    )
+}
+
+/// The environment php-fpm, php-cgi and the command-line PHP run with. D-008: never fall back to
+/// compiled-in ini paths.
+pub fn env(paths: &Paths, version: &str) -> Vec<(String, std::ffi::OsString)> {
+    let etc = etc(paths, version);
+    [("PHPRC".into(), etc.clone().into()), ("PHP_INI_SCAN_DIR".into(), etc.join("conf.d").into())]
+        .into_iter()
+        .chain(crate::phpext::env(paths, version).into_iter().map(|(k, v)| (k, v.into())))
+        .collect()
+}
+
+/// How the supervisor runs PHP for `version`: php-fpm, or on Windows Devid's own pool
+/// (`devid daemon php-pool <version>`, `phpcgi`), which starts php-cgi on demand. The pool's job
+/// ends its php-cgi with it, so it has no stop of its own and ends at once.
 pub fn spec(paths: &Paths, version: &str) -> Spec {
+    if cfg!(windows) {
+        return Spec {
+            program: std::env::current_exe().unwrap_or_else(|_| crate::install::installed_bin(paths)),
+            args: vec!["daemon".into(), "php-pool".into(), version.into()],
+            env: env(paths, version),
+            pid_file: pid_file(paths, version),
+            write_pid: true,
+            comm: "devid",
+            stop_signal: crate::sys::SIGQUIT,
+            stop_command: None,
+            stop_timeout: crate::supervisor::STOP_TIMEOUT,
+            log: Some(paths.log_dir().join(format!("php{}-cgi.log", tag(version)))),
+            ready_port: None,
+            ready_file: Some(socket(paths, version)),
+            ready_in_pid_file: false,
+        };
+    }
     let etc = etc(paths, version);
     Spec {
-        program: fpm_bin(paths, version),
+        program: server_bin(paths, version),
         args: vec![
             "--nodaemonize".into(),
             "--fpm-config".into(),
@@ -192,16 +366,12 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
             "-c".into(),
             etc.join("php.ini").into(),
         ],
-        // D-008: never fall back to compiled-in ini paths.
-        env: [("PHPRC".into(), etc.clone().into()), ("PHP_INI_SCAN_DIR".into(), etc.join("conf.d").into())]
-            .into_iter()
-            .chain(crate::phpext::env(paths, version).into_iter().map(|(k, v)| (k, v.into())))
-            .collect(),
+        env: env(paths, version),
         pid_file: pid_file(paths, version),
         write_pid: false,
         comm: "php-fpm",
         stop_signal: crate::sys::SIGQUIT,
-        // php-fpm does not exist on Windows, where the daemon runs php-cgi itself (W3c).
+        // Unix only: Windows runs the pool above.
         stop_command: None,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
@@ -213,8 +383,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
 
 /// Full version of an installed PHP (e.g. "8.4.27"), if it runs.
 pub fn full_version(paths: &Paths, version: &str) -> Option<String> {
-    let bin = dir(paths, version).join("bin/php");
-    let out = crate::webserver::probe(&bin, &["-n", "-r", "echo PHP_VERSION;"]).ok()?;
+    let out = crate::webserver::probe(&cli_bin(paths, version), &["-n", "-r", "echo PHP_VERSION;"]).ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !v.is_empty()).then_some(v)
 }
@@ -244,7 +413,7 @@ pub fn set_extension(paths: &Paths, version: &str, ext: &str, enabled: bool) -> 
             _ => Ok(()),
         };
     }
-    let so = dir(paths, version).join("modules").join(format!("{ext}.so"));
+    let so = module(paths, version, ext);
     if !so.is_file() {
         return Err(err(format!("{} is missing; reinstall PHP {version}", so.display())));
     }
@@ -257,13 +426,13 @@ pub fn set_extension(paths: &Paths, version: &str, ext: &str, enabled: bool) -> 
              xdebug.mode=debug,develop\n\
              xdebug.start_with_request=trigger\n\
              xdebug.client_port=9003\n",
-            so = so.display()
+            so = ini_path(&so)
         ),
         _ => format!(
             "; Generated by Devid (`devid php ext {version} pcov off` removes it)\n\
              extension={so}\n\
              pcov.enabled=1\n",
-            so = so.display()
+            so = ini_path(&so)
         ),
     };
     fs::create_dir_all(ini.parent().expect("ini has a parent"))?;
@@ -280,5 +449,46 @@ mod tests {
         assert!(check_supported("8.1").is_err());
         assert!(check_supported("8.4; rm -rf /").is_err());
         assert_eq!(tag("8.5"), "85");
+        assert_eq!((port("8.3"), port("8.6")), (9083, 9086));
+    }
+
+    /// The supervisor runs php-fpm, or on Windows Devid's own pool, whose job ends its php-cgi.
+    #[test]
+    fn php_runs_as_php_fpm_or_as_devids_pool() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let spec = spec(&paths, "8.5");
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        if cfg!(windows) {
+            assert_eq!(args, ["daemon", "php-pool", "8.5"]);
+            assert_eq!(spec.ready_file, Some(socket(&paths, "8.5")), "the pool writes it once it listens");
+            assert!(spec.write_pid && spec.stop_command.is_none());
+            assert_eq!(fastcgi(&paths, "8.5"), FastCgi::Port(9085));
+        } else {
+            assert_eq!(spec.program, PathBuf::from("/h/.devid/php/8.5/bin/php-fpm"));
+            assert_eq!(args[..2], ["--nodaemonize", "--fpm-config"]);
+            assert_eq!(fastcgi(&paths, "8.5"), FastCgi::Socket(PathBuf::from("/h/.devid/run/php85.sock")));
+        }
+        assert!(spec.env.iter().any(|(k, _)| k == "PHPRC") && spec.env.iter().any(|(k, _)| k == "PHP_INI_SCAN_DIR"));
+    }
+
+    /// Windows' PHP gets the extensions of Devid's that its build has as DLLs, and no others (D-066).
+    #[test]
+    fn the_windows_ini_turns_on_the_dlls_the_build_has() {
+        let home = std::env::temp_dir().join(format!("devid-php-windows-ini-{}", std::process::id()));
+        let paths = Paths { home: home.clone() };
+        let ext = dir(&paths, "8.4").join("ext");
+        fs::create_dir_all(&ext).unwrap();
+        fs::create_dir_all(etc(&paths, "8.4").join("conf.d")).unwrap();
+        for dll in ["php_curl.dll", "php_opcache.dll", "php_mbstring.dll", "php_exif.dll", "php_oci8_19.dll"] {
+            fs::write(ext.join(dll), b"").unwrap();
+        }
+        write_windows_ini(&paths, "8.4").unwrap();
+        let ini = fs::read_to_string(etc(&paths, "8.4").join("conf.d").join("devid-windows.ini")).unwrap();
+        assert!(ini.contains("\nextension=curl\n") && ini.contains("\nzend_extension=opcache\n"), "{ini}");
+        assert!(ini.find("extension=mbstring").unwrap() < ini.find("extension=exif").unwrap(), "exif uses mbstring");
+        assert!(!ini.contains("gd") && !ini.contains("oci8"), "only Devid's, and only those it has: {ini}");
+        assert!(ini.contains(&format!("extension_dir = {}\n", ini_path(&ext))));
+        assert!(ini.contains("cgi.force_redirect = 0\n"));
+        fs::remove_dir_all(home).unwrap();
     }
 }

@@ -1,6 +1,4 @@
 //! Sites end to end: park, link, isolate, nginx config + reload, and rollback on a rejected config.
-// Unix only until Phase 17 W3c, which writes nginx's config for Windows and runs PHP there.
-#![cfg(unix)]
 
 mod common;
 
@@ -14,6 +12,21 @@ fn site<'a>(sites: &'a Value, name: &str) -> &'a Value {
 
 fn site_missing(sites: &Value, name: &str) -> bool {
     !sites.as_array().unwrap().iter().any(|s| s["name"] == name)
+}
+
+/// A path as nginx's config has it: on Windows with forward slashes (D-066).
+fn in_config(path: &Path) -> String {
+    path.to_str().unwrap().replace('\\', "/")
+}
+
+/// Where nginx reaches PHP `version`: php-fpm's socket, or on Windows the pool's port.
+fn fastcgi(home: &Path, version: &str) -> String {
+    let status = json(home, &["status", "--json"]);
+    let php = status["php"].as_array().unwrap().iter().find(|p| p["version"] == version).unwrap().clone();
+    match cfg!(windows) {
+        true => format!("fastcgi_pass 127.0.0.1:{};", php["port"]),
+        false => format!("php{}.sock", version.replace('.', "")),
+    }
 }
 
 fn reloads(home: &Path) -> usize {
@@ -59,7 +72,7 @@ fn park_link_isolate_and_nginx() {
     }
     let ca = fs::read_to_string(home.join("ca/devid-ca.crt")).unwrap();
     assert!(fs::read_to_string(home.join("ca/cacert.pem")).unwrap().ends_with(&ca));
-    assert_eq!(site(&sites, "blog")["docroot"], s(&projects.join("blog/public")));
+    assert_eq!(site(&sites, "blog")["docroot"], s(&projects.join("blog").join("public")));
     assert_eq!(site(&sites, "shop")["linked"], true);
     let conf = fs::read_to_string(home.join("nginx/conf/nginx.conf")).unwrap();
     for host in ["blog.test", "api.test", "shop.test"] {
@@ -74,7 +87,7 @@ fn park_link_isolate_and_nginx() {
     let conf = fs::read_to_string(home.join("nginx/conf/nginx.conf")).unwrap();
     let blog = &conf[conf.find("server_name blog.test ").unwrap()..];
     let blog = &blog[..blog.find("\n    }").unwrap()];
-    assert!(blog.contains("php84.sock"), "blog uses the 8.4 socket:\n{blog}");
+    assert!(blog.contains(&fastcgi(&home, "8.4")), "blog uses 8.4:\n{blog}");
 
     // Isolate from inside a project folder (no --site).
     let out = Command::new(BIN)
@@ -166,7 +179,7 @@ fn app_types_and_overrides() {
     assert_eq!(kind(&sites, "lp"), ("static".into(), "static".into()));
     let conf = fs::read_to_string(home.join("nginx/conf/nginx.conf")).unwrap();
     assert!(conf.contains("proxy_pass http://localhost:5173;"));
-    assert!(conf.contains(&format!("root \"{}\";", s(&projects.join("lp")))));
+    assert!(conf.contains(&format!("root \"{}\";", in_config(&projects.join("lp")))));
 
     // A static site's PHP version starts no php-fpm; switching it to php does.
     assert!(devid(&home, &["isolate", "8.4", "--site", "web"]).status.success());
@@ -174,7 +187,7 @@ fn app_types_and_overrides() {
     let out = devid(&home, &["app", "set", "web", "--mode", "static"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("serve as: static dist/ (SPA)"));
-    assert_eq!(site(&json(&home, &["sites", "--json"]), "web")["docroot"], s(&projects.join("web/dist")));
+    assert_eq!(site(&json(&home, &["sites", "--json"]), "web")["docroot"], s(&projects.join("web").join("dist")));
     assert_eq!(proc_of(&json(&home, &["status", "--json"]), "8.4").0, "stopped", "static sites need no php-fpm");
     assert!(devid(&home, &["app", "set", "web", "--mode", "php"]).status.success());
     wait_for("8.4 running for a php site", || proc_of(&json(&home, &["status", "--json"]), "8.4").0 == "running");

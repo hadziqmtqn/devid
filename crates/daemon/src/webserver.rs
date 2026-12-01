@@ -1,7 +1,12 @@
 //! The active web server (D-005: one at a time; D-015: nginx by default), behind one interface.
 
 use crate::{apache, caddy, config::Config, nginx, paths::Paths, sites::Site, supervisor::Spec};
-use std::{io, path::Path};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub const SERVERS: [&str; 3] = ["nginx", "caddy", "apache"];
 
@@ -10,6 +15,8 @@ pub enum Reload {
     Signal(crate::sys::Signal),
     /// Caddy has no signal reload while its admin API is off.
     Restart,
+    /// A program that tells the running server, as `nginx -s reload` does on Windows (D-066).
+    Command(PathBuf, Vec<OsString>),
 }
 
 pub fn check(name: &str) -> Result<(), String> {
@@ -60,12 +67,25 @@ pub fn spec(paths: &Paths, name: &str) -> Spec {
     }
 }
 
-pub fn reload(name: &str) -> Reload {
+pub fn reload(paths: &Paths, name: &str) -> Reload {
     match name {
         "caddy" => Reload::Restart,
         // Graceful restart: finish in-flight requests, then load the new config.
         "apache" => Reload::Signal(crate::sys::SIGUSR1),
+        // Windows has no SIGHUP: `nginx -s reload` sets the running nginx's reload event.
+        _ if !crate::sys::SIGNALS => Reload::Command(nginx::bin(paths), nginx::control(paths, "reload")),
         _ => Reload::Signal(crate::sys::SIGHUP),
+    }
+}
+
+/// Runs a `Reload::Command`, briefly; the error says what it printed.
+pub fn run_reload(program: &Path, args: &[OsString]) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let out = run_briefly(cmd, program, "reload").map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!("{} failed: {}", program.display(), String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 
@@ -82,14 +102,21 @@ pub(crate) fn probe_env(
     args: &[&str],
     env: &[(String, std::path::PathBuf)],
 ) -> io::Result<std::process::Output> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+    run_briefly(cmd, program, &args.join(" "))
+}
+
+/// Runs `cmd` with its output piped and no console window (D-066), killing it after 5 s.
+/// `program` and `shown_args` name it in errors.
+fn run_briefly(mut cmd: Command, program: &Path, shown_args: &str) -> io::Result<std::process::Output> {
     use std::{
         process::Stdio,
         thread::sleep,
         time::{Duration, Instant},
     };
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
+    crate::sys::no_console(&mut cmd);
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -100,7 +127,7 @@ pub(crate) fn probe_env(
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::other(format!("{} {} did not finish in 5 s", program.display(), args.join(" "))));
+            return Err(io::Error::other(format!("{} {shown_args} did not finish in 5 s", program.display())));
         }
         sleep(Duration::from_millis(50));
     }
@@ -165,6 +192,21 @@ mod tests {
             }
         });
         port
+    }
+
+    /// nginx reloads with SIGHUP, or on Windows with `nginx -s reload` (D-066); Caddy restarts.
+    #[test]
+    fn each_server_reloads_its_own_way() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        match reload(&paths, "nginx") {
+            Reload::Signal(sig) if crate::sys::SIGNALS => assert_eq!(sig, crate::sys::SIGHUP),
+            Reload::Command(program, args) if !crate::sys::SIGNALS => {
+                assert_eq!(program, nginx::bin(&paths));
+                assert_eq!(args[args.len() - 2..], ["-s", "reload"]);
+            }
+            _ => panic!("nginx reloads with SIGHUP, or on Windows with `nginx -s reload`"),
+        }
+        assert!(matches!(reload(&paths, "caddy"), Reload::Restart));
     }
 
     #[test]

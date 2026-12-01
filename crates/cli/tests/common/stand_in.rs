@@ -1,5 +1,5 @@
 //! The integration tests' stand-in on Windows (Phase 17 W3b, D-066): one program that plays nginx,
-//! Caddy, Apache's httpd, php and php-fpm, Mailpit, cloudflared, and the databases with their
+//! Caddy, Apache's httpd, php and php-cgi, Mailpit, cloudflared, and the databases with their
 //! tools, as the shell scripts in `tests/common` do on Unix.
 //!
 //! `tests/common` builds it with rustc and copies it under each name a test needs, with its role
@@ -32,7 +32,7 @@ fn main() {
     let setting = |key: &str| settings.get(key).cloned().unwrap_or_default();
     match setting("role").as_str() {
         "php" => println!("{}", setting("version")),
-        "php-fpm" => php_fpm(&args),
+        "php-cgi" => php_cgi(),
         "nginx" => nginx(&args),
         "caddy" => caddy(&args),
         "httpd" => httpd(&args),
@@ -92,12 +92,35 @@ fn run(role: &str) -> ! {
     }
 }
 
-/// Like php-fpm: makes the `listen` path of its config (the third argument) and runs.
-fn php_fpm(args: &[String]) {
-    let config = fs::read_to_string(&args[2]).expect("php-fpm.conf");
-    let listen = config.lines().find_map(|l| l.strip_prefix("listen = ")).expect("a listen line");
-    fs::write(listen.trim(), "").expect("the listen path");
-    run("php-fpm")
+/// Like php-cgi under Devid's PHP pool (W3c): accepts on the listening socket it gets as its
+/// standard input. It logs its pid to `<DEVID_HOME>/php-cgi-pids` as it starts. Each connection
+/// gets the pid in a line and stays open until the client closes it, so that the pool counts this
+/// php-cgi as busy meanwhile.
+#[cfg(windows)]
+fn php_cgi() -> ! {
+    use std::os::windows::io::FromRawSocket;
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    }
+    // std starts Winsock with the first socket it makes itself.
+    drop(TcpListener::bind("127.0.0.1:0"));
+    // SAFETY: STD_INPUT_HANDLE, where the pool passes its listening socket.
+    let socket = unsafe { GetStdHandle(-10i32 as u32) } as u64;
+    // SAFETY: the socket was inherited from the pool, and nothing else here uses it.
+    let listener = unsafe { TcpListener::from_raw_socket(socket) };
+    let pid = std::process::id();
+    append(&home().join("php-cgi-pids"), &format!("{pid}\n"));
+    for conn in listener.incoming() {
+        let Ok(mut conn) = conn else { continue };
+        let _ = writeln!(conn, "{pid}");
+        let _ = conn.read(&mut [0u8; 64]);
+    }
+    exit(0)
+}
+
+#[cfg(not(windows))]
+fn php_cgi() -> ! {
+    panic!("php-cgi stands in on Windows only")
 }
 
 /// `-v`, `-t` (refusing a config that names reject.test), `-s quit|reload` to the running nginx,

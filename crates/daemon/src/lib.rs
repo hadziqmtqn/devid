@@ -17,6 +17,7 @@ pub mod nginx;
 pub mod ondemand;
 pub mod paths;
 pub mod php;
+pub mod phpcgi;
 pub mod phpext;
 pub mod platform;
 pub mod ports;

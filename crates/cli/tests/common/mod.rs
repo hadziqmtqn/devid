@@ -115,13 +115,16 @@ pub fn fake_build(root: &Path, version: &str) -> PathBuf {
     fake_build_with(root, version, IDLE_FPM)
 }
 
+/// On Windows (D-066) the build is the PHP project's folder: `php.exe`, `php-cgi.exe`, `ext` and
+/// Devid's `modules`.
 #[cfg(windows)]
 pub fn fake_build(root: &Path, version: &str) -> PathBuf {
     let dir = root.join(format!("build-{version}"));
-    stand_in(&dir.join("php"), "php", &[("version", version)]);
-    stand_in(&dir.join("php-fpm"), "php-fpm", &[]);
+    stand_in(&dir.join("php.exe"), "php", &[("version", version)]);
+    stand_in(&dir.join("php-cgi.exe"), "php-cgi", &[]);
+    fs::create_dir_all(dir.join("ext")).unwrap();
     fs::create_dir_all(dir.join("modules")).unwrap();
-    fs::write(dir.join("modules").join("xdebug.so"), b"").unwrap();
+    fs::write(dir.join("modules").join("php_xdebug.dll"), b"").unwrap();
     dir
 }
 
@@ -218,8 +221,15 @@ pub fn start_daemon_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
         )
         .unwrap();
     }
-    let child =
-        Command::new(BIN).args(["daemon", "run"]).env("DEVID_HOME", home).envs(env.iter().copied()).spawn().unwrap();
+    let mut daemon = Command::new(BIN);
+    daemon.args(["daemon", "run"]).env("DEVID_HOME", home);
+    // Windows' PHP pools listen on ports, which daemons running side by side must not share.
+    if cfg!(windows) {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        let base = 20_000 + 100 * NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        daemon.env("DEVID_PHP_PORT_BASE", base.to_string());
+    }
+    let child = daemon.envs(env.iter().copied()).spawn().unwrap();
     let daemon = Daemon { home: home.to_path_buf(), child };
     wait_for("daemon", || devid(home, &["status"]).status.success());
     daemon

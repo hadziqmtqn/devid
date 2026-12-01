@@ -1,0 +1,153 @@
+# Devid on Windows end to end, as far as Phase 17 W3c goes (D-066): PHP answers through nginx and
+# through Caddy. The daemon runs in a test home with no setup (W3d brings setup, DNS and the CA's
+# trust), on its default ports 8088 and 8443, so curl names the sites with --resolve. PHP is the
+# PHP project's own 8.5 build, checked against its releases.json; nginx is nginx.org's Windows zip
+# and Caddy its own release. They come from upstream until a runtime release carries Windows builds.
+#
+#   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
+param([Parameter(Mandatory = $true)][string]$Devid)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$NginxVersion = '1.30.8'
+$CaddyVersion = '2.11.9'
+$Devid = (Resolve-Path $Devid).Path
+$work = Join-Path ([IO.Path]::GetTempPath()) "devid-e2e-$PID"
+$downloads = Join-Path $work 'downloads'
+New-Item -ItemType Directory -Force $downloads | Out-Null
+$env:DEVID_HOME = Join-Path $work 'home'
+
+function Step([string]$text) { Write-Host "== $text" }
+function Fail([string]$text) { throw "FAIL: $text" }
+
+function Devid {
+    $out = & $Devid @args 2>&1
+    if ($LASTEXITCODE -ne 0) { Fail "devid $($args -join ' ') exited $LASTEXITCODE`: $out" }
+    $out
+}
+
+function Status { & $Devid status --json | ConvertFrom-Json }
+
+function WaitFor([string]$what, [scriptblock]$condition, [int]$seconds = 30) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (-not (& $condition)) {
+        if ((Get-Date) -gt $deadline) { Fail "timed out waiting for $what" }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+# A site's page over HTTP or HTTPS, with its name resolved to 127.0.0.1 (no DNS before setup) and
+# no certificate check (the CA is trusted by setup).
+function Page([string]$site, [string]$path = '/', [string]$scheme = 'http') {
+    $port = if ($scheme -eq 'https') { 8443 } else { 8088 }
+    $body = & curl.exe -s -k -m 30 --resolve "${site}:${port}:127.0.0.1" "${scheme}://${site}:${port}${path}"
+    if ($LASTEXITCODE -ne 0) { Fail "curl ${scheme}://${site}:${port}${path} exited $LASTEXITCODE" }
+    ($body -join "`n")
+}
+
+function Download([string]$url, [string]$name) {
+    $file = Join-Path $downloads $name
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+    $file
+}
+
+function Count([string]$process) { @(Get-Process -Name $process -ErrorAction SilentlyContinue).Count }
+
+$daemon = $null
+try {
+    Step "downloads: PHP 8.5, nginx $NginxVersion, Caddy $CaddyVersion"
+    $releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://downloads.php.net/~windows/releases/releases.json'
+    $build = $releases.'8.5'.PSObject.Properties | Where-Object { $_.Name -like 'nts-*-x64' -and $_.Value.zip } |
+        Select-Object -First 1
+    if (-not $build) { Fail "no NTS x64 build of PHP 8.5 in releases.json" }
+    $zip = Download "https://downloads.php.net/~windows/releases/$($build.Value.zip.path)" 'php.zip'
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.Value.zip.sha256.ToUpper()) { Fail "php.zip's SHA-256" }
+    $php = Join-Path $work 'php-8.5'
+    Expand-Archive $zip $php
+    $zip = Download "https://nginx.org/download/nginx-$NginxVersion.zip" 'nginx.zip'
+    Expand-Archive $zip $work
+    $nginx = Join-Path $work "nginx-$NginxVersion\nginx.exe"
+    $zip = Download "https://github.com/caddyserver/caddy/releases/download/v$CaddyVersion/caddy_${CaddyVersion}_windows_amd64.zip" 'caddy.zip'
+    Expand-Archive $zip (Join-Path $work 'caddy')
+    $caddy = Join-Path $work 'caddy\caddy.exe'
+
+    Step 'sites'
+    foreach ($site in 'blog', 'shop') { New-Item -ItemType Directory -Force (Join-Path $work "sites\$site\public") | Out-Null }
+    $public = Join-Path $work 'sites\blog\public'
+    Set-Content (Join-Path $public 'index.php') '<?php echo "devid e2e: PHP ", PHP_VERSION, " ", PHP_SAPI;'
+    Set-Content (Join-Path $public 'slow.php') '<?php usleep(1500000); echo "pid:", getmypid(), "\n";'
+    Set-Content (Join-Path $public 'ext.php') @'
+<?php
+foreach (['curl', 'mbstring', 'openssl', 'intl', 'pdo_mysql', 'pdo_sqlite', 'sodium', 'zip', 'gd', 'Zend OPcache'] as $e) {
+    if (!extension_loaded($e)) echo "missing $e\n";
+}
+$c = curl_init('https://github.com/');
+curl_setopt_array($c, [CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20]);
+echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
+'@
+    Set-Content (Join-Path $work 'sites\shop\public\index.php') '<?php echo "shop ", PHP_SAPI;'
+
+    Step 'the daemon'
+    $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $work 'daemon.out') -RedirectStandardError (Join-Path $work 'daemon.err')
+    WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
+    if (-not (Select-String -Quiet -Path (Join-Path $env:DEVID_HOME 'ca\cacert.pem') -Pattern 'BEGIN CERTIFICATE')) {
+        Fail "cacert.pem has no certificate from the Root store"
+    }
+
+    Step 'PHP 8.5 and nginx'
+    Devid php install 8.5 --from $php | Write-Host
+    Devid server install nginx --from $nginx | Write-Host
+    Devid link blog --path (Join-Path $work 'sites\blog') | Write-Host
+    WaitFor 'nginx running' { (Status).server_status -eq 'running' }
+    WaitFor 'PHP running' { (Status).php[0].status -eq 'running' }
+    if ((Count 'php-cgi') -ne 0) { Fail 'php-cgi runs before any request' }
+    foreach ($scheme in 'http', 'https') {
+        $page = Page 'blog.test' '/' $scheme
+        if ($page -notmatch '^devid e2e: PHP 8\.5\.\d+ cgi-fcgi$') { Fail "blog.test over ${scheme}: $page" }
+    }
+    $ext = Page 'blog.test' '/ext.php'
+    if ($ext -ne 'https ok') { Fail "extensions or PHP's CA bundle: $ext" }
+    Write-Host "ok: PHP answers through nginx over HTTP and HTTPS, with Devid's extensions and the CA bundle"
+
+    Step 'php-cgi on demand'
+    $time = Measure-Command { $out = & curl.exe -s -Z -m 30 --resolve 'blog.test:8088:127.0.0.1' 'http://blog.test:8088/slow.php?[1-4]' }
+    $pids = @(($out -join "`n") -split "`n" | Where-Object { $_ -match '^pid:\d+$' } | Sort-Object -Unique)
+    if ($pids.Count -lt 2 -or $pids.Count -gt 4) { Fail "4 requests at once took $($pids.Count) php-cgi: $out" }
+    if ($time.TotalSeconds -gt 4.5) { Fail "4 requests of 1.5 s at once took $($time.TotalSeconds) s" }
+    Write-Host "ok: 4 requests at once, $($pids.Count) php-cgi, $([math]::Round($time.TotalSeconds, 2)) s"
+    WaitFor 'php-cgi to stop when idle' { (Count 'php-cgi') -eq 0 } 30
+    Write-Host 'ok: every php-cgi stopped once PHP was idle'
+
+    Step 'a new site through nginx -s reload'
+    Devid link shop --path (Join-Path $work 'sites\shop') | Write-Host
+    WaitFor 'shop.test' { (Page 'shop.test') -eq 'shop cgi-fcgi' }
+    Write-Host 'ok: nginx reloaded with the new site'
+
+    Step 'Caddy'
+    Devid server install caddy --from $caddy | Write-Host
+    Devid server use caddy | Write-Host
+    WaitFor 'Caddy running' { (Status).server -eq 'caddy' -and (Status).server_status -eq 'running' }
+    WaitFor 'nginx stopped' { (Count 'nginx') -eq 0 }
+    foreach ($scheme in 'http', 'https') {
+        $page = Page 'blog.test' '/' $scheme
+        if ($page -notmatch '^devid e2e: PHP 8\.5\.\d+ cgi-fcgi$') { Fail "blog.test through Caddy over ${scheme}: $page" }
+    }
+    if ((Page 'shop.test' '/' 'https') -ne 'shop cgi-fcgi') { Fail 'shop.test through Caddy' }
+    Write-Host 'ok: PHP answers through Caddy'
+
+    Step 'the daemon stops, and everything with it'
+    Devid daemon stop | Write-Host
+    if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
+    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') -eq 0 } 15
+    Write-Host 'ok: no php-cgi, nginx or Caddy left'
+    Write-Host 'windows-e2e: all checks passed'
+} catch {
+    Write-Host $_
+    foreach ($log in @((Join-Path $work 'daemon.out'), (Join-Path $work 'daemon.err')) + @(Get-ChildItem (Join-Path $env:DEVID_HOME 'log') -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+        if (Test-Path $log) { Write-Host "--- $log"; Get-Content $log -Tail 40 | Write-Host }
+    }
+    exit 1
+} finally {
+    if ($daemon -and -not $daemon.HasExited) { $daemon.Kill($true) }
+}

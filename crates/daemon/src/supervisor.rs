@@ -334,7 +334,8 @@ fn kill_orphan(spec: &Spec) {
     let Some(pid) = fs::read_to_string(&spec.pid_file).ok().and_then(|s| first_pid(&s)) else {
         return;
     };
-    if pid > 0 && sys::alive(pid) && runs_program(pid, spec) {
+    // A reused pid may name the daemon itself, whose program Windows' PHP pool shares (`php::spec`).
+    if pid > 0 && pid != std::process::id() as i32 && sys::alive(pid) && runs_program(pid, spec) {
         ask_to_stop(spec, pid);
         let deadline = Instant::now() + spec.stop_timeout;
         while sys::alive(pid) && Instant::now() < deadline {

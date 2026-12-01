@@ -14,18 +14,23 @@ toml.workspace = true
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 time = "0.3"
+# PEM for the CA bundle that PHP reads on Windows (D-066); already in the tree through rcgen.
+pem = "4"
 
 # Signals, processes and the user database (sys.rs); every call is Unix-only.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Phase 17 (D-066): the named pipe, the job objects, the console's stop events and the user's
-# environment (sys/win32.rs). Already in the tree through crossterm.
+# Phase 17 (D-066): the named pipe, the job objects, the console's stop events, the user's
+# environment, php-cgi's socket, the TCP table and the Root store (sys/win32.rs). Already in the tree through crossterm.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

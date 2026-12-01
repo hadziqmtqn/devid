@@ -1,7 +1,8 @@
-//! Windows' own API behind `sys` (D-066, Phase 17 W3b): the daemon's named pipe, the job objects
-//! that hold its children and each user command, process checks, the user's environment, and
-//! Ctrl+C. It uses windows-sys and std's portable parts only, so it also type-checks on macOS and
-//! Linux, where windows-sys declares the calls without linking them.
+//! Windows' own API behind `sys` (D-066, Phase 17 W3b and W3c): the daemon's named pipe, the job
+//! objects that hold its children and each user command, process checks, the user's environment,
+//! Ctrl+C, php-cgi on a listening socket, the TCP table and the Root store. It uses windows-sys and
+//! std's portable parts only, so it also type-checks on macOS and Linux, where windows-sys declares
+//! the calls without linking them.
 
 use std::{
     collections::BTreeMap,
@@ -16,14 +17,20 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
-            ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
-            HANDLE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, WAIT_TIMEOUT,
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
+            ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ,
+            GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
+            SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+        },
+        Networking::WinSock::{AF_INET, POLLRDNORM, WSAPOLLFD, WSAPoll},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
+            Cryptography::{CertCloseStore, CertEnumCertificatesInStore, CertOpenSystemStoreW},
             EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE,
             TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
@@ -53,9 +60,13 @@ use windows_sys::{
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Threading::{
-                CreateEventW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
-                OpenThread, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-                QueryFullProcessImageNameW, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+                CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
+                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+                INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+                OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
+                UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -742,6 +753,198 @@ pub fn terminate(pid: u32) {
         // SAFETY: the handle is open with the right to end the process.
         unsafe { TerminateProcess(process.0, 1) };
     }
+}
+
+/// A process this one started and ends when it chooses (php-cgi in the PHP pool, W3c).
+pub struct Process {
+    handle: Handle,
+    pub pid: u32,
+}
+
+impl Process {
+    /// Its exit code once it has exited; None while it runs.
+    pub fn exit_code(&self) -> Option<u32> {
+        // SAFETY: the handle is open.
+        if unsafe { WaitForSingleObject(self.handle.0, 0) } != WAIT_OBJECT_0 {
+            return None;
+        }
+        let mut code = 0u32;
+        // SAFETY: as above.
+        unsafe { GetExitCodeProcess(self.handle.0, &mut code) };
+        Some(code)
+    }
+
+    /// Ends it at once and waits up to 5 s for it to be gone.
+    pub fn end(&self) {
+        // SAFETY: CreateProcess's handle has every right to its process.
+        unsafe {
+            TerminateProcess(self.handle.0, 1);
+            WaitForSingleObject(self.handle.0, 5000);
+        }
+    }
+}
+
+/// Starts `command_line` with listening `socket` as its standard input and no standard output or
+/// error, the way php-cgi's own parent starts its children (php-src's `cgi_main.c`): php-cgi then
+/// accepts FastCGI connections on that socket. The child inherits the socket and no other handle,
+/// gets `environment` and no console.
+///
+/// `application` (the program's full path) and `command_line` end with a NUL; `environment` is a
+/// block of `NAME=value` strings, each ending with a NUL, and one more NUL at the end.
+pub fn start_on_socket(
+    application: &[u16],
+    mut command_line: Vec<u16>,
+    environment: &[u16],
+    socket: usize,
+) -> io::Result<Process> {
+    let handle = socket as HANDLE;
+    // SAFETY: the socket is open; only the attribute list below hands it on.
+    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(last_error());
+    }
+    let mut size = 0usize;
+    // SAFETY: a null list asks for the size a list of one attribute needs; that call fails by design.
+    unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    let attributes: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
+    // SAFETY: `buffer` has the size asked for and outlives the list.
+    if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) } == 0 {
+        return Err(last_error());
+    }
+    let inherited = [handle];
+    let started = (|| {
+        // SAFETY: `inherited` outlives the list's use in CreateProcessW.
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                inherited.as_ptr().cast(),
+                size_of_val(&inherited),
+                null_mut(),
+                null(),
+            )
+        };
+        if updated == 0 {
+            return Err(last_error());
+        }
+        let mut info = STARTUPINFOEXW::default();
+        info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        info.StartupInfo.hStdInput = handle;
+        info.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+        info.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+        info.lpAttributeList = attributes;
+        let mut process = PROCESS_INFORMATION::default();
+        // SAFETY: the strings end with NULs, the environment block with two, and every structure
+        // lives through the call.
+        let created = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                environment.as_ptr().cast(),
+                null(),
+                &info.StartupInfo,
+                &mut process,
+            )
+        };
+        if created == 0 {
+            return Err(last_error());
+        }
+        drop(Handle(process.hThread));
+        Ok(Process { handle: Handle(process.hProcess), pid: process.dwProcessId })
+    })();
+    // SAFETY: the list was initialised above and is no longer used.
+    unsafe { DeleteProcThreadAttributeList(attributes) };
+    started
+}
+
+/// Whether a connection waits to be accepted on listening `socket`, waiting up to `timeout` for one.
+pub fn connection_waits(socket: usize, timeout: Duration) -> io::Result<bool> {
+    let mut entry = WSAPOLLFD { fd: socket, events: POLLRDNORM, revents: 0 };
+    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+    // SAFETY: one valid entry; Winsock is started, since std made the socket.
+    let ready = unsafe { WSAPoll(&mut entry, 1, millis) };
+    if ready < 0 {
+        return Err(last_error());
+    }
+    Ok(ready > 0 && entry.revents & POLLRDNORM != 0)
+}
+
+/// One IPv4 TCP connection or listener, with the process that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpEntry {
+    pub established: bool,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub pid: u32,
+}
+
+/// The IPv4 TCP table. A connection accepted on a socket that another process created is owned by
+/// that creator (W1, question 2).
+pub fn tcp_table() -> io::Result<Vec<TcpEntry>> {
+    let mut size = 0u32;
+    loop {
+        // u32 units: the table is a count followed by rows of six u32s.
+        let mut table = vec![0u32; (size as usize).div_ceil(4).max(1)];
+        // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
+        let code = unsafe {
+            GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL, 0)
+        };
+        if code == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if code != 0 {
+            return Err(os_error(code));
+        }
+        let count = table[0] as usize;
+        let row = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+        if 1 + count * row > table.len() {
+            return Err(io::Error::other("the TCP table is shorter than its count"));
+        }
+        let port = |raw: u32| u16::from_be((raw & 0xffff) as u16);
+        return Ok(table[1..1 + count * row]
+            .chunks_exact(row)
+            .map(|r| TcpEntry {
+                established: r[0] == MIB_TCP_STATE_ESTAB as u32,
+                local_port: port(r[2]),
+                remote_port: port(r[4]),
+                pid: r[5],
+            })
+            .collect());
+    }
+}
+
+/// The certificates of the Root store, in DER: the user's and, through it, the machine's.
+pub fn root_certificates() -> io::Result<Vec<Vec<u8>>> {
+    let name = wide("ROOT");
+    // SAFETY: no provider; the name ends with a NUL.
+    let store = unsafe { CertOpenSystemStoreW(0, name.as_ptr()) };
+    if store.is_null() {
+        return Err(last_error());
+    }
+    let mut found = Vec::new();
+    let mut cert = null_mut();
+    loop {
+        // SAFETY: the store is open; the previous context, if any, came from it and is freed here.
+        cert = unsafe { CertEnumCertificatesInStore(store, cert) };
+        if cert.is_null() {
+            break;
+        }
+        // SAFETY: a context from the store, valid until the next call.
+        let context = unsafe { &*cert };
+        // SAFETY: the encoded certificate has the length the context gives.
+        found.push(
+            unsafe { std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize) }.to_vec(),
+        );
+    }
+    // SAFETY: the store is open and nothing from it is used after.
+    unsafe { CertCloseStore(store, 0) };
+    Ok(found)
 }
 
 struct Stop {

@@ -468,7 +468,7 @@ impl Runner {
         Self {
             env,
             log,
-            php: php::dir(paths, version).join("bin/php"),
+            php: php::cli_bin(paths, version),
             php_env,
             composer: install::composer_phar(paths),
             wp: install::wp_cli_phar(paths),

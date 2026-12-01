@@ -592,6 +592,9 @@ enum DaemonAction {
     Run,
     /// Ask the running daemon to stop
     Stop,
+    /// Windows: hold PHP <version>'s port and start php-cgi on demand. The daemon runs it.
+    #[command(hide = true)]
+    PhpPool { version: String },
 }
 
 fn main() -> ExitCode {
@@ -635,6 +638,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
     match command {
         Command::Daemon { action: DaemonAction::Run } => server::run(paths.clone()).map_err(|e| e.to_string()),
         Command::Daemon { action: DaemonAction::Stop } => send(Request::Stop).map(|_| println!("daemon stopped")),
+        Command::Daemon { action: DaemonAction::PhpPool { version } } => devid_daemon::phpcgi::run(paths, &version),
         Command::Status { json } => send(Request::Status).map(|v| print_status(&v, json)),
         Command::Php { action: PhpAction::List } => send(Request::PhpList).map(|v| print_php(&v["php"])),
         Command::Php { action: PhpAction::Install { version, from } } => {
