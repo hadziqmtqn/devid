@@ -37,6 +37,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 - Phase 15 (accepted 2026-11-25, done in 0.22.0): new projects. `devid new` creates projects with each framework's own tool, in the CLI, the TUI and the app (D-063). A weekly check makes every template with the real tools on macOS and Ubuntu.
 - Phase 16 (accepted 2026-11-28, done in 0.23.0): subdomains. Every site also answers on `<sub>.<name>.test` with a certificate for it, MySQL and PostgreSQL accounts may be allowed to create databases, and `devid new` makes WordPress Multisite networks (D-065).
 - Phase 17 (accepted 2026-11-30 as a direction): Windows 11 x64. The daemon, the CLI, the TUI and the desktop app, with PHP through php-cgi in a pool the daemon runs, since Windows has no php-fpm (D-066).
+- Phase 18 (accepted 2026-12-01): an MCP server for AI agents. `devid mcp` runs over stdio while an agent uses it, read-only unless the user allows changes; `devid mcp add` and the app's AI Agents page add it to Claude Code and Codex (D-067).
 
 **Non-goals:**
 - Databases beyond MySQL, PostgreSQL and MongoDB (Redis or Valkey, MariaDB, Elasticsearch), databases started on demand, and upgrades or imports across series other than dump and restore (D-061). The owner still uses DBngin, next to Devid's servers.
@@ -65,6 +66,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 | 15 | `devid new`: creating projects with each framework's own tool (D-063); plan in `docs/roadmap/phase-15.md` | done 2026-11-27: N1 to N3 on 2026-11-26, N4's app sheet built the same day, and 0.22.0 released after rc.1 on the owner's M1 and the Ubuntu, Arch and CachyOS VMs and rc.2, with the owner's changes to the app's sheet, on the M1 (N5) |
 | 16 | Subdomains of a site, accounts that may create databases, WordPress Multisite (D-065); plan in `docs/roadmap/phase-16.md` | done 2026-11-29: S1 to S4 on 2026-11-28, and 0.23.0 released after rc.1 on the owner's M1 and the Ubuntu, Arch and CachyOS VMs and the owner's try of the app (S5) |
 | 17 | Windows 11 x64: the daemon, the CLI, the TUI and the desktop app (D-066); plan in `docs/roadmap/phase-17.md` | planned 2026-11-30; W1's runner part done 2026-12-01, its VM checks next |
+| 18 | An MCP server for AI agents: `devid mcp` over stdio, `devid mcp add`, and the app's AI Agents page (D-067); plan in `docs/roadmap/phase-18.md` | planned 2026-12-01; M1 next |
 
 ## Open risks (Phase 1 must prove)
 
