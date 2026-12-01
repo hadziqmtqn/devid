@@ -394,6 +394,26 @@ The first of W3c's pull requests: PHP answers through nginx and through Caddy on
   - catalog extensions and `devid new` (the `ext` and `new` tests);
   - on-demand dev servers: the wake port and the TCP table.
 
+### W3c's extensions and new projects (2026-12-01)
+
+The second of W3c's pull requests: catalog extensions and `devid new`'s PHP templates on Windows.
+
+- **Catalog extensions** (`phpext.rs`), as devid-binaries' `windows-runtime.py` packs them:
+  - **The archive** holds `php_<name>.dll`, with any DLLs it needs beside it, which ext.json's `dlls` lists.
+  - **PATH:** Windows looks for a DLL's own DLLs beside the program and on PATH, not beside the DLL. So `php::env` puts the folders of the extensions that bring DLLs before PATH, for php-cgi through the pool, the command-line PHP, the extension checks and `devid new` (`phpext::dll_dirs`).
+  - **The PHP API** that an archive must match comes from phpinfo's "PHP API" line, which `windows-runtime.py` records. Windows' `PHP_EXTENSION_DIR` has no number.
+  - **The ini** names the DLL by its path, quoted with forward slashes.
+  - **One environment:** php.exe, php-cgi, the shim, `devid new` and the extension checks all take PHP's environment from `php::env`.
+- **`devid new`** (`newproject.rs`):
+  - npm and npx run as `npm.cmd` and `npx.cmd`.
+  - A Node template's dev command reads `%PORT%`, which cmd.exe expands.
+  - A failed step names `php.exe` as `php`, so the message says which of Composer, WP-CLI or artisan failed.
+- **Tests:**
+  - **`ext` on Windows:** a fake release with a `php.exe` that answers `-m` from conf.d, as the Unix fakes do. The check that imagick's variable reaches the pool and the shim stays Unix-only until W3d brings the shims.
+  - **`new`'s PHP templates on Windows:** the stand-in `php.exe` plays Composer and artisan.
+  - **Still Unix-only:** the Laravel starter kit check (the runner's real Node would run real npm) and the Node templates. Both wait for W3c's third part, with on-demand dev servers.
+- **Not checked yet:** a real catalog DLL on Windows. That waits for a runtime release with Windows builds (W2), as the PHP and nginx downloads in `windows-e2e` do.
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule

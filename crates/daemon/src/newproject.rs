@@ -5,7 +5,7 @@
 //! through [`Host`] and registers the site once the steps are done. The fixed options come from
 //! N1's spike (`docs/roadmap/phase-15.md`, "N1 results").
 
-use crate::{commands::Env, db::Engine, install, paths::Paths, php, phpext};
+use crate::{commands::Env, db::Engine, install, paths::Paths, php};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -37,6 +37,25 @@ pub struct NodeApp {
     pub preset: &'static str,
     pub port: u16,
     pub dev: &'static str,
+}
+
+impl NodeApp {
+    /// The dev command as the site's command shell reads it: `$PORT` in sh, `%PORT%` in Windows'
+    /// cmd.exe (D-066).
+    pub fn dev_line(&self) -> String {
+        match cfg!(windows) {
+            true => self.dev.replace("$PORT", "%PORT%"),
+            false => self.dev.to_string(),
+        }
+    }
+}
+
+/// npm and npx by the name that runs them: on Windows they are `npm.cmd` and `npx.cmd`.
+fn node_tool(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!("{name}.cmd"),
+        false => name.to_string(),
+    }
 }
 
 const VITE: NodeApp =
@@ -460,10 +479,8 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(paths: &Paths, version: &str, env: Env, log: PathBuf) -> Self {
-        let etc = php::etc(paths, version);
         let mut php_env: Vec<(OsString, OsString)> =
-            vec![("PHPRC".into(), etc.clone().into()), ("PHP_INI_SCAN_DIR".into(), etc.join("conf.d").into())];
-        php_env.extend(phpext::env(paths, version).into_iter().map(|(k, v)| (k.into(), v.into())));
+            php::env(paths, version).into_iter().map(|(k, v)| (k.into(), v)).collect();
         php_env.push(("COMPOSER_NO_INTERACTION".into(), "1".into()));
         Self {
             env,
@@ -496,7 +513,8 @@ impl Runner {
         if out.status.success() {
             return Ok(stdout);
         }
-        let name = program.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // `php`, `npm`: Windows' `php.exe` and `npm.cmd` by their stem.
+        let name = program.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let what = args.first().filter(|_| name == "php").map_or(name.clone(), |phar| {
             let phar = Path::new(phar).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
             match phar.as_str() {
@@ -527,11 +545,11 @@ impl Runner {
     }
 
     pub fn npm(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
-        self.run(cwd, Path::new("npm"), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        self.run(cwd, Path::new(&node_tool("npm")), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
     }
 
     pub fn npx(&self, cwd: &Path, args: &[&str]) -> Result<String, String> {
-        self.run(cwd, Path::new("npx"), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        self.run(cwd, Path::new(&node_tool("npx")), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
     }
 
     /// A line of Devid's own in the log.
@@ -843,9 +861,9 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
         "express" => r.npm(&o.dir, &["install", "express"])?,
         _ => r.npm(&o.dir, &["install"])?,
     };
-    made.commands.push(("dev".into(), app.dev.into()));
+    made.commands.push(("dev".into(), app.dev_line()));
     if let Some(port) = o.port {
-        made.notes.push(format!("the first visit starts `{}` on port {port}; it stops when idle", app.dev));
+        made.notes.push(format!("the first visit starts `{}` on port {port}; it stops when idle", app.dev_line()));
     }
     Ok(())
 }
@@ -1071,6 +1089,16 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' cmd.exe reads `%PORT%`, and npm there is `npm.cmd` (D-066).
+    #[test]
+    fn node_commands_fit_each_shell() {
+        let (line, npm) = (VITE.dev_line(), node_tool("npm"));
+        match cfg!(windows) {
+            true => assert_eq!((line.as_str(), npm.as_str()), ("npm run dev -- --port %PORT% --strictPort", "npm.cmd")),
+            false => assert_eq!((line.as_str(), npm.as_str()), ("npm run dev -- --port $PORT --strictPort", "npm")),
+        }
+    }
 
     #[test]
     fn names_work_as_hosts_and_database_names() {

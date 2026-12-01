@@ -17,7 +17,7 @@ use devid_daemon::{
     db::{self, Engine},
     install, mail, nginx,
     paths::Paths,
-    php, phpext, sites,
+    php, sites,
 };
 use std::{
     ffi::OsString,
@@ -96,12 +96,10 @@ fn installed(bin: PathBuf, missing: &str) -> Result<PathBuf, String> {
 
 /// PHP (or composer on it) with Devid's ini, as php-fpm has it.
 fn php_command(paths: &Paths, name: &str, version: &str, bin: PathBuf, args: Vec<OsString>) -> Result<Command, String> {
-    let etc = php::etc(paths, version);
     let mut cmd = Command::new(&bin);
-    // D-008: the same ini as php-fpm, never the compiled-in paths.
-    cmd.env("PHPRC", &etc).env("PHP_INI_SCAN_DIR", etc.join("conf.d"));
-    // What catalog extensions need, e.g. imagick's MAGICK_CONFIGURE_PATH (the same as php-fpm gets).
-    cmd.envs(phpext::env(paths, version));
+    // D-008: the same ini as php-fpm, never the compiled-in paths, and what catalog extensions
+    // need, e.g. imagick's MAGICK_CONFIGURE_PATH, or on Windows their DLLs' folders on PATH.
+    cmd.envs(php::env(paths, version));
     if name == "composer" {
         let phar = install::composer_phar(paths);
         if !phar.is_file() {

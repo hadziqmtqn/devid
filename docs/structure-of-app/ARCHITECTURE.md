@@ -167,6 +167,8 @@ There is exactly one active web server globally.
     - The pool sits in a kill-on-close job of its own, so its php-cgi end with it. It writes `run\php<tag>.sock` once it listens, as the sign the supervisor waits for, and logs to `log\php<tag>-cgi.log`.
   - **The web server** reaches it on `127.0.0.1:<port>` (`php::fastcgi`), since nginx for Windows has no Unix sockets. nginx reloads with `nginx -s reload` there (`webserver::Reload::Command`), and the config checks start with no console.
   - **TLS:** `cacert.pem` is the Root store's certificates plus the Devid CA (`ca::write_cacert`). Windows fetches some public roots only when a check first needs them, so a root it has never fetched is not in the bundle.
+  - **Catalog extensions** (D-021): an archive holds `php_<name>.dll` and any DLLs it needs, which ext.json's `dlls` lists. Windows looks for a DLL's own DLLs beside the program and on PATH, not beside the DLL, so `php::env` puts those extensions' folders before PATH for php.exe, php-cgi and every tool Devid runs on PHP (`phpext::dll_dirs`). The PHP API that an archive must match comes from phpinfo's "PHP API" line there, since Windows' extension folder carries no number.
+  - **`devid new`:** npm and npx run as `npm.cmd` and `npx.cmd`, and a Node template's dev command reads `%PORT%`, as cmd.exe expands it.
 
 ## Client rule (D-012)
 

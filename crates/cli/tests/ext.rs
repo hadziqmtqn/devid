@@ -1,37 +1,44 @@
 //! Phase 6 E3: catalog extensions from a local `file://` release, with fake `php`/`php-fpm` that list
-//! the extensions conf.d turns on and refuse a broken `.so`, like real PHP does at startup.
-// Unix only until Phase 17 W3c's second part, which brings catalog extensions (DLLs) to Windows.
-#![cfg(unix)]
+//! the extensions conf.d turns on and refuse a broken `.so`, like real PHP does at startup. On
+//! Windows (D-066) the fakes are `php.exe` and `php-cgi.exe` stand-ins and an extension is
+//! `php_<name>.dll`.
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
-    process::Command,
-};
+use std::{fs, path::Path};
 
 const API: &str = "20250925";
 
-fn sha256(path: &Path) -> String {
-    let out = Command::new("shasum").args(["-a", "256"]).arg(path).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string()
+/// A path as an ini value: as it is, or on Windows quoted with forward slashes.
+fn ini_path(path: &Path) -> String {
+    match cfg!(windows) {
+        true => format!("\"{}\"", path.display().to_string().replace('\\', "/")),
+        false => path.display().to_string(),
+    }
 }
 
+/// An extension's file: `<name>.so`, or `php_<name>.dll` on Windows.
+fn ext_file(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!("php_{name}.dll"),
+        false => format!("{name}.so"),
+    }
+}
+
+const OS: &str = if cfg!(windows) { "windows-x86_64" } else { "darwin-x86_64" };
+
+#[cfg(unix)]
 fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn tar(stage: &Path, archive: &Path) {
-    assert!(Command::new("tar").arg("-czf").arg(archive).arg("-C").arg(stage).arg(".").status().unwrap().success());
-}
-
 /// `-m`: Core, then every conf.d `extension=` whose file starts with "ok"; any other file gets PHP's
 /// startup warning instead. `-n -m` ignores conf.d.
+#[cfg(unix)]
 const MODULES: &str = r#"modules() {
   echo '[PHP Modules]'; echo Core
   [ "$1" = -n ] && return
@@ -44,9 +51,9 @@ const MODULES: &str = r#"modules() {
 }
 "#;
 
-/// A fake PHP 8.5.12 release asset; returns its manifest entry.
-fn php_asset(root: &Path, rel: &Path, full: &str) -> Value {
-    let stage = root.join(format!("stage-php-{full}"));
+/// The PHP build in a fake PHP `full` release asset.
+#[cfg(unix)]
+fn php_build(stage: &Path, full: &str) {
     fs::create_dir_all(stage.join("modules")).unwrap();
     script(
         &stage.join("php"),
@@ -65,23 +72,38 @@ fn php_asset(root: &Path, rel: &Path, full: &str) -> Value {
         &format!("#!/bin/sh\n{MODULES}case \" $* \" in *' -m '*) modules \"$@\"; exit 0 ;; esac\n{idle}"),
     );
     fs::write(stage.join("modules/xdebug.so"), b"").unwrap();
-    let name = format!("php-{full}-darwin-x86_64.tar.gz");
-    tar(&stage, &rel.join(&name));
+}
+
+#[cfg(windows)]
+fn php_build(stage: &Path, full: &str) {
+    stand_in(&stage.join("php.exe"), "php", &[("version", "8.5"), ("full", full), ("api", API)]);
+    stand_in(&stage.join("php-cgi.exe"), "php-cgi", &[]);
+    fs::create_dir_all(stage.join("ext")).unwrap();
+    fs::create_dir_all(stage.join("modules")).unwrap();
+    fs::write(stage.join("modules/php_xdebug.dll"), b"").unwrap();
+}
+
+/// A fake PHP 8.5.x release asset; returns its manifest entry.
+fn php_asset(root: &Path, rel: &Path, full: &str) -> Value {
+    let stage = root.join(format!("stage-php-{full}"));
+    php_build(&stage, full);
+    let name = format!("php-{full}-{OS}.tar.gz");
+    tar_gz(&rel.join(&name), &stage);
     json!({"version": full, "arch": arch(rel, &name)})
 }
 
-/// A fake extension archive; `so` is the .so content ("ok…" loads, anything else is refused).
+/// A fake extension archive; `so` is the library's content ("ok…" loads, anything else is refused).
 fn ext_asset(root: &Path, rel: &Path, name: &str, version: &str, so: &str, api: &str, env: Value) -> Value {
     let tag = format!("{name}-{version}-{}", hex(so));
     let stage = root.join(format!("stage-ext-{tag}"));
     fs::create_dir_all(stage.join("etc")).unwrap();
-    fs::write(stage.join(format!("{name}.so")), so).unwrap();
+    fs::write(stage.join(ext_file(name)), so).unwrap();
     let info = json!({"name": name, "version": version, "php": "8.5", "php_api": api, "type": "extension",
-                      "file": format!("{name}.so"), "license": "PHP-3.01", "env": env});
+                      "file": ext_file(name), "license": "PHP-3.01", "env": env});
     fs::write(stage.join("ext.json"), info.to_string()).unwrap();
-    let file = format!("ext-{tag}-php8.5-darwin-x86_64.tar.gz");
-    tar(&stage, &rel.join(&file));
-    json!({"version": version, "type": "extension", "file": format!("{name}.so"), "php_api": api,
+    let file = format!("ext-{tag}-php8.5-{OS}.tar.gz");
+    tar_gz(&rel.join(&file), &stage);
+    json!({"version": version, "type": "extension", "file": ext_file(name), "php_api": api,
            "license": "PHP-3.01", "env": env, "arch": arch(rel, &file)})
 }
 
@@ -90,10 +112,9 @@ fn hex(s: &str) -> String {
     s.bytes().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Every arch key a Devid build looks up (D-057, D-066).
 fn arch(rel: &Path, file: &str) -> Value {
-    let e = json!({"url": format!("file://{}/{file}", rel.display()), "sha256": sha256(&rel.join(file)), "size": 1});
-    // Every arch key a Devid build looks up: macOS on Intel and Apple silicon, and Linux (D-057).
-    json!({"x86_64": e.clone(), "arm64": e.clone(), "linux-x86_64": e})
+    every_arch(json!({"url": file_url(&rel.join(file)), "sha256": sha256(&rel.join(file)), "size": 1}))
 }
 
 fn publish(rel: &Path, tag: &str, php: &Value, extensions: Value) {
@@ -122,7 +143,7 @@ fn catalog_extensions_install_update_remove() {
     let broken = ext_asset(&root, &rel, "broken", "1.0", "missing symbol", API, json!({}));
     let oldapi = ext_asset(&root, &rel, "oldapi", "1.0", "ok oldapi", "20240924", json!({}));
     publish(&rel, "r1", &php, json!({"apcu": apcu, "imagick": imagick, "broken": broken, "oldapi": oldapi}));
-    let url = format!("file://{}/manifest.json", rel.display());
+    let url = file_url(&rel.join("manifest.json"));
     let _daemon = start_daemon_env(&home, &[("DEVID_MANIFEST_URL", &url)]);
     let ok = |args: &[&str]| {
         let o = devid(&home, args);
@@ -147,9 +168,9 @@ fn catalog_extensions_install_update_remove() {
     let o = ok(&["php", "ext", "install", "8.5", "apcu"]);
     assert!(o.contains("installed apcu 5.1.28 · php-fpm 8.5 restarted"), "{o}");
     let dir = home.join("php-ext/8.5/apcu");
-    assert!(dir.join("apcu.so").is_file());
+    assert!(dir.join(ext_file("apcu")).is_file());
     let ini = fs::read_to_string(home.join("php/8.5/etc/conf.d/devid-apcu.ini")).unwrap();
-    assert!(ini.contains(&format!("extension={}", dir.join("apcu.so").display())), "{ini}");
+    assert!(ini.contains(&format!("extension={}", ini_path(&dir.join(ext_file("apcu"))))), "{ini}");
     assert!(ini.contains("\napc.enable_cli=1\n"), "apcu is on in the CLI too: {ini}");
     assert_eq!(fs::read_to_string(dir.join(".sha256")).unwrap(), apcu["arch"]["x86_64"]["sha256"].as_str().unwrap());
     assert!(ok(&["php", "ext", "available", "8.5"]).contains("installed 5.1.28"));
@@ -161,22 +182,26 @@ fn catalog_extensions_install_update_remove() {
     assert!(!o.status.success(), "a failed extension makes the command fail");
     assert!(out(&o).contains("installed imagick 3.8.1 · php-fpm 8.5 restarted · failed: broken"), "{}", out(&o));
     assert!(stderr(&o).contains("broken: broken does not load in PHP 8.5") && stderr(&o).contains("Unable to load"));
-    assert!(home.join("php-ext/8.5/imagick/imagick.so").is_file() && !home.join("php-ext/8.5/broken").exists());
+    assert!(home.join("php-ext/8.5/imagick").join(ext_file("imagick")).is_file());
+    assert!(!home.join("php-ext/8.5/broken").exists());
 
-    // imagick's environment reaches the php-fpm pool and the php shim.
-    let conf = fs::read_to_string(home.join("php/8.5/etc/php-fpm.conf")).unwrap();
-    let magick = home.join("php-ext/8.5/imagick/etc");
-    assert!(conf.contains(&format!("env[MAGICK_CONFIGURE_PATH] = \"{}\"", magick.display())), "{conf}");
-    let bin = root.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    symlink(BIN, bin.join("php")).unwrap();
-    let shim = Command::new(bin.join("php"))
-        .args(["-r", "echo getenv('X');"])
-        .current_dir(&root)
-        .env("DEVID_HOME", &home)
-        .output()
-        .unwrap();
-    assert_eq!(out(&shim).trim(), format!("magick={}", magick.display()), "{}", stderr(&shim));
+    // imagick's environment reaches the php-fpm pool and the php shim. Windows' shims are W3d's.
+    #[cfg(unix)]
+    {
+        let conf = fs::read_to_string(home.join("php/8.5/etc/php-fpm.conf")).unwrap();
+        let magick = home.join("php-ext/8.5/imagick/etc");
+        assert!(conf.contains(&format!("env[MAGICK_CONFIGURE_PATH] = \"{}\"", magick.display())), "{conf}");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(BIN, bin.join("php")).unwrap();
+        let shim = std::process::Command::new(bin.join("php"))
+            .args(["-r", "echo getenv('X');"])
+            .current_dir(&root)
+            .env("DEVID_HOME", &home)
+            .output()
+            .unwrap();
+        assert_eq!(out(&shim).trim(), format!("magick={}", magick.display()), "{}", stderr(&shim));
+    }
 
     // A .so that does not load is rolled back before php-fpm restarts; so is a wrong API or name.
     wait_for("8.5 running", || fpm_pid(&home).is_some());
@@ -200,7 +225,7 @@ fn catalog_extensions_install_update_remove() {
     assert!(!check.contains("imagick"), "{check}");
     assert!(ok(&["update"]).contains("updated: apcu for php 8.5"));
     assert_eq!(fs::read_to_string(dir.join(".sha256")).unwrap(), apcu2["arch"]["x86_64"]["sha256"].as_str().unwrap());
-    assert!(fs::read_to_string(dir.join("apcu.so")).unwrap().contains("rebuilt"));
+    assert!(fs::read_to_string(dir.join(ext_file("apcu"))).unwrap().contains("rebuilt"));
 
     // A PHP update keeps the extensions (outside ~/.devid/php/8.5) and drops one the release lost.
     let php2 = php_asset(&root, &rel, "8.5.13");
@@ -208,7 +233,8 @@ fn catalog_extensions_install_update_remove() {
     let updated = ok(&["update"]);
     assert!(updated.contains("updated: php 8.5 8.5.12 -> 8.5.13"), "{updated}");
     assert!(updated.contains("imagick for php 8.5 3.8.1 -> removed"), "{updated}");
-    assert!(dir.join("apcu.so").is_file() && !home.join("php-ext/8.5/imagick").exists());
+    assert!(dir.join(ext_file("apcu")).is_file() && !home.join("php-ext/8.5/imagick").exists());
+    #[cfg(unix)]
     assert!(!fs::read_to_string(home.join("php/8.5/etc/php-fpm.conf")).unwrap().contains("MAGICK"));
     assert!(ok(&["update", "--check"]).contains("everything is up to date (release r3)"));
 

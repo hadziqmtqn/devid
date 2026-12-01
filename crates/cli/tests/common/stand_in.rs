@@ -31,8 +31,8 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let setting = |key: &str| settings.get(key).cloned().unwrap_or_default();
     match setting("role").as_str() {
-        "php" => println!("{}", setting("version")),
-        "php-cgi" => php_cgi(),
+        "php" => php(&args, &setting),
+        "php-cgi" => php_cgi(&args),
         "nginx" => nginx(&args),
         "caddy" => caddy(&args),
         "httpd" => httpd(&args),
@@ -92,12 +92,92 @@ fn run(role: &str) -> ! {
     }
 }
 
+/// The command-line PHP (W3c): Composer and artisan as `tests/new.rs`'s fake plays them; `-m`
+/// with the extensions conf.d turns on; `PHP_VERSION` (setting `full`), phpinfo's PHP API (setting
+/// `api`) and imagick's variable; anything else prints the major.minor version.
+fn php(args: &[String], setting: &dyn Fn(&str) -> String) {
+    let all = args.join(" ");
+    match args.first().map(String::as_str) {
+        Some(first) if first.ends_with("composer.phar") => composer(&args[1..]),
+        Some("artisan") => append(&home().join("calls"), &format!("artisan {}\n", args[1..].join(" "))),
+        _ if args.iter().any(|a| a == "-m") => modules(args),
+        _ if all.contains("echo PHP_VERSION;") => println!("{}", setting("full")),
+        _ if all.contains("PHP API") => println!("{}", setting("api")),
+        _ if all.contains("getenv") => println!("magick={}", env::var("MAGICK_CONFIGURE_PATH").unwrap_or_default()),
+        _ => println!("{}", setting("version")),
+    }
+}
+
+/// `composer create-project <package> <folder>` makes a folder that looks like the package's;
+/// every call is recorded in `<DEVID_HOME>/calls`. A folder named `broken` fails, as a network
+/// error would.
+fn composer(args: &[String]) {
+    append(&home().join("calls"), &format!("composer {}\n", args.join(" ")));
+    if args.first().map(String::as_str) != Some("create-project") {
+        return;
+    }
+    let (package, dir) = (&args[1], Path::new(&args[2]));
+    fs::create_dir_all(dir.join("public")).expect("public");
+    fs::create_dir_all(dir.join("database")).expect("database");
+    fs::write(dir.join(".package"), format!("{package}\n")).expect(".package");
+    if args[2].contains("broken") {
+        eprintln!("fake composer: the network is down");
+        exit(3)
+    }
+    let write = |name: &str, text: &str| fs::write(dir.join(name), text).expect(name);
+    if package.starts_with("laravel/") {
+        write(
+            ".env",
+            "APP_NAME=Laravel\nAPP_URL=http://localhost:8000\n\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_PORT=3306\n# DB_DATABASE=laravel\n\nMAIL_MAILER=log\n",
+        );
+        write("composer.json", "{\"require\": {\"laravel/framework\": \"^13\"}}\n");
+        write("artisan", "");
+        write("database/database.sqlite", "");
+    } else if package.starts_with("codeigniter4/") {
+        write("env", "# ENVIRONMENT\n\n# CI_ENVIRONMENT = production\n\n# app.baseURL = ''\n");
+    } else if package.starts_with("symfony/") {
+        write(".env", "DATABASE_URL=\"postgresql://app:!ChangeMe!@127.0.0.1:5432/app\"\n");
+    }
+}
+
+/// `-m`: Core, then each conf.d `extension=` whose file starts with "ok"; any other file gets PHP's
+/// startup warning instead. `-n -m` reads no conf.d.
+fn modules(args: &[String]) {
+    println!("[PHP Modules]\nCore");
+    if args.iter().any(|a| a == "-n") {
+        return;
+    }
+    let dir = PathBuf::from(env::var_os("PHP_INI_SCAN_DIR").unwrap_or_default());
+    let mut inis: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    inis.sort();
+    for ini in inis.iter().filter(|p| p.extension().is_some_and(|e| e == "ini")) {
+        let text = fs::read_to_string(ini).unwrap_or_default();
+        let Some(file) = text.lines().find_map(|l| l.strip_prefix("extension=")) else { continue };
+        let file = file.trim().trim_matches('"');
+        // A bare name is one of the build's own DLLs in `extension_dir` (devid-windows.ini).
+        if !file.contains(['/', '\\']) {
+            println!("{file}");
+            continue;
+        }
+        match fs::read_to_string(file).unwrap_or_default().starts_with("ok") {
+            true => {
+                let stem = Path::new(file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                println!("{}", stem.strip_prefix("php_").unwrap_or(&stem));
+            }
+            false => println!("PHP Warning:  PHP Startup: Unable to load dynamic library '{file}'"),
+        }
+    }
+}
+
 /// Like php-cgi under Devid's PHP pool (W3c): accepts on the listening socket it gets as its
 /// standard input. It logs its pid to `<DEVID_HOME>/php-cgi-pids` as it starts. Each connection
 /// gets the pid in a line and stays open until the client closes it, so that the pool counts this
 /// php-cgi as busy meanwhile.
 #[cfg(windows)]
-fn php_cgi() -> ! {
+fn php_cgi(args: &[String]) {
+    if args.iter().any(|a| a == "-m") {
+        return modules(args);
+    }
     use std::os::windows::io::FromRawSocket;
     unsafe extern "system" {
         fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
@@ -119,7 +199,7 @@ fn php_cgi() -> ! {
 }
 
 #[cfg(not(windows))]
-fn php_cgi() -> ! {
+fn php_cgi(_args: &[String]) {
     panic!("php-cgi stands in on Windows only")
 }
 
