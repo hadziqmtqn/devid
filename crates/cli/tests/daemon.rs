@@ -1,6 +1,4 @@
 //! End to end: start the real daemon in a temporary DEVID_HOME, talk to it with the CLI, stop it.
-// It starts the daemon, which comes to Windows in Phase 17 W3b.
-#![cfg(unix)]
 
 use std::{
     path::PathBuf,

@@ -7,7 +7,7 @@
 ## Components (Rust Cargo workspace)
 
 Implemented in M1:
-- `crates/daemon` (library `devid-daemon`): paths, `config.toml`, the JSON-lines protocol and the unix socket server.
+- `crates/daemon` (library `devid-daemon`): paths, `config.toml`, the JSON-lines protocol and the unix socket server (a named pipe on Windows, D-066).
 - `crates/cli` (binary `devid`): `devid status`, `devid daemon run` and `devid daemon stop`.
 
 Implemented in M2:
@@ -113,8 +113,8 @@ Implemented in Phase 5 R3:
 
 | Crate | Runs as | Responsibility |
 |---|---|---|
-| `daemon` | User | Supervises one php-fpm pool per PHP version, the active web server, the `.test` DNS resolver and the local CA. Exposes a unix socket API. |
-| `cli` | User | A thin client of the daemon over the unix socket. Subcommands such as `link`, `park`, `use` and `secure`. |
+| `daemon` | User | Supervises one php-fpm pool per PHP version, the active web server, the `.test` DNS resolver and the local CA. Exposes a unix socket API (a named pipe on Windows). |
+| `cli` | User | A thin client of the daemon over the unix socket (the named pipe on Windows). Subcommands such as `link`, `park`, `use` and `secure`. |
 | `helper` | Root, one time | Writes `/etc/resolver/test`, trusts the CA, installs a LaunchDaemon that binds ports 80/443. |
 | `cli` (TUI mode) | User | Running `devid` with no arguments opens a ratatui TUI with pages for Sites, PHP, Server, Logs and Settings, mapped from the prototype. Every action is also a plain subcommand. |
 
