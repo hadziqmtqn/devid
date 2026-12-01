@@ -2,7 +2,7 @@
 
 > Scope: `devid mcp`, a Model Context Protocol server over stdio that coding agents (Claude Code, Codex, Cursor, VS Code, Claude Desktop) start themselves, so an agent can see a project's site, PHP, logs, databases and mail, and, only when the user allows it, change them; `devid mcp add`, which adds Devid to Claude Code and Codex with their own commands; and an AI Agents page in the app that does the same in one click (D-067)
 > Verified against: 2026-12-01 (Devid 0.23.0, main e44bf33; `protocol.rs`, `server.rs`'s accept loop and `Status`, `config.rs`, `db.rs`'s bind addresses, `paths.rs`, `commands.rs`'s login shell environment, `crates/cli/src/main.rs` and `setup.rs`'s `uninstall`, `crates/gui/src/api.rs`'s `doctor`, `crates/gui/ui/app.js`'s pages, the workspace's `Cargo.toml` files; the installed `~/.devid/bin/devid`; the web sources in "What others do" and "Sources")
-> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check. **M2 done 2026-12-01** on branch `phase18-m2`: the six other read tools, and Claude Code reads a Laravel site's `.env` lines and its email through them on a throwaway Devid (see "M2 results"). **M3 done 2026-12-01** on branch `phase18-m3`: ten tools that change something, only with `--allow-changes`; on a throwaway Devid, Claude Code started MySQL, created a Laravel project, turned Xdebug on and started its Vite dev server (see "M3 results"). **M4 built 2026-12-01** on branch `phase18-m4`: `devid mcp add`, `remove` and `agents`, `uninstall`'s part, the guide and the Trust line (see "M4 results"); the check with the owner's own Claude Code moves to M6's rc, since it needs a `devid` with MCP installed. M4 merged 2026-12-01 (#182). **M5 built 2026-12-01** on branch `phase18-m5`, after the owner approved its board: the app's AI Agents page (see "M5 results").
+> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check. **M2 done 2026-12-01** on branch `phase18-m2`: the six other read tools, and Claude Code reads a Laravel site's `.env` lines and its email through them on a throwaway Devid (see "M2 results"). **M3 done 2026-12-01** on branch `phase18-m3`: ten tools that change something, only with `--allow-changes`; on a throwaway Devid, Claude Code started MySQL, created a Laravel project, turned Xdebug on and started its Vite dev server (see "M3 results"). **M4 built 2026-12-01** on branch `phase18-m4`: `devid mcp add`, `remove` and `agents`, `uninstall`'s part, the guide and the Trust line (see "M4 results"); the check with the owner's own Claude Code moves to M6's rc, since it needs a `devid` with MCP installed. M4 merged 2026-12-01 (#182). **M5 built 2026-12-01** on branch `phase18-m5`, after the owner approved its board: the app's AI Agents page (see "M5 results"). M5 merged 2026-12-01 (#184). **M6 done 2026-12-01:** 0.24.0-rc.1 (from main 8363ca5) passed on the M1 and the Ubuntu and Arch VMs and in the owner's try of the app; the logos they asked for went in with #188, and 0.24.0 ships Phase 18 (see "M6: 0.24.0-rc.1").
 
 On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP feature for AI agents could be worked on in parallel with Windows. Claude's answer was yes, starting with a plan, kept platform-neutral so that it does not collide with the Windows work. No MCP decision existed before this one. On 2026-12-01 the owner answered the plan's questions and placed it as Phase 18.
 
@@ -324,6 +324,33 @@ On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP featu
 - **Still to do for M5's row, at M6's rc:**
   - The owner tries the page in the real app, with their own Claude Code (it changes `~/.claude.json`, so with their OK).
   - The installed `devid` must have MCP for that.
+
+## M6: 0.24.0-rc.1 and 0.24.0 (2026-12-01)
+
+- **The release:** tag `v0.24.0-rc.1` ran release.yml (run 46620894221) with every job green, and devid-binaries got `devid-v0.24.0-rc.1` as a pre-release; Latest stayed 0.23.0.
+
+- **On the M1:**
+  - rc.1 installed with `install.sh --gui --no-sudo`; `doctor` all ok. DBngin, cloudflared and the shell files were untouched.
+  - `devid mcp add claude` added Devid to the owner's Claude Code (user scope, Connected). A `claude -p` session in `~/Projects/test-laravel`, with only Devid's tools, read the site's URL, PHP version and Xdebug state.
+- **The owner's try of the AI Agents page:** everything worked: Add, Remove, the switch, the JSON tabs and Copy.
+  - One change asked for on the board: the official logos instead of the "CC" and "Cx" letters.
+  - #188 (merged as 1db2967) draws them: Claude's mark on Claude's clay (#D97757) for Claude Code, and OpenAI's mark on black for Codex. The path data comes from Simple Icons 15.0.0 (CC0); the marks stay their owners' trademarks and only name the agent.
+  - It changes only `app.js` and `app.css`, and it went into 0.24.0 without another rc.
+- **On the VMs (the CLI), one script per VM: install, a parked site, then `devid mcp`:**
+
+  | Check | Ubuntu 24.04 | Arch |
+  |---|---|---|
+  | Install with `DEVID_VERSION=0.24.0-rc.1`, setup, `doctor` | all good | all good |
+  | A parked PHP site over 443 | `hello 8.5.13` | `hello 8.5.13` |
+  | `devid mcp agents`, no agent installed | both "not installed", JSON with the Linux path | same |
+  | `devid mcp` over stdio | protocol 2025-06-18, 13 tools; 23 with `--allow-changes` | same |
+  | `site` and `php_extensions` calls | the site's data, the bundled extensions | same |
+  | `mcp add` and `remove` with a stand-in `claude` | the right `claude mcp` commands; "added, its tools only read" | same |
+  | Idle memory | daemon 3.6 MB, nginx 11 MB, php-fpm 38 MB | daemon 5.8 MB, nginx 11 MB, php-fpm 44 MB |
+  | `uninstall --purge` | shell files, CA bundle, resolver, NSS and nft as before | the same, resolved off again and NetworkManager on |
+
+- **A tool call sent just before stdin closes gets no answer.** The first VM run piped its requests and closed stdin at once, so the `site` call was dropped. This is by design since M3: a closed stdin means the agent is gone. With stdin held open, the calls answered on both VMs and on the M1.
+- **Not tried with Devid:** Codex, Cursor and VS Code (not installed on the M1) and Claude Desktop (its config is the owner's to change). Their entries are the ones `devid mcp agents` prints, and the guide covers them.
 
 ## Sources (2026-12-01)
 
