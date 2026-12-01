@@ -64,7 +64,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 | 14 | Databases: Devid runs MySQL, PostgreSQL and MongoDB, with accounts and passwords in one step (D-061); plan in `docs/roadmap/phase-14.md` | done 2026-11-26: D1 to D4 on 2026-11-25 (D2 and D3 shipped in 0.20.1, off by default), and 0.21.0 released after its rc on the owner's M1 and the Ubuntu, Arch and CachyOS VMs (D5) |
 | 15 | `devid new`: creating projects with each framework's own tool (D-063); plan in `docs/roadmap/phase-15.md` | done 2026-11-27: N1 to N3 on 2026-11-26, N4's app sheet built the same day, and 0.22.0 released after rc.1 on the owner's M1 and the Ubuntu, Arch and CachyOS VMs and rc.2, with the owner's changes to the app's sheet, on the M1 (N5) |
 | 16 | Subdomains of a site, accounts that may create databases, WordPress Multisite (D-065); plan in `docs/roadmap/phase-16.md` | done 2026-11-29: S1 to S4 on 2026-11-28, and 0.23.0 released after rc.1 on the owner's M1 and the Ubuntu, Arch and CachyOS VMs and the owner's try of the app (S5) |
-| 17 | Windows 11 x64: the daemon, the CLI, the TUI and the desktop app (D-066); plan in `docs/roadmap/phase-17.md` | planned 2026-11-30; W1, the spike, next |
+| 17 | Windows 11 x64: the daemon, the CLI, the TUI and the desktop app (D-066); plan in `docs/roadmap/phase-17.md` | planned 2026-11-30; W1's runner part done 2026-12-01, its VM checks next |
 
 ## Open risks (Phase 1 must prove)
 
