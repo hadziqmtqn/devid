@@ -2,7 +2,7 @@
 
 > Scope: `devid mcp`, a Model Context Protocol server over stdio that coding agents (Claude Code, Codex, Cursor, VS Code, Claude Desktop) start themselves, so an agent can see a project's site, PHP, logs, databases and mail, and, only when the user allows it, change them; `devid mcp add`, which adds Devid to Claude Code and Codex with their own commands; and an AI Agents page in the app that does the same in one click (D-067)
 > Verified against: 2026-12-01 (Devid 0.23.0, main e44bf33; `protocol.rs`, `server.rs`'s accept loop and `Status`, `config.rs`, `db.rs`'s bind addresses, `paths.rs`, `commands.rs`'s login shell environment, `crates/cli/src/main.rs` and `setup.rs`'s `uninstall`, `crates/gui/src/api.rs`'s `doctor`, `crates/gui/ui/app.js`'s pages, the workspace's `Cargo.toml` files; the installed `~/.devid/bin/devid`; the web sources in "What others do" and "Sources")
-> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check.
+> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check. **M2 built 2026-12-01** on branch `phase18-m2`: the six other read tools (see "M2 results"); an agent's end-to-end check on a throwaway Devid is still to do.
 
 On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP feature for AI agents could be worked on in parallel with Windows. Claude's answer was yes, starting with a plan, kept platform-neutral so that it does not collide with the Windows work. No MCP decision existed before this one. On 2026-12-01 the owner answered the plan's questions and placed it as Phase 18.
 
@@ -187,6 +187,23 @@ On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP featu
   - **With `CLAUDE_CONFIG_DIR` set,** the file is `$CLAUDE_CONFIG_DIR/.claude.json` instead of `~/.claude.json`.
   - **The login shell** (`zsh -ilc`) finds `claude` in `~/.local/bin`. Codex is not installed, so its answer waits.
 - **D-067 holds.** The 2026-07-28 form is what Claude Code speaks today, not only a later client's.
+
+## M2 results (2026-12-01)
+
+- **Built** on branch `phase18-m2`, from main a6c6c46, in `crates/cli/src/mcp/` only; nothing in the daemon, since each tool is a request the daemon already answers:
+  - `databases` (`DbList`), `db_accounts` (`DbUserList`) and `db_env` (`DbEnv`), each taking `mysql`, `postgresql` or `mongodb` and describing them as Devid's own servers, not DBngin's;
+  - `mail` (`MailList`): 20 messages by default, 50 at most, with Mailpit's search and `unread`;
+  - `mail_message` (`MailMessage`): the text, cut to 32 KB; the HTML, cut to 32 KB, only with `html: true` or when there is no text; a note says what was left out;
+  - `new_templates` (`NewTemplates`).
+  - The server's instructions and the terminal help now name databases, Mail and templates, and say that reading a message marks it read, the one thing a read tool changes.
+- **Tests:** 4 more unit tests (the engines, the mail limits, the message's text and HTML and their cut), and the integration test now lists all 13 tools and calls the new ones against a test daemon whose databases have never run and whose Mail is off, so each failure reaches the agent as the daemon's own message. fmt, clippy and every test pass on the M1.
+- **Against the owner's daemon on the M1** (0.23.0, read only, passwords hidden in the output; `mail_message` only on messages already read):
+  - `databases`: 753 bytes; Devid's MySQL 8.4 (3307) and PostgreSQL 18 (5433) are configured and off, MongoDB never ran.
+  - `db_env` answers for a server that is off, from its saved port: `DB_CONNECTION`, `DB_HOST=127.0.0.1`, `DB_PORT`, `DB_USERNAME` and `DB_PASSWORD`, 145 to 158 bytes. `db_accounts` needs the server running and says how to start it.
+  - `mail`: 100 messages came to 47.7 KB, which the answer carries twice, near 95 KB or about 24,000 tokens, close to Claude Code's 25,000-token default. So the most is 50, about 12,000 tokens; the default, 20, about 5,000.
+  - `mail_message`: 1.2 KB with the text alone and a note that HTML exists; 5.8 KB with `html: true`.
+  - `new_templates`: 1.2 KB, all 15 templates.
+- **Still to do for M2's row:** an agent on the M1 reading a Laravel site's `.env` lines for Devid's MySQL and a message that site sent, on a throwaway Devid. It needs a throwaway Devid with MySQL and Mail on spare ports, so it waits for the owner's OK.
 
 ## Sources (2026-12-01)
 

@@ -1,5 +1,6 @@
-//! The tools `devid mcp` offers (D-067). Each is one or two daemon requests, and in this milestone
-//! each only reads: the agent sees what `devid status`, `sites`, `php` and `logs` would show.
+//! The tools `devid mcp` offers (D-067). Each is one or two daemon requests, and in this phase
+//! each only reads: the agent sees what `devid status`, `sites`, `php`, `logs`, `db`, `mail` and
+//! `new --list` would show. Reading a message marks it read in Mail, the one thing a tool changes.
 
 use devid_daemon::protocol::Request;
 use serde_json::{Map, Value, json};
@@ -77,12 +78,69 @@ const TOOLS: &[Tool] = &[
             the last 200 lines by default.",
         input: log_input,
     },
+    Tool {
+        name: "databases",
+        title: "Devid's databases",
+        description: "Devid's own MySQL, PostgreSQL and MongoDB servers (not DBngin's or any other \
+            database server on this computer): for each, whether it runs, its series and version, \
+            and its port on 127.0.0.1.",
+        input: no_input,
+    },
+    Tool {
+        name: "db_accounts",
+        title: "Database accounts",
+        description: "The accounts on one of Devid's own database servers, which must be running: \
+            each account's name, its own database, whether it is the server's main account, and \
+            whether Devid keeps its password (db_env gives it).",
+        input: engine_input,
+    },
+    Tool {
+        name: "db_env",
+        title: "A database's .env lines",
+        description: "The lines to put in a project's .env (Laravel's DB_CONNECTION, DB_HOST, \
+            DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD; DB_URI for MongoDB) for one account on \
+            one of Devid's own database servers, password included. Every server listens on \
+            127.0.0.1 only. Without an account name: the server's main account.",
+        input: env_input,
+    },
+    Tool {
+        name: "mail",
+        title: "Mail",
+        description: "The newest messages that sites on this computer sent through Devid's Mail \
+            (Mailpit), which catches every message so none leaves the computer: sender, recipients, \
+            subject, a snippet and the id. A query searches them as Mailpit does (words, \
+            from:, to:, subject:, has:attachment).",
+        input: mail_input,
+    },
+    Tool {
+        name: "mail_message",
+        title: "Read a message",
+        description: "One message from Devid's Mail, by the id the mail tool gives: sender, \
+            recipients, subject, date, its text and its attachments' names. The HTML comes only \
+            when asked for, or when the message has no text. Reading it marks it read in Mail.",
+        input: message_input,
+    },
+    Tool {
+        name: "new_templates",
+        title: "Project templates",
+        description: "What `devid new` can create (Laravel and its starter kits, WordPress, \
+            Symfony, CodeIgniter, static, and Node.js apps such as Vite, Next.js, Nuxt, SvelteKit \
+            and Astro): each template's name, its starter kits and databases, and what is missing \
+            on this computer to make it.",
+        input: no_input,
+    },
 ];
 
 /// The most of a log a reply holds, so a tool's answer stays well inside an agent's limit.
 const MAX_LOG_BYTES: usize = 32 * 1024;
 const DEFAULT_LOG_LINES: u64 = 200;
 const MAX_LOG_LINES: u64 = 1000;
+/// The most of a message's text, and of its HTML, a reply holds.
+const MAX_BODY_BYTES: usize = 32 * 1024;
+const DEFAULT_MAIL: u64 = 20;
+/// The most messages one answer lists: 100 real ones came to 48 KB, and the answer carries it twice.
+const MAX_MAIL: u64 = 50;
+const ENGINES: [&str; 3] = ["mysql", "postgresql", "mongodb"];
 
 fn no_input() -> Value {
     json!({"type": "object", "properties": {}})
@@ -105,6 +163,34 @@ fn log_input() -> Value {
         "name": {"type": "string", "description": "The log's file name, as the logs tool lists it"},
         "lines": {"type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES, "description": "How many lines from the end (default 200)"},
     }, "required": ["name"]})
+}
+
+fn engine_input() -> Value {
+    json!({"type": "object", "properties": {
+        "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
+    }, "required": ["engine"]})
+}
+
+fn env_input() -> Value {
+    json!({"type": "object", "properties": {
+        "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
+        "account": {"type": "string", "description": "An account's name, as db_accounts lists it (default: the main account)"},
+    }, "required": ["engine"]})
+}
+
+fn mail_input() -> Value {
+    json!({"type": "object", "properties": {
+        "query": {"type": "string", "description": "Mailpit's search: words, from:, to:, subject:, has:attachment"},
+        "unread": {"type": "boolean", "description": "Only unread messages"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": MAX_MAIL, "description": "How many, newest first (default 20)"},
+    }})
+}
+
+fn message_input() -> Value {
+    json!({"type": "object", "properties": {
+        "id": {"type": "string", "description": "The message's id, as the mail tool gives it"},
+        "html": {"type": "boolean", "description": "Also give the HTML (default: only when the message has no text)"},
+    }, "required": ["id"]})
 }
 
 /// Every tool, as `tools/list` describes it.
@@ -169,7 +255,83 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
             }
             Ok(answer)
         }
+        "databases" => ask(Request::DbList { available: false }),
+        "db_accounts" => ask(Request::DbUserList { engine: engine_arg(args)? }),
+        "db_env" => ask(Request::DbEnv { engine: engine_arg(args)?, name: string_arg(args, "account")? }),
+        "mail" => {
+            let limit = match args.get("limit") {
+                None | Some(Value::Null) => DEFAULT_MAIL,
+                Some(n) => n.as_u64().filter(|n| *n >= 1).ok_or("limit must be a whole number from 1")?,
+            }
+            .min(MAX_MAIL);
+            let unread = match args.get("unread") {
+                None | Some(Value::Null) => false,
+                Some(b) => b.as_bool().ok_or("unread must be true or false")?,
+            };
+            let query = string_arg(args, "query")?.unwrap_or_default();
+            ask(Request::MailList { query, unread, limit: Some(limit as u32) })
+        }
+        "mail_message" => {
+            let id = string_arg(args, "id")?.ok_or("mail_message needs the message's id (see the mail tool)")?;
+            let html = match args.get("html") {
+                None | Some(Value::Null) => false,
+                Some(b) => b.as_bool().ok_or("html must be true or false")?,
+            };
+            let reply = ask(Request::MailMessage { id })?;
+            Ok(message(reply["message"].clone(), html))
+        }
+        "new_templates" => ask(Request::NewTemplates),
         _ => Err(format!("Unknown tool: {name}")),
+    }
+}
+
+/// A message as the agent gets it: the text, and the HTML only when asked for or when there is no
+/// text, each cut to MAX_BODY_BYTES, with a note for what was left out.
+fn message(mut m: Value, want_html: bool) -> Value {
+    let text = m["text"].as_str().unwrap_or_default().to_string();
+    let html = m["html"].as_str().unwrap_or_default().to_string();
+    let mut notes = Vec::new();
+    let (text, cut) = head(&text, MAX_BODY_BYTES);
+    if cut {
+        notes.push(format!("The text is cut to its first {} KB.", MAX_BODY_BYTES / 1024));
+    }
+    m["text"] = text.into();
+    if want_html || m["text"] == "" {
+        let (html, cut) = head(&html, MAX_BODY_BYTES);
+        if cut {
+            notes.push(format!("The HTML is cut to its first {} KB.", MAX_BODY_BYTES / 1024));
+        }
+        m["html"] = html.into();
+    } else if let Some(map) = m.as_object_mut() {
+        map.remove("html");
+        if !html.is_empty() {
+            notes.push("The message has HTML too; pass html: true for it.".to_string());
+        }
+    }
+    if !notes.is_empty() {
+        m["note"] = notes.join(" ").into();
+    }
+    m
+}
+
+/// The start of `text`, in at most `max` bytes, and whether any was left out.
+fn head(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
+/// The `engine` argument, which must name one of Devid's three servers.
+fn engine_arg(args: &Map<String, Value>) -> Result<String, String> {
+    let engine = string_arg(args, "engine")?.ok_or("engine is needed: mysql, postgresql or mongodb")?;
+    match ENGINES.contains(&engine.as_str()) {
+        true => Ok(engine),
+        false => Err(format!("engine must be mysql, postgresql or mongodb, not {engine}")),
     }
 }
 
@@ -256,6 +418,15 @@ mod tests {
                 Request::Status => Ok(json!({"ok": true, "default_php": "8.5"})),
                 Request::PhpExtList { version } => Ok(json!({"ok": true, "bundled": [version]})),
                 Request::LinkPreview { path, .. } => Ok(json!({"ok": true, "host": format!("{}.test", &path[3..])})),
+                Request::DbEnv { engine, name } => Ok(json!({"ok": true, "engine": engine, "name": name})),
+                Request::MailList { query, unread, limit } => {
+                    Ok(json!({"ok": true, "query": query, "unread": unread, "limit": limit}))
+                }
+                Request::MailMessage { id } => Ok(json!({"ok": true, "message": match id.as_str() {
+                    "both" => json!({"id": id, "text": "Hello", "html": "<p>Hello</p>"}),
+                    "html-only" => json!({"id": id, "text": "", "html": "<p>Hi</p>"}),
+                    _ => json!({"id": id, "text": "é".repeat(MAX_BODY_BYTES), "html": ""}),
+                }})),
                 _ => Err("not in this test".into()),
             }),
             cwd: cwd.into(),
@@ -298,6 +469,46 @@ mod tests {
         let (kept, cut) = tail(&long, 1000);
         assert!(cut && kept.len() <= MAX_LOG_BYTES);
         assert!(kept.starts_with("line ") && kept.ends_with(&format!("line 1999 {}\n", "é".repeat(20))));
+    }
+
+    #[test]
+    fn database_tools_take_one_of_devids_engines() {
+        let env = call(&ctx("/"), "db_env", &args(json!({"engine": "mysql", "account": "blog"}))).unwrap();
+        assert_eq!((env["engine"].as_str(), env["name"].as_str()), (Some("mysql"), Some("blog")));
+        assert!(env.get("ok").is_none());
+        assert_eq!(call(&ctx("/"), "db_env", &args(json!({"engine": "mongodb"}))).unwrap()["name"], Value::Null);
+        assert!(call(&ctx("/"), "db_env", &args(json!({"engine": "redis"}))).unwrap_err().contains("not redis"));
+        assert!(call(&ctx("/"), "db_accounts", &Map::new()).unwrap_err().contains("engine is needed"));
+    }
+
+    #[test]
+    fn mail_lists_twenty_by_default_and_fifty_at_most() {
+        let none = call(&ctx("/"), "mail", &Map::new()).unwrap();
+        assert_eq!(none, json!({"query": "", "unread": false, "limit": 20}));
+        let some =
+            call(&ctx("/"), "mail", &args(json!({"query": "to:a@b.test", "unread": true, "limit": 500}))).unwrap();
+        assert_eq!(some, json!({"query": "to:a@b.test", "unread": true, "limit": 50}));
+        assert!(call(&ctx("/"), "mail", &args(json!({"limit": 0}))).is_err());
+        assert!(call(&ctx("/"), "mail", &args(json!({"unread": "yes"}))).is_err());
+    }
+
+    #[test]
+    fn a_message_gives_its_text_and_the_html_when_needed() {
+        let both = call(&ctx("/"), "mail_message", &args(json!({"id": "both"}))).unwrap();
+        assert_eq!(both["text"], "Hello");
+        assert!(both.get("html").is_none());
+        assert!(both["note"].as_str().unwrap().contains("html: true"));
+        let asked = call(&ctx("/"), "mail_message", &args(json!({"id": "both", "html": true}))).unwrap();
+        assert_eq!(asked["html"], "<p>Hello</p>");
+        assert!(asked.get("note").is_none());
+        let html_only = call(&ctx("/"), "mail_message", &args(json!({"id": "html-only"}))).unwrap();
+        assert_eq!(html_only["html"], "<p>Hi</p>");
+        let long = call(&ctx("/"), "mail_message", &args(json!({"id": "long"}))).unwrap();
+        let text = long["text"].as_str().unwrap();
+        assert!(text.len() <= MAX_BODY_BYTES && text.len() > MAX_BODY_BYTES - 2, "cut on a character");
+        assert!(long["note"].as_str().unwrap().contains("first 32 KB"));
+        assert!(long.get("html").is_none(), "no HTML to give");
+        assert!(call(&ctx("/"), "mail_message", &Map::new()).unwrap_err().contains("needs the message's id"));
     }
 
     #[test]
