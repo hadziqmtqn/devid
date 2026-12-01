@@ -497,12 +497,12 @@ mod tests {
         assert_eq!(rfc2822(951_868_800), "Wed, 01 Mar 2000 00:00:00 +0000");
     }
 
-    #[cfg_attr(windows, ignore = "W3b: Mailpit on Windows")]
+    /// Paths are compared with `/`, which Windows joins with `\`.
     #[test]
     fn mailpit_listens_on_loopback_and_answers_only_its_own_host() {
         let paths = Paths { home: PathBuf::from("/Users/x/.devid") };
         let spec = spec(&paths, &Mail { port: 2525, keep: 100, ..Mail::default() });
-        let args: Vec<String> = spec.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string_lossy().replace('\\', "/")).collect();
         let value = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
         assert_eq!(value("--smtp"), Some("127.0.0.1:2525"));
         assert_eq!(value("--listen"), Some("127.0.0.1:2526"));
@@ -511,7 +511,8 @@ mod tests {
         assert_eq!(value("--max"), Some("100"));
         assert!(args.iter().any(|a| a == "--disable-version-check"));
         assert!(spec.write_pid, "Mailpit writes no pid file of its own");
-        assert!(spec.program.to_string_lossy().ends_with(spec.comm), "the orphan check matches only Devid's copy");
+        let program = spec.program.to_string_lossy().replace('\\', "/");
+        assert!(program.ends_with(spec.comm), "the orphan check matches only Devid's copy");
         assert!(!"/Users/x/.local/bin/mailpit".contains(spec.comm), "the owner's own Mailpit never matches");
         assert_eq!(inbox_url(&Mail::default()), "http://127.0.0.1:2526/");
     }

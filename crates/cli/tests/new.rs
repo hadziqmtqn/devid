@@ -1,7 +1,7 @@
 //! `devid new` end to end (D-063), with a fake PHP that plays Composer and artisan: the checks made
 //! before anything is written, each PHP template's settings files, the site it ends as (parked or
 //! linked, isolated), the progress, and what a failure leaves.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+// Unix only until Phase 17 W3c, which brings PHP to Windows for Composer and artisan.
 #![cfg(unix)]
 
 mod common;

@@ -299,7 +299,7 @@ W3 is the largest milestone, so it lands as five pull requests. Each one keeps C
 | W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. | `devid setup` and `devid uninstall` work on a runner. |
 | W3e | **End to end:** `scripts/windows-e2e.ps1` in CI, which W4 extends. | W3's "Done when" (see "Milestones"). |
 
-From W3b's first pull request, the daemon runs on Windows and answers on its named pipe. Since the second, each server stops through its own command and each user command runs in a job of its own ("W3b's processes"). The integration tests come to Windows with the third. Setup stops at `platform::prerequisites` until W3d. Nobody can run a Devid build on Windows before W4 makes one.
+From W3b's first pull request, the daemon runs on Windows and answers on its named pipe. Since the second, each server stops through its own command and each user command runs in a job of its own ("W3b's processes"). Since the third, the integration tests run on Windows too, except for those whose subject a later step brings ("W3b's tests"). Setup stops at `platform::prerequisites` until W3d. Nobody can run a Devid build on Windows before W4 makes one.
 
 ### W3b's processes (2026-12-01)
 
@@ -329,6 +329,37 @@ The second pull request settles these:
 - **Still open on the VM:**
   - Whether a server's own console children open windows, such as PostgreSQL's backends, which a postmaster without a console starts. If they do, services get a console without a window too, as user commands do.
   - The logon task's console window, its restart after a crash, and what happens at sign-out (question 7).
+
+### W3b's tests (2026-12-01)
+
+The third pull request brings the integration tests to Windows:
+
+- **The stand-in:** on Unix the stand-ins stay shell scripts, which the daemon stops and reloads with signals. On Windows they are copies of one program, `tests/common/stand_in.rs`:
+  - `tests/common` builds it with rustc, without cargo, so no build lock is in the way, once for each version of its source;
+  - each copy carries its role and settings after its code;
+  - it plays nginx, Caddy, httpd, php and php-fpm, Mailpit, cloudflared, and MySQL, PostgreSQL and MongoDB with their tools;
+  - a server's own stop command reaches the running copy: `nginx -s quit` through a file, `mysqladmin shutdown`, `pg_ctl stop` and mongosh's `shutdownServer` as a line on its port.
+- **The test files now on Windows:** `daemon`, `commands`, `services`, `servers`, `login`, `output`, `mail`, `db` and `mcp`. Where Windows behaves differently, the test says how and checks that:
+  - a user command is a cmd.exe line, and its stop is immediate, since no Ctrl+C reaches it;
+  - a crashed daemon's job ends its commands;
+  - Apache is refused;
+  - there are no Unix sockets.
+- **Still Unix-only, each named after the step that brings it:**
+  - `sites`, `php`, `ext`, `new` and `releases`: W3c, PHP on Windows; `releases` also needs W4;
+  - `shim`, `terminal` and `system`: W3d;
+  - `self_update`: W4.
+  - Two tests stay Unix-only for good: a broken login shell, and an agent killed with SIGKILL through a fifo. The test that adds Devid to `claude` and `codex` waits for W5.
+- **Updates on Windows:**
+  - Windows cannot replace a running program's file, so `mail` and `db` skip their update step there. W4 handles that for every update.
+- **Found on the way, and fixed:**
+  - **Paths:** `fs::canonicalize` gives `\\?\C:\…` on Windows. cmd.exe refuses that as a working folder, and it would end up in configs. `paths::canonical` drops the prefix; the CLI and the MCP tools resolve folders with it.
+  - **User commands:**
+    - They get the daemon's `DEVID_HOME`, which Windows' user environment lacks. Without it, their `php` would reach the default home.
+    - Share runs cloudflared with a cmd.exe line on Windows, where `exec '…'` means nothing.
+  - **Databases:** on Windows they listen on TCP only, with no socket and no socket to wait for (`db::socket_fits`). MySQL's `--socket` names a pipe there, which stays off.
+  - **tar:** releases unpack with Windows' own bsdtar, by its full path. A GNU tar earlier on PATH would take `C:` for a host.
+  - **The TUI's `~`** is the user's home on Windows too.
+  - **Unit tests:** the database and Mailpit spec tests, and the TUI's `~` tests, which W3a had marked for W3b, now run on Windows.
 
 ## Sources (2026-11-30)
 

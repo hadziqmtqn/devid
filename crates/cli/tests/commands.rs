@@ -1,7 +1,6 @@
 //! User commands (D-036, Phase 8 A4): saved per site, run by the daemon in their own process
-//! group with output in a log, stopped completely, and stopped after a daemon crash.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
+//! group with output in a log, stopped completely, and stopped after a daemon crash. On Windows
+//! (D-066) they are cmd.exe lines in a job of their own, which a stop ends at once.
 
 mod common;
 use common::*;
@@ -9,9 +8,19 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+/// A command that runs for five minutes.
+fn sleeper() -> &'static str {
+    shell("sleep 300", "ping -n 300 127.0.0.1 >nul")
+}
+
+/// A log as the command wrote it, with cmd.exe's line ends as Unix's.
+fn read_log(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n")
+}
 
 fn site(home: &Path) -> Value {
     let list = json(home, &["sites", "--json"]);
@@ -22,9 +31,13 @@ fn command(home: &Path, name: &str) -> Value {
     site(home)["commands"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone()
 }
 
-/// Whether any process of the group is left.
+/// Whether any process of the group is left. On Windows only the daemon holds the command's job,
+/// so its first process stands for it (sys.rs's tests check the job itself).
 fn group_alive(pgid: &Value) -> bool {
-    Command::new("pgrep").args(["-g", &pgid.to_string()]).output().unwrap().status.success()
+    match cfg!(windows) {
+        true => alive(pgid.as_u64().unwrap()),
+        false => Command::new("pgrep").args(["-g", &pgid.to_string()]).output().unwrap().status.success(),
+    }
 }
 
 fn ok(home: &Path, args: &[&str]) {
@@ -36,7 +49,7 @@ fn ok(home: &Path, args: &[&str]) {
 fn commands_start_stop_and_survive_nothing() {
     let root = temp_root("devid-cmd-it");
     let home = root.join("home");
-    let app = root.join("projects/app");
+    let app = root.join("projects").join("app");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("package.json"), r#"{"scripts": {"dev": "x", "build": "x"}}"#).unwrap();
     // A plain login shell, so the result does not depend on the user's profile.
@@ -45,11 +58,15 @@ fn commands_start_stop_and_survive_nothing() {
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
     assert_eq!(site(&home)["suggestions"], json!([{"name": "dev", "run": "npm run dev"}]));
 
-    ok(&home, &["cmd", "add", "app", "srv", "--", "sleep 300"]);
-    // Ignores Ctrl+C, and so does its child: only SIGTERM (after 5 s) stops them.
-    ok(&home, &["cmd", "add", "app", "stubborn", "--", "trap '' INT; sleep 300 & wait"]);
-    ok(&home, &["cmd", "add", "app", "fail", "--", "echo boom; exit 3"]);
-    ok(&home, &["cmd", "add", "app", "env:show", "--", "echo", "dir=$PWD", "path=$PATH;", "sleep", "300"]);
+    ok(&home, &["cmd", "add", "app", "srv", "--", sleeper()]);
+    // Ignores Ctrl+C, and so does its child: only SIGTERM (after 5 s) stops them. Windows has no
+    // Ctrl+C for it, and ends it at once.
+    ok(&home, &["cmd", "add", "app", "stubborn", "--", shell("trap '' INT; sleep 300 & wait", sleeper())]);
+    let fail = shell("echo boom; exit 3", "echo boom& exit 3");
+    ok(&home, &["cmd", "add", "app", "fail", "--", fail]);
+    let env_show =
+        shell("echo dir=$PWD path=$PATH; sleep 300", "echo dir=%CD% path=%PATH%;& ping -n 300 127.0.0.1 >nul");
+    ok(&home, &["cmd", "add", "app", "env:show", "--", env_show]);
     assert!(!devid(&home, &["cmd", "add", "app", "bad name", "--", "x"]).status.success());
     assert!(!devid(&home, &["cmd", "start", "app", "nope"]).status.success());
     assert_eq!(command(&home, "srv")["state"], "stopped");
@@ -57,12 +74,14 @@ fn commands_start_stop_and_survive_nothing() {
     ok(&home, &["cmd", "start", "app"]);
     wait_for("fail to exit", || command(&home, "fail")["state"] == "exited");
     assert_eq!(command(&home, "fail")["code"], 3);
-    let log = |name: &str| fs::read_to_string(home.join("log").join(format!("app-app-{name}.log"))).unwrap_or_default();
-    assert_eq!(log("fail"), "$ echo boom; exit 3\nboom\n");
+    let log = |name: &str| read_log(&home.join("log").join(format!("app-app-{name}.log")));
+    assert_eq!(log("fail"), format!("$ {fail}\nboom\n"));
     wait_for("env:show to print", || log("env:show").contains("path="));
     let printed = log("env:show");
-    assert!(printed.contains(&format!("dir={}", app.display())), "runs in the site's folder: {printed}");
-    assert!(printed.contains(&format!("path={}:", home.join("bin").display())), "Devid's php first: {printed}");
+    assert!(printed.contains(&format!("dir={} ", app.display())), "runs in the site's folder: {printed}");
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let first = format!("path={}{separator}", home.join("bin").display());
+    assert!(printed.contains(&first), "Devid's php first: {printed}");
     let pids: Vec<Value> = ["srv", "stubborn", "env:show"].iter().map(|n| command(&home, n)["pid"].clone()).collect();
     assert!(pids.iter().all(group_alive), "{pids:?}");
     assert!(home.join("run/app-app-srv.pid").exists());
@@ -76,17 +95,21 @@ fn commands_start_stop_and_survive_nothing() {
     let out = devid(&home, &["cmd", "stop", "app"]);
     let printed = String::from_utf8_lossy(&out.stdout);
     assert!(printed.contains("stopped env:show, stubborn"), "{printed}{}", stderr(&out));
-    assert!(start.elapsed() >= Duration::from_secs(5), "stubborn needed SIGTERM");
+    if cfg!(unix) {
+        assert!(start.elapsed() >= Duration::from_secs(5), "stubborn needed SIGTERM");
+    }
     assert!(pids.iter().all(|p| !group_alive(p)), "nothing is left");
     assert_eq!(command(&home, "fail")["state"], "stopped", "stop all also clears an exited state");
 
-    // A crashed daemon leaves its commands running; the next one stops them.
+    // A crashed daemon leaves its commands running on Unix; the next one stops them. On Windows the
+    // daemon's job ends them with it (D-066).
     ok(&home, &["cmd", "start", "app", "srv"]);
     let srv = command(&home, "srv")["pid"].clone();
-    let daemon_pid = json(&home, &["status", "--json"])["pid"].to_string();
-    assert!(Command::new("kill").args(["-9", &daemon_pid]).status().unwrap().success());
-    wait_for("the daemon to die", || daemon.exited());
-    assert!(group_alive(&srv), "its command outlives it");
+    daemon.kill();
+    match cfg!(windows) {
+        true => wait_for("the command to end with the daemon", || !group_alive(&srv)),
+        false => assert!(group_alive(&srv), "its command outlives it"),
+    }
     let daemon = start_daemon_env(&home, &env);
     wait_for("the leftover to stop", || !group_alive(&srv));
     assert!(!home.join("run/app-app-srv.pid").exists());
@@ -114,18 +137,10 @@ fn commands_start_stop_and_survive_nothing() {
 /// does; nothing reaches the internet.
 #[test]
 fn share_runs_cloudflared_and_reads_its_url() {
-    use std::os::unix::fs::PermissionsExt;
     let root = temp_root("devid-share-it");
     let home = root.join("home");
     fs::create_dir_all(root.join("projects/app")).unwrap();
-    let fake = root.join("cloudflared");
-    fs::write(
-        &fake,
-        "#!/bin/sh\necho \"$*\" > \"$DEVID_HOME/cloudflared-args\"\nsleep 1\n\
-         echo '2026-11-08T10:00:02Z INF |  https://test-lamp-river.trycloudflare.com    |' >&2\nsleep 300\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = fake_cloudflared(&root, false);
     let env = [("SHELL", "/bin/sh"), ("DEVID_CLOUDFLARED", fake.to_str().unwrap())];
     let daemon = start_daemon_env(&home, &env);
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
@@ -159,17 +174,12 @@ fn share_runs_cloudflared_and_reads_its_url() {
     ok(&home, &["share", "app"]);
     let args = fs::read_to_string(home.join("cloudflared-args")).unwrap();
     assert!(args.contains(&format!("--url http://127.0.0.1:{port} --http-host-header app.test")), "{args}");
-    let pid =
-        String::from_utf8_lossy(&Command::new("pgrep").args(["-f", fake.to_str().unwrap()]).output().unwrap().stdout)
-            .lines()
-            .next()
-            .unwrap()
-            .to_string();
+    wait_for("cloudflared's pid", || pid_of(&home, "cloudflared").is_some());
     let out = devid(&home, &["share", "app", "--stop"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("stopped sharing app"));
     assert!(site(&home)["share"].is_null());
     // A zombie answers kill -0 until the daemon's watcher reaps it (within a second).
-    wait_for("cloudflared to be gone", || !Command::new("kill").args(["-0", &pid]).status().unwrap().success());
+    wait_for("cloudflared to be gone", || pid_of(&home, "cloudflared").is_none());
     daemon.stop();
     fs::remove_dir_all(&root).unwrap();
 }
@@ -178,12 +188,18 @@ fn share_runs_cloudflared_and_reads_its_url() {
 /// program (a different start time), the next daemon must leave it alone and drop the file.
 #[test]
 fn a_reused_pid_is_never_stopped() {
-    use std::os::unix::process::CommandExt;
     let root = temp_root("devid-pidreuse-it");
     let home = root.join("home");
     fs::create_dir_all(home.join("run")).unwrap();
     // Another program, leading its own process group like a command would.
-    let mut other = Command::new("sleep").arg("300").process_group(0).spawn().unwrap();
+    let mut sleep = Command::new(shell("sleep", "ping"));
+    match cfg!(windows) {
+        true => sleep.args(["-n", "300", "127.0.0.1"]),
+        false => sleep.arg("300"),
+    };
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut sleep, 0);
+    let mut other = sleep.stdout(Stdio::null()).spawn().unwrap();
     let pid = other.id();
     fs::write(home.join("run/app-shop-dev.pid"), format!("{pid} Mon Jan  1 00:00:00 2001\n")).unwrap();
 
@@ -202,7 +218,8 @@ fn a_reused_pid_is_never_stopped() {
 }
 
 /// When the login shell's environment cannot be read, the command still starts with the daemon's,
-/// and its log says why, instead of failing silently.
+/// and its log says why, instead of failing silently. Windows has no login shell.
+#[cfg(unix)]
 #[test]
 fn a_broken_login_shell_is_named_in_the_log() {
     let root = temp_root("devid-badshell-it");
@@ -223,17 +240,10 @@ fn a_broken_login_shell_is_named_in_the_log() {
 /// A cloudflared that gives up (no quick tunnel) is reported with the end of its log.
 #[test]
 fn a_failed_share_reports_cloudflareds_error() {
-    use std::os::unix::fs::PermissionsExt;
     let root = temp_root("devid-sharefail-it");
     let home = root.join("home");
     fs::create_dir_all(root.join("projects/app")).unwrap();
-    let fake = root.join("cloudflared");
-    fs::write(
-        &fake,
-        "#!/bin/sh\necho 'ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: i/o timeout' >&2\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = fake_cloudflared(&root, true);
     let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh"), ("DEVID_CLOUDFLARED", fake.to_str().unwrap())]);
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
     let nginx = fake_nginx(&root, &home);
@@ -262,8 +272,8 @@ fn a_busy_dev_server_port_is_named_when_a_command_starts() {
     let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
     ok(&home, &["app", "set", "app", "--mode", "proxy", "--upstream", &port]);
-    ok(&home, &["cmd", "add", "app", "dev", "--", "sleep 300"]);
-    ok(&home, &["cmd", "add", "app", "queue", "--", "sleep 300"]);
+    ok(&home, &["cmd", "add", "app", "dev", "--", sleeper()]);
+    ok(&home, &["cmd", "add", "app", "queue", "--", sleeper()]);
 
     let out = devid(&home, &["cmd", "start", "app", "dev"]);
     assert!(out.status.success(), "a warning does not stop the start: {}", stderr(&out));
@@ -294,8 +304,8 @@ fn commands_run_again_after_an_update_restart_only() {
     let env = [("SHELL", "/bin/sh")];
     let daemon = start_daemon_env(&home, &env);
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
-    ok(&home, &["cmd", "add", "app", "dev", "--", "sleep 300"]);
-    ok(&home, &["cmd", "add", "app", "queue", "--", "sleep 300"]);
+    ok(&home, &["cmd", "add", "app", "dev", "--", sleeper()]);
+    ok(&home, &["cmd", "add", "app", "queue", "--", sleeper()]);
     ok(&home, &["cmd", "start", "app", "dev"]);
 
     // What setup asks the old daemon right before it restarts it.
@@ -307,8 +317,9 @@ fn commands_run_again_after_an_update_restart_only() {
     wait_for("dev to run again", || command(&home, "dev")["state"] == "running");
     assert_eq!(command(&home, "queue")["state"], "stopped", "only what was running");
     assert!(!home.join("run/resume.json").exists(), "the note is used once");
-    let log = fs::read_to_string(home.join("log/app-app-dev.log")).unwrap();
-    assert!(log.starts_with("devid: started again after Devid restarted for an update\n$ sleep 300"), "{log}");
+    let log = read_log(&home.join("log").join("app-app-dev.log"));
+    let note = format!("devid: started again after Devid restarted for an update\n$ {}", sleeper());
+    assert!(log.starts_with(&note), "{log}");
 
     // A plain stop (logout, `devid daemon stop`) notes nothing: nothing starts.
     daemon.stop();
@@ -337,13 +348,15 @@ fn a_proxy_sites_commands_get_its_port() {
     let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
     ok(&home, &["park", root.join("projects").to_str().unwrap()]);
     // One command per case: one that just ended may still count as running, and would not start again.
+    let port = shell("echo port=${PORT:-none}", "if defined PORT (echo port=%PORT%) else (echo port=none)");
     for name in ["php", "proxy"] {
-        ok(&home, &["cmd", "add", "app", name, "--", "echo port=${PORT:-none}"]);
+        ok(&home, &["cmd", "add", "app", name, "--", port]);
     }
-    ok(&home, &["cmd", "add", "app", "own", "--", "PORT=4999 sh -c 'echo port=$PORT'"]);
+    let own = shell("PORT=4999 sh -c 'echo port=$PORT'", r#"cmd /v:on /c "set PORT=4999&& echo port=!PORT!""#);
+    ok(&home, &["cmd", "add", "app", "own", "--", own]);
     let printed = |name: &str| {
         ok(&home, &["cmd", "start", "app", name]);
-        let log = || fs::read_to_string(home.join(format!("log/app-app-{name}.log"))).unwrap_or_default();
+        let log = || read_log(&home.join("log").join(format!("app-app-{name}.log")));
         wait_for("the command to print", || log().contains("\nport="));
         log()
     };

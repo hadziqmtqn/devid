@@ -1,6 +1,10 @@
 //! Locations under the Devid home (`~/.devid`, overridable with `DEVID_HOME` for tests).
 
-use std::path::PathBuf;
+use std::{
+    ffi::OsStr,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 /// The user's home: `$HOME`, or the account's when a parent cleared the environment
 /// (`php artisan serve` starts `php -S` without HOME), or on Windows `%USERPROFILE%`.
@@ -9,6 +13,25 @@ pub fn user_home() -> PathBuf {
         return PathBuf::from(h);
     }
     crate::sys::account_home()
+}
+
+/// `path` with `.`, `..` and links resolved, as `fs::canonicalize` gives it, without the `\\?\`
+/// that Windows puts before a drive path (D-066): Devid shows the paths it is sent, writes them
+/// into configs, and runs commands in them, and `cmd.exe` refuses `\\?\C:\…` as its folder.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    Ok(plain(fs::canonicalize(path)?))
+}
+
+/// `\\?\C:\x` as `C:\x`; any other path as it is.
+fn plain(path: PathBuf) -> PathBuf {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    match bytes.strip_prefix(br"\\?\") {
+        Some(rest) if rest.len() >= 3 && rest[0].is_ascii_alphabetic() && rest[1..3] == *br":\" => {
+            // SAFETY: the prefix ends at an ASCII byte, so the rest is still valid encoded bytes.
+            PathBuf::from(unsafe { OsStr::from_encoded_bytes_unchecked(rest) })
+        }
+        _ => path,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,9 +78,21 @@ impl Paths {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[cfg(unix)]
     #[test]
     fn passwd_home_matches_home() {
         assert_eq!(crate::sys::account_home(), std::path::PathBuf::from(std::env::var_os("HOME").unwrap()));
+    }
+
+    #[test]
+    fn a_verbatim_drive_path_loses_its_prefix() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\me\Sites")), PathBuf::from(r"C:\Users\me\Sites"));
+        for kept in [r"\\?\UNC\server\share", r"\\?\Volume{1}\x", "/Users/me/Sites", r"C:\x"] {
+            assert_eq!(plain(PathBuf::from(kept)), PathBuf::from(kept));
+        }
+        let here = canonical(Path::new(".")).unwrap();
+        assert!(here.is_absolute() && !here.to_string_lossy().starts_with(r"\\?\"), "{}", here.display());
     }
 }

@@ -1,6 +1,6 @@
 //! Phase 5 R3: install and update from a release manifest, using a local `file://` release with
 //! fake binaries (same layout and manifest schema as devid-binaries).
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+// Unix only until Phase 17 W3c and W4: PHP's Windows builds, and installs and updates there.
 #![cfg(unix)]
 
 mod common;

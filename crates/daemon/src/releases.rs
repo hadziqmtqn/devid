@@ -275,7 +275,7 @@ fn download_under(paths: &crate::paths::Paths, artifact: &Artifact, prefix: &str
     let unpacked = dir.join(&name);
     let _ = fs::remove_dir_all(&unpacked);
     fs::create_dir_all(&unpacked)?;
-    let status = Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&unpacked).status()?;
+    let status = Command::new(crate::sys::tar()).arg("-xzf").arg(&archive).arg("-C").arg(&unpacked).status()?;
     let _ = fs::remove_file(&archive);
     if !status.success() {
         return Err(err(format!("could not unpack {}", archive.display())));

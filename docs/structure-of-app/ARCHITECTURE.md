@@ -100,7 +100,7 @@ Implemented in M7:
 - **`Spec.write_pid`:** for a service that writes no pid file of its own (Mailpit), the supervisor writes the child's pid to `pid_file`, so the next daemon can stop an orphan. Caddy writes none either and does not use it yet.
 - **Readiness of a database (D-061):** a database counts as starting, and `devid db start` waits, until it shows that it takes connections:
   - `Spec.ready_port`: its port on 127.0.0.1 answers;
-  - `Spec.ready_file`: its own socket exists, so another program on the port never passes for it. The supervisor removes the socket before each start, so one left by a crash does not count;
+  - `Spec.ready_file`: its own socket exists, so another program on the port never passes for it. The supervisor removes the socket before each start, so one left by a crash does not count. Windows' servers have none: they listen on TCP only, and Devid's clients reach them there (`db::socket_fits`, D-066);
   - `Spec.ready_in_pid_file`, for PostgreSQL only: its `postmaster.pid` names the child and says `ready` on its eighth line, which is what `pg_ctl -w` waits for. PostgreSQL listens on its port and socket while it still starts up, and until then it answers "the database system is starting up" (2026-11-30, after a CI run's `psql` came 60 ms too early).
 - **Version probes** for `server install` time out after 5 s, so a wrong binary cannot hang the daemon.
 
@@ -128,6 +128,9 @@ Implemented in Phase 5 R3:
 | `cli` | User | A thin client of the daemon over the unix socket (the named pipe on Windows). Subcommands such as `link`, `park`, `use` and `secure`. |
 | `helper` | Root, one time | Writes `/etc/resolver/test`, trusts the CA, installs a LaunchDaemon that binds ports 80/443. |
 | `cli` (TUI mode) | User | Running `devid` with no arguments opens a ratatui TUI with pages for Sites, PHP, Server, Logs and Settings, mapped from the prototype. Every action is also a plain subcommand. |
+
+- **Paths the clients send** are absolute, with `.`, `..` and links resolved (`paths::canonical`). On Windows that drops the `\\?\` that `fs::canonicalize` puts before a drive path, which cmd.exe refuses as a working folder.
+- **Integration tests' stand-ins** (`crates/cli/tests/common`): shell scripts on Unix, which the daemon stops and reloads with signals; on Windows, copies of one program (`stand_in.rs`, built by rustc at test time) that take each server's own stop command (Phase 17 W3b).
 
 ## Request flow
 
@@ -258,11 +261,12 @@ Implemented in T5:
     - it starts suspended, with a console but no window, which the console programs it starts inherit, so none of them opens a window. It brings one `conhost.exe` (W1: 6.9 MB);
     - `sys::command_started` puts it in a job of its own, nested in the daemon's, then resumes its thread, found through a Toolhelp snapshot. The job is known by the command's pid, as a process group is;
     - a stop ends the job at once: Ctrl+C reaches only the processes on the sender's console, and the command has a console of its own;
-    - the environment is the user's, from `CreateEnvironmentBlock`, read at the first start, so a variable set after logon counts. Variable names are kept in capitals for the lookups, since Windows does not tell `Path` from `PATH`.
+    - the environment is the user's, from `CreateEnvironmentBlock`, read at the first start, so a variable set after logon counts. Variable names are kept in capitals for the lookups, since Windows does not tell `Path` from `PATH`;
+    - the daemon's `DEVID_HOME` goes in too, so a command's `php` reaches the same Devid; on Unix the login shell passes it on.
   - A watcher thread per running command records its exit; `~/.devid/run/app-<site>-<name>.pid` (pid and start time) lets the next daemon stop what a crashed one left.
 - **Lifetime:** the daemon stops every command when it stops (logout, `devid daemon stop`, a self-update). Before `devid setup` reloads the daemon (an update), `remember_running` notes the running commands in `run/resume.json`. The next daemon starts them again and removes the note (D-040); a note older than 10 minutes is dropped.
 - **Requests and CLI:** `command_add`, `command_remove`, `command_start`, `command_stop`; `devid cmd [list|add|rm|start|stop]`. The `sites` reply carries each command's state and suggestions from `package.json` and Laravel; `status` lists `running_commands` for the menu bar.
-- **Share (A6, D-037):** `share_start` runs an existing `cloudflared`, the first one in `/usr/local/bin`, `/opt/homebrew/bin`, `~/.local/bin`, `~/bin` or the daemon's PATH (launchd's system folders): `cloudflared tunnel --url http://127.0.0.1:<http_port> --http-host-header <site>.<tld>` as the site's `.share` command entry and reads its `trycloudflare.com` URL from `share-<site>.log`; `share_stop` ends it. `sites` reports `share` per site, `status` the `shares`.
+- **Share (A6, D-037):** `share_start` runs an existing `cloudflared`, the first one in `/usr/local/bin`, `/opt/homebrew/bin`, `~/.local/bin`, `~/bin` or the daemon's PATH (launchd's system folders): `cloudflared tunnel --url http://127.0.0.1:<http_port> --http-host-header <site>.<tld>` as the site's `.share` command entry and reads its `trycloudflare.com` URL from `share-<site>.log`; `share_stop` ends it. `sites` reports `share` per site, `status` the `shares`. The command line runs cloudflared in the shell's place (`exec '…'`), or on Windows names it in quotes for cmd.exe (`sys::shell_program`).
 - **Desktop app (A5):** a site's detail view (type, serving, local port, commands with their log) and the menu bar's running commands with Stop; every action is a daemon request the CLI also sends.
 
 ## Dev servers on demand (Phase 10 O3–O5, D-054)

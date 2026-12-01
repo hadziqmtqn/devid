@@ -1,6 +1,6 @@
 //! Phase 6 E3: catalog extensions from a local `file://` release, with fake `php`/`php-fpm` that list
 //! the extensions conf.d turns on and refuse a broken `.so`, like real PHP does at startup.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+// Unix only until Phase 17 W3c, which brings PHP and its extensions (DLLs) to Windows.
 #![cfg(unix)]
 
 mod common;

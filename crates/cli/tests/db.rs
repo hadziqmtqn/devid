@@ -1,28 +1,58 @@
 //! Phase 14 D2 (D-061): Devid installs a database from its database release, sets up the data,
 //! runs the server with the daemon and gives Devid its own account. Fake servers (a shell script
 //! and perl, which listen on the port and make the socket as the real ones do) stand in for MySQL,
-//! PostgreSQL and MongoDB; the real ones ran through the same steps in D1's spike (spike/db/).
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
+//! PostgreSQL and MongoDB; the real ones ran through the same steps in D1's spike (spike/db/). On
+//! Windows the stand-in program plays them, and each server stops through its own tool (D-066).
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
-use std::{fs, net::TcpListener, os::unix::fs::PermissionsExt, path::Path, process::Command};
-
-fn sha256(path: &Path) -> String {
-    let out = Command::new("shasum").args(["-a", "256"]).arg(path).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string()
-}
+use std::{fs, net::TcpListener, path::Path};
 
 fn free_tcp_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
+/// The accounts file is the user's alone: mode 0600 on Unix. Windows' files under the profile
+/// inherit its access list, which W3d's checks look at.
+fn owner_only(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600, "only the user reads it");
+    }
+    #[cfg(windows)]
+    assert!(path.is_file());
+}
+
+/// One program of a database archive in `bin`: its shell script on Unix, the stand-in on Windows.
+fn program(bin: &Path, name: &str) {
+    #[cfg(unix)]
+    script(&bin.join(name), &unix_program(name));
+    #[cfg(windows)]
+    stand_in(&bin.join(name), name, &[]);
+}
+
+#[cfg(unix)]
+fn unix_program(name: &str) -> String {
+    match name {
+        "mysqld" => mysqld(),
+        "postgres" => postgres(),
+        "mongod" => mongod(),
+        "initdb" => initdb(),
+        "mysql" => client("mysql", "root"),
+        "psql" => client("psql", "postgres"),
+        "mongosh" => client("mongosh", "root"),
+        // Only Windows stops a database with its own tool (D-066).
+        _ => logged(name, "exit 0"),
+    }
+}
+
 /// Listens on its port and makes its socket like a database, writes its pid file, and on SIGTERM
 /// or SIGINT removes the socket and exits: perl <port> <socket or ""> <pid file or ""> <state or "">.
 /// A state goes on the pid file's eighth line, as PostgreSQL's postmaster.pid has it.
+#[cfg(unix)]
 const SERVE: &str = r#"exec perl -MIO::Socket::INET -e '
 my ($port, $sock, $pidfile, $state) = @ARGV;
 my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1)
@@ -35,12 +65,14 @@ while (1) { my $c = $s->accept; close $c if $c; }
 
 /// A fake server or client: `body` sets `port`, `sock`, `pidfile` and `state` from the arguments (or
 /// exits), then SERVE runs. Every call is logged to $DEVID_HOME/db-calls.log.
-fn script(name: &str, body: &str) -> String {
+#[cfg(unix)]
+fn logged(name: &str, body: &str) -> String {
     format!("#!/bin/sh\necho \"{name} $*\" >> \"$DEVID_HOME/db-calls.log\"\nport=; sock=; pidfile=; state=\n{body}\n")
 }
 
+#[cfg(unix)]
 fn mysqld() -> String {
-    script(
+    logged(
         "mysqld",
         &format!(
             "for a in \"$@\"; do case \"$a\" in\n\
@@ -55,8 +87,9 @@ fn mysqld() -> String {
     )
 }
 
+#[cfg(unix)]
 fn postgres() -> String {
-    script(
+    logged(
         "postgres",
         &format!(
             "while [ $# -gt 0 ]; do case \"$1\" in\n\
@@ -70,8 +103,9 @@ fn postgres() -> String {
     )
 }
 
+#[cfg(unix)]
 fn mongod() -> String {
-    script(
+    logged(
         "mongod",
         &format!(
             "while [ $# -gt 0 ]; do case \"$1\" in\n\
@@ -87,6 +121,7 @@ fn mongod() -> String {
 /// A client: logs its arguments, and its script (stdin, or mongosh's --file). It keeps the accounts
 /// a server would have in $DEVID_HOME/db-users-<name>, starting with the main one, so listing,
 /// new passwords and removals see the accounts made before (D3).
+#[cfg(unix)]
 fn client(name: &str, main: &str) -> String {
     let body = r#"file=; prev=
 for a in "$@"; do [ "$prev" = --file ] && file="$a"; prev="$a"; done
@@ -106,31 +141,29 @@ for n in $(printf '%s\n' "$sql" | sed -n "s/.*DROP USER '\([a-z0-9_]*\)'.*/\1/p;
   grep -vx "$n" "$users" > "$users.new"; mv "$users.new" "$users"
 done
 exit 0"#;
-    script(name, &body.replace("@NAME@", name).replace("@MAIN@", main))
+    logged(name, &body.replace("@NAME@", name).replace("@MAIN@", main))
 }
 
+#[cfg(unix)]
 fn initdb() -> String {
-    script(
+    logged(
         "initdb",
         "while [ $# -gt 0 ]; do [ \"$1\" = -D ] && { shift; mkdir -p \"$1\"; echo 18 > \"$1/PG_VERSION\"; }; shift; done\nexit 0",
     )
 }
 
-/// An archive with `files` (name -> script) in bin/, and its manifest entry for every platform.
-fn asset(root: &Path, rel: &Path, name: &str, version: &str, files: &[(&str, String)]) -> Value {
+/// An archive with the programs `files` in bin/, and its manifest entry for every platform.
+fn asset(root: &Path, rel: &Path, name: &str, version: &str, files: &[&str]) -> Value {
     let stage = root.join(format!("stage-{name}"));
     fs::create_dir_all(stage.join("bin")).unwrap();
-    for (file, text) in files {
-        let path = stage.join("bin").join(file);
-        fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    for file in files {
+        program(&stage.join("bin"), file);
     }
     let archive = format!("{name}-{version}.tar.gz");
-    let tar = Command::new("tar").arg("-czf").arg(rel.join(&archive)).arg("-C").arg(&stage).arg(".").status().unwrap();
-    assert!(tar.success());
-    let build = json!({"version": version, "url": format!("file://{}/{archive}", rel.display()),
+    tar_gz(&rel.join(&archive), &stage);
+    let build = json!({"version": version, "url": file_url(&rel.join(&archive)),
                        "sha256": sha256(&rel.join(&archive)), "size": 1});
-    json!({"version": version, "arch": {"x86_64": build.clone(), "arm64": build.clone(), "linux-x86_64": build}})
+    json!({"version": version, "arch": every_arch(build)})
 }
 
 /// The database release (`mysql` is MySQL 8.4's build), and an empty runtime release, so `devid
@@ -138,11 +171,10 @@ fn asset(root: &Path, rel: &Path, name: &str, version: &str, files: &[(&str, Str
 fn publish(root: &Path, rel: &Path, tag: &str, mysql: &str) {
     let manifest = json!({
         "schema": 1, "tag": tag, "repo": "local/test",
-        "mysql": {"8.4": asset(root, rel, "mysql-8.4", mysql, &[("mysqld", mysqld()), ("mysql", client("mysql", "root"))])},
-        "postgresql": {"18": asset(root, rel, "postgresql-18", "18.7",
-            &[("postgres", postgres()), ("initdb", initdb()), ("psql", client("psql", "postgres"))])},
-        "mongodb": {"8.0": asset(root, rel, "mongodb-8.0", "8.0.38", &[("mongod", mongod())])},
-        "mongosh": asset(root, rel, "mongosh", "2.14.3", &[("mongosh", client("mongosh", "root"))]),
+        "mysql": {"8.4": asset(root, rel, "mysql-8.4", mysql, &["mysqld", "mysql", "mysqladmin"])},
+        "postgresql": {"18": asset(root, rel, "postgresql-18", "18.7", &["postgres", "initdb", "psql", "pg_ctl"])},
+        "mongodb": {"8.0": asset(root, rel, "mongodb-8.0", "8.0.38", &["mongod"])},
+        "mongosh": asset(root, rel, "mongosh", "2.14.3", &["mongosh"]),
     });
     fs::write(rel.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
     let runtime = rel.join("runtime");
@@ -194,8 +226,8 @@ fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 3], [(Stri
     )
     .unwrap();
     let env = [
-        ("DEVID_DB_MANIFEST_URL".to_string(), format!("file://{}/manifest.json", rel.display())),
-        ("DEVID_MANIFEST_URL".to_string(), format!("file://{}/runtime/manifest.json", rel.display())),
+        ("DEVID_DB_MANIFEST_URL".to_string(), file_url(&rel.join("manifest.json"))),
+        ("DEVID_MANIFEST_URL".to_string(), file_url(&rel.join("runtime").join("manifest.json"))),
     ];
     (root, home, ports, env)
 }
@@ -218,8 +250,8 @@ fn databases_install_start_stop_and_come_back() {
         ),
     )
     .unwrap();
-    let url = format!("file://{}/manifest.json", rel.display());
-    let runtime = format!("file://{}/runtime/manifest.json", rel.display());
+    let url = file_url(&rel.join("manifest.json"));
+    let runtime = file_url(&rel.join("runtime").join("manifest.json"));
     let env = [("DEVID_DB_MANIFEST_URL", url.as_str()), ("DEVID_MANIFEST_URL", runtime.as_str())];
     let daemon = start_daemon_env(&home, &env);
 
@@ -241,7 +273,7 @@ fn databases_install_start_stop_and_come_back() {
         (Some("running"), Some("8.4"), Some(my as u64))
     );
     assert!(home.join("data/mysql-8.4/mysql").is_dir(), "set up by --initialize-insecure");
-    assert_eq!(d["data"], home.join("data/mysql-8.4").display().to_string(), "the app's Show in Finder");
+    assert_eq!(d["data"], home.join("data").join("mysql-8.4").display().to_string(), "the app's Show in Finder");
     let log = calls(&home);
     assert!(log.contains("--initialize-insecure"), "{log}");
     for flag in ["--mysqlx=OFF", "--skip-log-bin", "--performance-schema=OFF", "--bind-address=127.0.0.1"] {
@@ -249,7 +281,7 @@ fn databases_install_start_stop_and_come_back() {
     }
     assert!(log.contains("CREATE USER IF NOT EXISTS 'devid'@'localhost'"), "{log}");
     let accounts = home.join("data/mysql-8.4/accounts.toml");
-    assert_eq!(fs::metadata(&accounts).unwrap().permissions().mode() & 0o777, 0o600, "only the user reads it");
+    owner_only(&accounts);
     assert!(fs::read_to_string(&accounts).unwrap().contains("devid = "));
 
     // PostgreSQL: initdb with trust, Devid's own pg_hba.conf, no account of Devid's needed.
@@ -289,18 +321,21 @@ fn databases_install_start_stop_and_come_back() {
     assert!(stderr(&devid(&home, &["db", "stop", "postgresql"])).contains("is not on"));
 
     // A newer build of a series: `devid update` replaces the binaries and restarts the server on
-    // them; the data stays.
+    // them; the data stays. Windows cannot replace a running program's files, which W4 handles for
+    // every update there.
     assert!(out(&devid(&home, &["update", "--check"])).contains("everything is up to date"));
     publish(&root, &rel, "db-test-2", "8.4.14");
     let check = out(&devid(&home, &["update", "--check"]));
     assert!(check.contains("available: mysql 8.4 8.4.13 -> 8.4.14"), "{check}");
-    let before = pid_of(&home, "mysql");
-    let updated = devid(&home, &["update"]);
-    assert!(updated.status.success(), "{}", stderr(&updated));
-    wait_for("mysql on 8.4.14", || {
-        let d = database(&home, "mysql");
-        d["version"] == "8.4.14" && d["state"] == "running" && d["pid"].as_u64() != Some(before)
-    });
+    if cfg!(unix) {
+        let before = pid_of(&home, "mysql");
+        let updated = devid(&home, &["update"]);
+        assert!(updated.status.success(), "{}", stderr(&updated));
+        wait_for("mysql on 8.4.14", || {
+            let d = database(&home, "mysql");
+            d["version"] == "8.4.14" && d["state"] == "running" && d["pid"].as_u64() != Some(before)
+        });
+    }
     assert!(home.join("data/mysql-8.4/mysql").is_dir() && home.join("data/mysql-8.4/accounts.toml").exists());
 
     // After the daemon restarts, the databases that are on start again with it; the data stays.
@@ -408,8 +443,7 @@ fn accounts_env_port_and_remove() {
     let log = calls(&home);
     assert!(log.contains("CREATE ROLE shop LOGIN PASSWORD") && log.contains(&format!("'{pg_pw}';")), "{log}");
     assert!(log.contains("CREATE DATABASE shop OWNER shop;"), "{log}");
-    let accounts = home.join("data/postgresql-18/accounts.toml");
-    assert_eq!(fs::metadata(&accounts).unwrap().permissions().mode() & 0o777, 0o600, "only the user reads it");
+    owner_only(&home.join("data/postgresql-18/accounts.toml"));
     // The main account is trusted from this computer, so Devid gives it none. Its name comes from the
     // daemon crate: written out next to this subcommand, secret scanners took it for a credential.
     let postgresql = devid_daemon::db::Engine::Postgresql;

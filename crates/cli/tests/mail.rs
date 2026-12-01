@@ -1,27 +1,34 @@
 //! Phase 9 M3 (D-049): Mail runs Mailpit, downloaded from the release the first time. A fake
-//! Mailpit (a shell script) stands in for the real one; the real SMTP and API calls are covered by
-//! the daemon's unit tests and by scripts/smoke.sh.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
+//! Mailpit (a shell script, or the stand-in on Windows) stands in for the real one; the real SMTP
+//! and API calls are covered by the daemon's unit tests and by scripts/smoke.sh.
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
-use std::{fs, net::TcpListener, os::unix::fs::PermissionsExt, path::Path, process::Command};
-
-fn sha256(path: &Path) -> String {
-    let out = Command::new("shasum").args(["-a", "256"]).arg(path).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string()
-}
+use std::{fs, net::TcpListener, path::Path};
 
 /// A release archive with a fake `mailpit` that reports `version --no-release-check` (plain
 /// `version` hangs, as Mailpit's online release check can), writes its arguments to
-/// `<DEVID_HOME>/mailpit-args` and runs until SIGTERM; returns its manifest entry.
+/// `<DEVID_HOME>/mailpit-args` and runs until it is stopped; returns its manifest entry.
 fn mailpit_asset(root: &Path, rel: &Path, version: &str) -> Value {
     let stage = root.join(format!("stage-mailpit-{version}"));
     fs::create_dir_all(&stage).unwrap();
-    let script = format!(
+    fake_mailpit(&stage.join("mailpit"), version);
+    let name = format!("mailpit-{version}-darwin-x86_64.tar.gz");
+    tar_gz(&rel.join(&name), &stage);
+    let e = json!({"url": file_url(&rel.join(&name)), "sha256": sha256(&rel.join(&name)), "size": 1});
+    json!({"version": version, "arch": every_arch(e)})
+}
+
+#[cfg(windows)]
+fn fake_mailpit(path: &Path, version: &str) {
+    stand_in(path, "mailpit", &[("version", version)]);
+}
+
+#[cfg(unix)]
+fn fake_mailpit(path: &Path, version: &str) {
+    let body = format!(
         "#!/bin/sh\n\
          if [ \"$*\" = \"version --no-release-check\" ]; then echo \"$0 v{version} compiled with go1.27.3 on darwin/amd64\"; exit 0; fi\n\
          if [ \"$1\" = version ]; then sleep 30; exit 0; fi\n\
@@ -29,13 +36,7 @@ fn mailpit_asset(root: &Path, rel: &Path, version: &str) -> Value {
          trap 'exit 0' TERM\n\
          while :; do sleep 0.1; done\n"
     );
-    fs::write(stage.join("mailpit"), script).unwrap();
-    fs::set_permissions(stage.join("mailpit"), fs::Permissions::from_mode(0o755)).unwrap();
-    let name = format!("mailpit-{version}-darwin-x86_64.tar.gz");
-    let tar = Command::new("tar").arg("-czf").arg(rel.join(&name)).arg("-C").arg(&stage).arg(".").status().unwrap();
-    assert!(tar.success());
-    let e = json!({"url": format!("file://{}/{name}", rel.display()), "sha256": sha256(&rel.join(&name)), "size": 1});
-    json!({"version": version, "arch": {"x86_64": e.clone(), "arm64": e.clone(), "linux-x86_64": e}})
+    script(path, &body);
 }
 
 fn publish(rel: &Path, tag: &str, mailpit: Value) {
@@ -79,7 +80,7 @@ fn mail_on_off_settings_and_update() {
     )
     .unwrap();
     publish(&rel, "r1", mailpit_asset(&root, &rel, "1.33.1"));
-    let url = format!("file://{}/manifest.json", rel.display());
+    let url = file_url(&rel.join("manifest.json"));
     let daemon = start_daemon_env(&home, &[("DEVID_MANIFEST_URL", &url)]);
     let php = fake_build(&root, "8.5");
     assert!(devid(&home, &["php", "install", "8.5", "--from", php.to_str().unwrap()]).status.success());
@@ -145,13 +146,16 @@ fn mail_on_off_settings_and_update() {
     assert!(devid(&home, &["mail", "notify", "on"]).status.success());
     assert_eq!((mail(&home)["notify"].as_bool(), mail(&home)["php_mail"].as_bool()), (Some(true), Some(false)));
 
-    // A newer Mailpit in the release is an update like nginx's.
+    // A newer Mailpit in the release is an update like nginx's. Windows cannot replace a running
+    // program's file, which W4 handles for every update there.
     publish(&rel, "r2", mailpit_asset(&root, &rel, "1.33.2"));
     let check = out(&devid(&home, &["update", "--check"]));
     assert!(check.contains("mailpit") && check.contains("1.33.1 -> 1.33.2"), "{check}");
-    let o = devid(&home, &["update"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    wait_for("mailpit 1.33.2", || mail(&home)["version"] == "1.33.2");
+    if cfg!(unix) {
+        let o = devid(&home, &["update"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        wait_for("mailpit 1.33.2", || mail(&home)["version"] == "1.33.2");
+    }
 
     // Off: stopped, PHP untouched, the binary and the mail kept for next time.
     assert!(devid(&home, &["mail", "php-mail", "on"]).status.success());

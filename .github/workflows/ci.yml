@@ -30,8 +30,9 @@ jobs:
 
   windows:
     # Phase 17 (D-066): the daemon and the CLI build, lint and test on Windows 11's server twin.
-    # The integration tests' stand-ins are shell scripts, so until W3b they stay Unix-only and this
-    # job runs the unit tests. Checked out with LF, as on the other systems.
+    # Since W3b the integration tests run here too, with a std-only program as each server's
+    # stand-in (crates/cli/tests/common/stand_in.rs); a test file whose subject a later step brings
+    # stays Unix-only and names that step. Checked out with LF, as on the other systems.
     runs-on: windows-2025
     timeout-minutes: 30
     steps:

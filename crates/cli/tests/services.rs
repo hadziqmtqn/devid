@@ -1,6 +1,4 @@
 //! T4: stop/start services (they stay stopped across site changes) and logs (list, tail, clear).
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
 
 mod common;
 

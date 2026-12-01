@@ -242,6 +242,19 @@ pub fn shell_command(env: &[(OsString, OsString)], run: &str) -> Command {
     cmd
 }
 
+/// How a user command's line names `program` to run it in the shell's place: `exec 'program'`, so
+/// that a stop reaches it directly (Share's cloudflared).
+#[cfg(unix)]
+pub fn shell_program(program: &Path) -> String {
+    format!("exec '{}'", program.display())
+}
+
+/// cmd.exe has no `exec`; the command's job holds cmd.exe and the program, and a stop ends both.
+#[cfg(windows)]
+pub fn shell_program(program: &Path) -> String {
+    format!("\"{}\"", program.display())
+}
+
 /// `cmd.exe /d /s /c "run"`, as npm runs a script: `/d` skips AutoRun commands, and `/s` takes the
 /// line between the outer quotes as it is.
 #[cfg(windows)]
@@ -613,6 +626,19 @@ pub fn curl() -> PathBuf {
 #[cfg(windows)]
 pub fn curl() -> PathBuf {
     system32("curl.exe")
+}
+
+/// tar for unpacking a release, from PATH.
+#[cfg(unix)]
+pub fn tar() -> PathBuf {
+    PathBuf::from("tar")
+}
+
+/// Windows' own bsdtar, in System32 since Windows 10 1803. A GNU tar earlier on PATH, as Git for
+/// Windows carries, would read `C:` in a path as a remote host.
+#[cfg(windows)]
+pub fn tar() -> PathBuf {
+    system32("tar.exe")
 }
 
 /// A program in Windows' System32 folder, by its full path, so that no other one on PATH stands in

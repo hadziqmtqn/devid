@@ -1,5 +1,5 @@
 //! PHP manager end to end, with fake `php`/`php-fpm` scripts so it runs without real PHP builds.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+// Unix only until Phase 17 W3c, which runs php-cgi on Windows in place of php-fpm.
 #![cfg(unix)]
 
 mod common;

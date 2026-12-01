@@ -669,7 +669,7 @@ fn site_php(ctx: &Ctx) -> Result<String, String> {
 /// A folder the agent named, absolute: a relative one is taken from the folder it works in.
 fn folder(cwd: &str, path: &str) -> String {
     let full = std::path::Path::new(cwd).join(path);
-    full.canonicalize().unwrap_or(full).display().to_string()
+    devid_daemon::paths::canonical(&full).unwrap_or(full).display().to_string()
 }
 
 fn bool_arg(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {

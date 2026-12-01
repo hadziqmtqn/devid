@@ -1,7 +1,5 @@
 //! `devid mcp` end to end (D-067): an agent's side of the pipe, against a test daemon. Both kinds
 //! of client, the read tools, and the process ending when its stdin closes or its agent dies.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
 
 mod common;
 
@@ -274,22 +272,25 @@ fn ends_when_its_stdin_closes_even_during_a_call() {
     assert!(idle < Duration::from_secs(1), "idle: {idle:?}");
 
     // A daemon that takes the call and never answers it: the call is in flight when stdin closes.
-    let daemon = std::os::unix::net::UnixListener::bind(home.join("run/devid.sock")).unwrap();
+    let daemon = devid_daemon::sys::Listener::bind(home.join("run").join("devid.sock")).unwrap();
     let mut agent = Agent::start(&root, &home, &root);
     agent.handshake();
     agent.send(json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "status"}}));
-    let (_call, _) = daemon.accept().unwrap();
+    let _call = daemon.incoming().next().unwrap().unwrap();
     let busy = agent.close();
     assert!(busy < Duration::from_secs(1), "with a call in flight: {busy:?}");
 }
 
 /// Whether a process exists and is not a zombie.
+#[cfg(unix)]
 fn running(pid: &str) -> bool {
     let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
     let stat = String::from_utf8_lossy(&out.stdout);
     !stat.trim().is_empty() && !stat.trim().starts_with('Z')
 }
 
+/// A stand-in agent made of a shell, a fifo and SIGKILL, which only Unix has.
+#[cfg(unix)]
 #[test]
 fn ends_when_its_agent_is_killed() {
     let root = temp_root("devid-mcp-kill");
@@ -347,6 +348,7 @@ fn mcp_code_has_no_platform_code() {
 
 /// A stand-in for `claude` or `codex`: `mcp add` keeps one entry and refuses a second, as Claude
 /// Code does; `mcp remove` fails when there is nothing to remove. Every call is logged.
+#[cfg(unix)]
 fn stand_in(bin: &Path, name: &str) {
     let script = format!(
         r#"#!/bin/sh
@@ -365,6 +367,9 @@ esac
     assert!(Command::new("chmod").arg("+x").arg(&path).status().unwrap().success());
 }
 
+/// The agents' stand-ins are shell scripts on PATH. On Windows, finding `claude` and `codex` (npm
+/// puts `.cmd` files on PATH) comes with the app's AI Agents page there (W5).
+#[cfg(unix)]
 #[test]
 fn adding_devid_to_agents_with_their_own_commands() {
     let root = temp_root("devid-mcp-agents");
