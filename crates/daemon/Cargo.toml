@@ -9,12 +9,15 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-libc = "0.2"
 # ring backend: aws-lc-rs (the default) needs a cmake C build on every machine and in CI.
 # SHA-256 for downloads; already in the tree through rcgen.
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 time = "0.3"
+
+# Signals, processes and the user database (sys.rs); every call is Unix-only.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Phase 17 (D-066): the named pipe, the job object and the console's stop events (sys/win32.rs).
 # Already in the tree through crossterm.

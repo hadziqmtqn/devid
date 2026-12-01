@@ -386,8 +386,12 @@ pub enum Request {
 pub fn request(paths: &crate::paths::Paths, req: &Request) -> Result<serde_json::Value, String> {
     use std::io::{BufRead, BufReader, Write};
     let sock = paths.socket();
-    let mut stream = crate::sys::Stream::connect(&sock).map_err(|_| {
-        format!("daemon is not running (no socket at {}); start it with `devid daemon run`", sock.display())
+    let mut stream = crate::sys::Stream::connect(&sock).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+            format!("daemon is not running (no socket at {}); start it with `devid daemon run`", sock.display())
+        }
+        // A socket or pipe that is there but refuses this user, or (Windows) another user's pipe.
+        _ => format!("cannot reach the daemon at {}: {e}", sock.display()),
     })?;
     let mut line = serde_json::to_string(req).expect("request serializes");
     line.push('\n');
