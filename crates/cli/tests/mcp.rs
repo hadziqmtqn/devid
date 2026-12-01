@@ -25,8 +25,14 @@ struct Agent {
 
 impl Agent {
     fn start(root: &Path, home: &Path, cwd: &Path) -> Agent {
+        Agent::start_with(root, home, cwd, &[])
+    }
+
+    /// Start `devid mcp` with more arguments, such as `--allow-changes`.
+    fn start_with(root: &Path, home: &Path, cwd: &Path, more: &[&str]) -> Agent {
         let mut child = Command::new(BIN)
             .arg("mcp")
+            .args(more)
             .env("DEVID_HOME", home)
             .env("HOME", root)
             .current_dir(cwd)
@@ -200,6 +206,46 @@ fn read_tools_for_both_kinds_of_client() {
     assert_eq!(site["structuredContent"]["served"], false);
     assert_eq!(site["structuredContent"]["if_linked"]["host"], "shop.test");
     drop(agent);
+    daemon.stop();
+}
+
+#[test]
+fn change_tools_only_with_allow_changes() {
+    let root = temp_root("devid-mcp-changes");
+    let home = root.join("home");
+    let project = root.join("projects/shop");
+    fs::create_dir_all(project.join("public")).unwrap();
+    let b84 = fake_build(&root, "8.4");
+    let daemon = start_daemon(&home);
+    assert!(devid(&home, &["php", "install", "8.4", "--from", b84.to_str().unwrap()]).status.success());
+    assert!(devid(&home, &["php", "use", "8.4"]).status.success());
+
+    // Without the flag: the read tools only, and a change tool is unknown.
+    let mut agent = Agent::start(&root, &home, &project);
+    agent.handshake();
+    assert_eq!(agent.ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 13);
+    let refused = agent.ask("tools/call", json!({"name": "link", "arguments": {}}));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert_eq!(agent.call("site", json!({}))["structuredContent"]["served"], false, "nothing was linked");
+    drop(agent);
+
+    // With it: the agent serves the folder it works in and pins its PHP.
+    let mut agent = Agent::start_with(&root, &home, &project, &["--allow-changes"]);
+    agent.handshake();
+    let tools = agent.ask("tools/list", json!({}))["result"]["tools"].clone();
+    assert_eq!(tools.as_array().unwrap().len(), 23);
+    let clear = tools.as_array().unwrap().iter().find(|t| t["name"] == "mail_clear").unwrap();
+    assert_eq!(clear["annotations"]["destructiveHint"], true);
+    let linked = agent.call("link", json!({}));
+    assert_eq!(linked["isError"], false, "{linked}");
+    let site = agent.call("site", json!({}))["structuredContent"].clone();
+    assert_eq!(site["served"], true, "{site}");
+    assert_eq!(site["site"]["name"], "shop");
+    let pinned = agent.call("isolate", json!({"version": "8.4"}));
+    assert_eq!(pinned["isError"], false, "{pinned}");
+    let unknown = agent.call("isolate", json!({"version": "7.4"}));
+    assert_eq!(unknown["isError"], true, "the daemon's refusal reaches the agent: {unknown}");
+    assert!(agent.close() < Duration::from_secs(1));
     daemon.stop();
 }
 

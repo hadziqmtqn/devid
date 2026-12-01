@@ -293,6 +293,10 @@ enum Command {
         /// The folder whose site the tools look at (default: the folder the agent starts it in)
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Also offer the tools that change something: serve a folder, Xdebug, a site's commands,
+        /// databases, Mail, new projects. Without it the tools only read
+        #[arg(long)]
+        allow_changes: bool,
     },
 }
 
@@ -788,7 +792,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
         }),
         Command::Mail { action } => mail(action, paths),
         Command::Db { action } => db(action, paths),
-        Command::Mcp { cwd } => mcp::run(paths, cwd),
+        Command::Mcp { cwd, allow_changes } => mcp::run(paths, cwd, allow_changes),
         Command::Share { site, stop: false } => {
             println!("starting a Cloudflare quick tunnel…");
             let v = send(Request::ShareStart { site, cwd: cwd()? })?;

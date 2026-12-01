@@ -21,7 +21,7 @@ use std::{
 
 /// Serve MCP on stdin and stdout until stdin closes. In a terminal, say how to add Devid to an
 /// agent instead, since a person has nothing to type here.
-pub fn run(paths: &Paths, cwd: Option<PathBuf>) -> Result<(), String> {
+pub fn run(paths: &Paths, cwd: Option<PathBuf>, allow_changes: bool) -> Result<(), String> {
     if std::io::stdin().is_terminal() {
         eprint!("{}", help(paths));
         return Ok(());
@@ -31,6 +31,7 @@ pub fn run(paths: &Paths, cwd: Option<PathBuf>) -> Result<(), String> {
     let ctx = Arc::new(tools::Ctx { daemon: Box::new(move |req| request(&daemon_paths, req)), cwd });
     let cancelled: Arc<Mutex<HashSet<String>>> = Arc::default();
     let mut session = rpc::Session::default();
+    session.allow_changes = allow_changes;
     let mut stdin = std::io::stdin().lock();
     let mut line = Vec::new();
     loop {
@@ -88,7 +89,9 @@ fn help(paths: &Paths) -> String {
          Cursor, VS Code, Claude Desktop: in their MCP settings, under \"mcpServers\":\n\
          \x20 \"devid\": {{ \"command\": \"{bin}\", \"args\": [\"mcp\"] }}\n\
          \n\
-         The tools only read: the site of the folder the agent works in, PHP, logs, Devid's\n\
-         databases and their .env lines, Mail, and what `devid new` can make.\n"
+         The tools read the site of the folder the agent works in, PHP, logs, Devid's databases\n\
+         and their .env lines, Mail, and what `devid new` can make. To let the agent also change\n\
+         things (serve a folder, Xdebug, start dev servers and databases, create projects), add\n\
+         `--allow-changes` after `mcp`.\n"
     )
 }

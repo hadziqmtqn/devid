@@ -2,7 +2,7 @@
 
 > Scope: `devid mcp`, a Model Context Protocol server over stdio that coding agents (Claude Code, Codex, Cursor, VS Code, Claude Desktop) start themselves, so an agent can see a project's site, PHP, logs, databases and mail, and, only when the user allows it, change them; `devid mcp add`, which adds Devid to Claude Code and Codex with their own commands; and an AI Agents page in the app that does the same in one click (D-067)
 > Verified against: 2026-12-01 (Devid 0.23.0, main e44bf33; `protocol.rs`, `server.rs`'s accept loop and `Status`, `config.rs`, `db.rs`'s bind addresses, `paths.rs`, `commands.rs`'s login shell environment, `crates/cli/src/main.rs` and `setup.rs`'s `uninstall`, `crates/gui/src/api.rs`'s `doctor`, `crates/gui/ui/app.js`'s pages, the workspace's `Cargo.toml` files; the installed `~/.devid/bin/devid`; the web sources in "What others do" and "Sources")
-> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check. **M2 done 2026-12-01** on branch `phase18-m2`: the six other read tools, and Claude Code reads a Laravel site's `.env` lines and its email through them on a throwaway Devid (see "M2 results").
+> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check. **M2 done 2026-12-01** on branch `phase18-m2`: the six other read tools, and Claude Code reads a Laravel site's `.env` lines and its email through them on a throwaway Devid (see "M2 results"). **M3 done 2026-12-01** on branch `phase18-m3`: ten tools that change something, only with `--allow-changes`; on a throwaway Devid, Claude Code started MySQL, created a Laravel project, turned Xdebug on and started its Vite dev server (see "M3 results").
 
 On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP feature for AI agents could be worked on in parallel with Windows. Claude's answer was yes, starting with a plan, kept platform-neutral so that it does not collide with the Windows work. No MCP decision existed before this one. On 2026-12-01 the owner answered the plan's questions and placed it as Phase 18.
 
@@ -208,6 +208,46 @@ On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP featu
   - **The agent:** Claude Code 2.1.332 in `-p` mode, run in the project's folder, with Devid added only through `--mcp-config` and `--strict-mcp-config`, so the owner's config was not touched. Read, Bash, Grep and Glob were blocked, so the agent could not open `.env` itself.
   - **What it did:** it called `site`, `db_accounts`, `mail` and `db_env` (`mysql`, account `shop`). It gave the six `DB_` lines for MySQL on 13306, with the same password as the project's `.env`, and the email's tracking code, which `mail`'s snippet already held. 6 turns, about $0.16.
   - **Afterwards:** the throwaway daemon stopped with all of its servers, no process was left, and its folder was deleted. The owner's Devid, DBngin and dev servers kept running, and `~/.zshrc` and `~/.zshenv` stayed as they were.
+
+## M3 results (2026-12-01)
+
+- **Built** on branch `phase18-m3`, from main af1a15e:
+  - **`devid mcp --allow-changes`,** a flag in `main.rs` (the one line outside `src/mcp/`; the Phase 17 session was told the branch first). Without it, `tools/list` holds the 13 read tools and a call to any other tool is a JSON-RPC error. The server's instructions say which of the two it is.
+  - **Ten tools** in `tools.rs`, in their own list:
+    - `link`: a folder, by default the one the agent works in; a relative path is taken from there.
+    - `isolate`: a version, or `default` to unpin.
+    - `php_extension`: Xdebug or PCOV, for the site's PHP by default.
+    - `commands`: start or stop the site's saved commands.
+    - `restart`: `php` (the site's), `php-8.x`, or `web` (the server in use).
+    - `db_start`, `db_create`, `db_user_add`: the account's password is always generated.
+    - `mail_clear`.
+    - `new_project`.
+  - **Each change tool says `readOnlyHint: false`.** Only `mail_clear` is `destructiveHint: true`, and only `db_start` and `new_project`, which download, are `openWorldHint: true`, so a client that asks before a change can ask more firmly there.
+  - **Still not tools:** removals, `DbStop`, password changes, adding a command, Share, and everything with sudo.
+- **Tests:**
+  - 4 more unit tests (16 in all): each change tool sends the exact request (`Request` compares) for the folder's site, checks its input before asking the daemon, and is missing without the flag. The hints are checked too.
+  - 1 more integration test: without the flag, 13 tools and `link` refused; with it, 23 tools, and the agent links its folder and pins its PHP against a test daemon.
+  - fmt, clippy and every test pass on the M1.
+- **The agent's check** (2026-12-01, owner's OK), on a throwaway Devid set up as in M2.
+  - **No database build yet:** MySQL had never been downloaded in it.
+  - **Node:** a symlink `.nvm` in the test `HOME` let Devid find the owner's Node 24 for the starter kit.
+  - **The agent:** Claude Code 2.1.332 in `-p` mode, Devid added through `--mcp-config` with `mcp --allow-changes`, and Read, Bash, Grep, Glob, Edit and Write blocked. It was asked to start MySQL, create a Laravel project with the Livewire kit and MySQL, turn Xdebug on, and start the dev server.
+  - **What it called:** `db_start` (9.9 s, the download included), `new_templates` (10.2 s, at the same time), `new_project` (`laravel`, `livewire`, `mysql`: 37.2 s), `php_extension` (0.1 s), `commands` (`start vite`) and `site`. 67 s in all, 8 turns, about $0.20.
+  - **Checked with the CLI afterwards:**
+    - MySQL 8.4.13 running on 13306;
+    - Xdebug on for PHP 8.5;
+    - `vite` running;
+    - `https://shop.test:18443/` answering 200 with Laravel's page.
+  - **DBngin's MySQL and PostgreSQL** were the same processes before and after.
+- **4. Timeouts:** Claude Code waited 37 s for `new_project` and 10 s for a first `db_start` without a timeout, so neither needs progress notifications for now. A kit with a slow network takes longer; M6's rc checks a cold one.
+- **6. A dropped call, end to end:**
+  - `devid mcp` called `new_project` (Laravel), and its stdin closed 4 s in.
+  - The process ended 5 ms later.
+  - The daemon logged one "Broken pipe" when it wrote the reply, kept running, and finished the job: `NewProjectProgress` said `done` with no error and all three steps done, and the site was served.
+- **Afterwards:**
+  - The throwaway daemon stopped with all of its servers, Vite included, no process was left, and its folder was deleted (the symlink only; `~/.nvm` is intact).
+  - The owner's Devid kept running, and `~/.zshrc` and `~/.zshenv` stayed as they were.
+- **One note from the agent:** the throwaway's port 18443 makes Laravel's `APP_URL` carry the port, which Devid's Vite advice flags. A normal install on 443 does not, so nothing changes for M3.
 
 ## Sources (2026-12-01)
 

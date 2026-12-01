@@ -1,6 +1,9 @@
-//! The tools `devid mcp` offers (D-067). Each is one or two daemon requests, and in this phase
-//! each only reads: the agent sees what `devid status`, `sites`, `php`, `logs`, `db`, `mail` and
-//! `new --list` would show. Reading a message marks it read in Mail, the one thing a tool changes.
+//! The tools `devid mcp` offers (D-067). Each is one or two daemon requests. The read tools are
+//! always there: the agent sees what `devid status`, `sites`, `php`, `logs`, `db`, `mail` and
+//! `new --list` would show; reading a message marks it read in Mail, the one thing they change.
+//! The tools that change something exist only with `devid mcp --allow-changes`, which the user
+//! puts in the agent's registration, and carry MCP's hints so a client can ask before each call.
+//! Nothing here removes a site, a server or an account, or touches sudo, trust or DBngin's servers.
 
 use devid_daemon::protocol::Request;
 use serde_json::{Map, Value, json};
@@ -131,6 +134,135 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
+/// A tool that changes something, with the hints MCP gives a client to decide whether to ask
+/// first. `destructive`: it deletes something. `open_world`: it may download from the internet.
+struct ChangeTool {
+    tool: Tool,
+    destructive: bool,
+    open_world: bool,
+}
+
+const CHANGE_TOOLS: &[ChangeTool] = &[
+    ChangeTool {
+        tool: Tool {
+            name: "link",
+            title: "Serve a folder",
+            description: "Serve a folder as a site at https://<name>.test, as `devid link` does. \
+                Without a path: the folder you work in. Without a name: the folder's name. The site \
+                tool says first what it would be served as.",
+            input: link_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "isolate",
+            title: "Pin a site's PHP",
+            description: "Pin this project's site (or the named one) to a PHP version Devid has \
+                installed, or pass \"default\" to unpin it so it follows Devid's default PHP.",
+            input: isolate_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "php_extension",
+            title: "Xdebug or PCOV",
+            description: "Turn Xdebug or PCOV on or off for one PHP version (default: the PHP of \
+                this project's site). That version's php-fpm restarts.",
+            input: php_extension_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "commands",
+            title: "Start or stop a site's commands",
+            description: "Start or stop the commands saved for this project's site (or the named \
+                one): dev servers, queue workers, schedulers, as the site tool lists them. Without \
+                a command's name: all of them. Their output goes to the logs (read_log).",
+            input: commands_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "restart",
+            title: "Restart PHP or the web server",
+            description: "Restart one of Devid's services: \"php\" (the PHP of this project's \
+                site), a version such as \"php-8.4\", or \"web\" (the web server, nginx, Caddy or \
+                Apache).",
+            input: restart_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "db_start",
+            title: "Start a database server",
+            description: "Start Devid's own MySQL, PostgreSQL or MongoDB server (never DBngin's) \
+                and keep it running. The first start downloads the server, which can take a few \
+                minutes.",
+            input: db_start_input,
+        },
+        destructive: false,
+        open_world: true,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "db_create",
+            title: "Create a database",
+            description: "Create a database on one of Devid's own running database servers, \
+                without an account of its own (db_user_add makes both).",
+            input: db_create_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "db_user_add",
+            title: "Create a database account",
+            description: "Create an account on one of Devid's own running database servers, with a \
+                generated password and, by default, a database of its own named after it. The \
+                answer has the .env lines to put in the project.",
+            input: db_user_add_input,
+        },
+        destructive: false,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "mail_clear",
+            title: "Delete all mail",
+            description: "Delete every message in Devid's Mail, so a test starts with an empty \
+                inbox. The messages cannot be brought back.",
+            input: no_input,
+        },
+        destructive: true,
+        open_world: false,
+    },
+    ChangeTool {
+        tool: Tool {
+            name: "new_project",
+            title: "Create a project",
+            description: "Create a project with its framework's own tool, as `devid new` does, \
+                and serve it at https://<name>.test with its database and Mail set up. The \
+                new_templates tool lists the templates and what each needs. The call returns when \
+                the project is ready, which can take a few minutes; Composer and npm download \
+                packages.",
+            input: new_project_input,
+        },
+        destructive: false,
+        open_world: true,
+    },
+];
+
 /// The most of a log a reply holds, so a tool's answer stays well inside an agent's limit.
 const MAX_LOG_BYTES: usize = 32 * 1024;
 const DEFAULT_LOG_LINES: u64 = 200;
@@ -193,24 +325,104 @@ fn message_input() -> Value {
     }, "required": ["id"]})
 }
 
-/// Every tool, as `tools/list` describes it.
-pub fn list() -> Vec<Value> {
-    TOOLS
-        .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "title": t.title,
-                "description": t.description,
-                "inputSchema": (t.input)(),
-                "annotations": {"title": t.title, "readOnlyHint": true, "openWorldHint": false},
-            })
-        })
-        .collect()
+fn link_input() -> Value {
+    json!({"type": "object", "properties": {
+        "path": {"type": "string", "description": "The folder to serve (default: the folder you work in)"},
+        "name": {"type": "string", "description": "The site's name, as in <name>.test (default: the folder's name)"},
+    }})
 }
 
-pub fn exists(name: &str) -> bool {
-    TOOLS.iter().any(|t| t.name == name)
+fn isolate_input() -> Value {
+    json!({"type": "object", "properties": {
+        "version": {"type": "string", "description": "8.3, 8.4, 8.5 or 8.6, or \"default\" to unpin"},
+        "site": {"type": "string", "description": "A site's name (default: the site of the folder you work in)"},
+    }, "required": ["version"]})
+}
+
+fn php_extension_input() -> Value {
+    json!({"type": "object", "properties": {
+        "extension": {"type": "string", "enum": ["xdebug", "pcov"]},
+        "enabled": {"type": "boolean", "description": "true turns it on, false off"},
+        "version": {"type": "string", "description": "A PHP version (default: the PHP of this project's site)"},
+    }, "required": ["extension", "enabled"]})
+}
+
+fn commands_input() -> Value {
+    json!({"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["start", "stop"]},
+        "name": {"type": "string", "description": "One command's name (default: all of the site's commands)"},
+        "site": {"type": "string", "description": "A site's name (default: the site of the folder you work in)"},
+    }, "required": ["action"]})
+}
+
+fn restart_input() -> Value {
+    json!({"type": "object", "properties": {
+        "service": {"type": "string", "description": "\"php\" (this site's PHP), \"php-8.4\" and the like, or \"web\" (the web server)"},
+    }, "required": ["service"]})
+}
+
+fn db_start_input() -> Value {
+    json!({"type": "object", "properties": {
+        "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
+        "series": {"type": "string", "description": "A series such as 8.4 for MySQL or 18 for PostgreSQL (default: the one in use, else the newest)"},
+    }, "required": ["engine"]})
+}
+
+fn db_create_input() -> Value {
+    json!({"type": "object", "properties": {
+        "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
+        "database": {"type": "string", "description": "The new database's name"},
+    }, "required": ["engine", "database"]})
+}
+
+fn db_user_add_input() -> Value {
+    json!({"type": "object", "properties": {
+        "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
+        "name": {"type": "string", "description": "The account's name"},
+        "database": {"type": "string", "description": "Its database's name (default: the account's name)"},
+        "no_database": {"type": "boolean", "description": "Make no database for it (not for MongoDB)"},
+        "create_databases": {"type": "boolean", "description": "Let it create more databases, as a multi-tenant app needs"},
+    }, "required": ["engine", "name"]})
+}
+
+fn new_project_input() -> Value {
+    json!({"type": "object", "properties": {
+        "template": {"type": "string", "description": "A template, as new_templates lists them: laravel, wordpress, symfony, react, next…"},
+        "name": {"type": "string", "description": "The project's name, which is also its site's: <name>.test"},
+        "path": {"type": "string", "description": "Its folder (default: <Devid's first parked folder>/<name>)"},
+        "php": {"type": "string", "description": "Pin it to a PHP version"},
+        "db": {"type": "string", "description": "Its database, where the template offers one: sqlite, mysql or pgsql"},
+        "kit": {"type": "string", "description": "A starter kit, where the template offers them"},
+        "multisite": {"type": "string", "enum": ["subdomain", "subdir"], "description": "WordPress only: a Multisite network"},
+    }, "required": ["template", "name"]})
+}
+
+/// Every tool, as `tools/list` describes it: the read tools, and with `--allow-changes` the
+/// tools that change something.
+pub fn list(allow_changes: bool) -> Vec<Value> {
+    let read =
+        TOOLS.iter().map(|t| describe(t, json!({"title": t.title, "readOnlyHint": true, "openWorldHint": false})));
+    let changes = CHANGE_TOOLS.iter().filter(|_| allow_changes).map(|c| {
+        let hints = json!({"title": c.tool.title, "readOnlyHint": false, "destructiveHint": c.destructive,
+                           "idempotentHint": false, "openWorldHint": c.open_world});
+        describe(&c.tool, hints)
+    });
+    read.chain(changes).collect()
+}
+
+fn describe(t: &Tool, annotations: Value) -> Value {
+    json!({
+        "name": t.name,
+        "title": t.title,
+        "description": t.description,
+        "inputSchema": (t.input)(),
+        "annotations": annotations,
+    })
+}
+
+/// Whether `name` is one of the tools this server offers.
+pub fn exists(name: &str, allow_changes: bool) -> bool {
+    TOOLS.iter().any(|t| t.name == name) || (allow_changes && CHANGE_TOOLS.iter().any(|c| c.tool.name == name))
 }
 
 /// Run one tool: its answer, or the reason it failed, for the agent to read.
@@ -281,6 +493,90 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
             Ok(message(reply["message"].clone(), html))
         }
         "new_templates" => ask(Request::NewTemplates),
+        "link" => {
+            let path = match string_arg(args, "path")? {
+                Some(p) => folder(&ctx.cwd, &p),
+                None => ctx.cwd.clone(),
+            };
+            ask(Request::Link { name: string_arg(args, "name")?, path })
+        }
+        "isolate" => {
+            let version = string_arg(args, "version")?.ok_or("isolate needs a version, or \"default\" to unpin")?;
+            let site = string_arg(args, "site")?;
+            let cwd = ctx.cwd.clone();
+            match version.as_str() {
+                "default" => ask(Request::Unisolate { site, cwd }),
+                _ => ask(Request::Isolate { version, site, cwd }),
+            }
+        }
+        "php_extension" => {
+            let ext = string_arg(args, "extension")?.ok_or("php_extension needs extension: xdebug or pcov")?;
+            if !["xdebug", "pcov"].contains(&ext.as_str()) {
+                return Err(format!("extension must be xdebug or pcov, not {ext}"));
+            }
+            let enabled = bool_arg(args, "enabled")?.ok_or("php_extension needs enabled: true or false")?;
+            let version = match string_arg(args, "version")? {
+                Some(v) => v,
+                None => site_php(ctx)?,
+            };
+            let mut reply = ask(Request::PhpExt { version: version.clone(), ext: ext.clone(), enabled })?;
+            reply["version"] = version.into();
+            reply["extension"] = ext.into();
+            reply["enabled"] = enabled.into();
+            Ok(reply)
+        }
+        "commands" => {
+            let (site, cwd, name) = (string_arg(args, "site")?, ctx.cwd.clone(), string_arg(args, "name")?);
+            match string_arg(args, "action")?.as_deref() {
+                Some("start") => ask(Request::CommandStart { site, cwd, name }),
+                Some("stop") => ask(Request::CommandStop { site, cwd, name }),
+                _ => Err("commands needs action: start or stop".into()),
+            }
+        }
+        "restart" => {
+            let service = match string_arg(args, "service")?.as_deref() {
+                Some("php") => format!("php-{}", site_php(ctx)?),
+                Some("web") => {
+                    let status = (ctx.daemon)(&Request::Status)?;
+                    status["server"].as_str().ok_or("Devid has no web server set")?.to_string()
+                }
+                Some(s) => s.to_string(),
+                None => return Err("restart needs service: php, php-8.4 and the like, or web".into()),
+            };
+            let mut reply = ask(Request::Restart { service: service.clone() })?;
+            reply["service"] = service.into();
+            Ok(reply)
+        }
+        "db_start" => ask(Request::DbStart { engine: engine_arg(args)?, series: string_arg(args, "series")? }),
+        "db_create" => {
+            let database = string_arg(args, "database")?.ok_or("db_create needs the database's name")?;
+            ask(Request::DbCreate { engine: engine_arg(args)?, database })
+        }
+        "db_user_add" => {
+            let name = string_arg(args, "name")?.ok_or("db_user_add needs the account's name")?;
+            ask(Request::DbUserAdd {
+                engine: engine_arg(args)?,
+                name,
+                database: string_arg(args, "database")?,
+                password: None,
+                no_database: bool_arg(args, "no_database")?.unwrap_or(false),
+                create_databases: bool_arg(args, "create_databases")?.unwrap_or(false),
+            })
+        }
+        "mail_clear" => ask(Request::MailClear),
+        "new_project" => {
+            let template = string_arg(args, "template")?.ok_or("new_project needs a template (see new_templates)")?;
+            let name = string_arg(args, "name")?.ok_or("new_project needs the project's name")?;
+            ask(Request::NewProject {
+                template,
+                name,
+                path: string_arg(args, "path")?.map(|p| folder(&ctx.cwd, &p)),
+                php: string_arg(args, "php")?,
+                db: string_arg(args, "db")?,
+                kit: string_arg(args, "kit")?,
+                multisite: string_arg(args, "multisite")?,
+            })
+        }
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
@@ -370,6 +666,20 @@ fn site_php(ctx: &Ctx) -> Result<String, String> {
     status["default_php"].as_str().map(str::to_string).ok_or("Devid has no default PHP version".to_string())
 }
 
+/// A folder the agent named, absolute: a relative one is taken from the folder it works in.
+fn folder(cwd: &str, path: &str) -> String {
+    let full = std::path::Path::new(cwd).join(path);
+    full.canonicalize().unwrap_or(full).display().to_string()
+}
+
+fn bool_arg(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("{key} must be true or false")),
+    }
+}
+
 fn string_arg(args: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -415,7 +725,7 @@ mod tests {
                     {"name": "blog", "path": "/p/blog", "php": "8.4", "url": "https://blog.test"},
                     {"name": "api", "path": "/p/blog/api", "php": "8.5", "url": "https://api.test"},
                 ]})),
-                Request::Status => Ok(json!({"ok": true, "default_php": "8.5"})),
+                Request::Status => Ok(json!({"ok": true, "default_php": "8.5", "server": "caddy"})),
                 Request::PhpExtList { version } => Ok(json!({"ok": true, "bundled": [version]})),
                 Request::LinkPreview { path, .. } => Ok(json!({"ok": true, "host": format!("{}.test", &path[3..])})),
                 Request::DbEnv { engine, name } => Ok(json!({"ok": true, "engine": engine, "name": name})),
@@ -512,11 +822,119 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_only_reads_and_takes_an_object() {
-        for tool in list() {
-            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{}", tool["name"]);
-            assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
-            assert!(exists(tool["name"].as_str().unwrap()));
+    fn without_the_flag_every_tool_only_reads() {
+        let read = list(false);
+        assert_eq!(read.len(), TOOLS.len());
+        for tool in &read {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}");
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            assert!(exists(name, false) && exists(name, true));
+        }
+        for c in CHANGE_TOOLS {
+            assert!(!exists(c.tool.name, false), "{} needs --allow-changes", c.tool.name);
+            assert!(exists(c.tool.name, true));
+        }
+    }
+
+    #[test]
+    fn with_the_flag_the_change_tools_carry_their_hints() {
+        let all = list(true);
+        assert_eq!(all.len(), TOOLS.len() + CHANGE_TOOLS.len());
+        let hints = |name: &str| all.iter().find(|t| t["name"] == name).unwrap()["annotations"].clone();
+        for c in CHANGE_TOOLS {
+            let h = hints(c.tool.name);
+            assert_eq!(h["readOnlyHint"], false, "{}", c.tool.name);
+            assert_eq!(h["destructiveHint"], c.tool.name == "mail_clear", "{}", c.tool.name);
+            assert_eq!(h["openWorldHint"], ["db_start", "new_project"].contains(&c.tool.name), "{}", c.tool.name);
+        }
+        assert_eq!(hints("status")["readOnlyHint"], true);
+    }
+
+    /// Run a tool against a daemon that answers every change and records what it was sent.
+    fn sent(cwd: &str, tool: &str, a: Value) -> (Result<Value, String>, Vec<Request>) {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner = ctx(cwd);
+        let seen = std::sync::Arc::clone(&log);
+        let ctx = Ctx {
+            daemon: Box::new(move |req| {
+                seen.lock().unwrap().push(req.clone());
+                match (inner.daemon)(req) {
+                    Err(e) if e == "not in this test" => Ok(json!({"ok": true})),
+                    other => other,
+                }
+            }),
+            cwd: cwd.into(),
+        };
+        let out = call(&ctx, tool, &args(a));
+        let log = log.lock().unwrap().clone();
+        (out, log)
+    }
+
+    #[test]
+    fn change_tools_send_the_request_for_this_folders_site() {
+        let cwd = "/p/blog";
+        let (_, reqs) = sent(cwd, "link", json!({}));
+        assert_eq!(reqs, [Request::Link { name: None, path: cwd.into() }]);
+        let (_, reqs) = sent(cwd, "link", json!({"path": "sub", "name": "shop"}));
+        assert_eq!(
+            reqs,
+            [Request::Link { name: Some("shop".into()), path: "/p/blog/sub".into() }],
+            "relative to the folder"
+        );
+        let (_, reqs) = sent(cwd, "isolate", json!({"version": "8.3"}));
+        assert_eq!(reqs, [Request::Isolate { version: "8.3".into(), site: None, cwd: cwd.into() }]);
+        let (_, reqs) = sent(cwd, "isolate", json!({"version": "default", "site": "api"}));
+        assert_eq!(reqs, [Request::Unisolate { site: Some("api".into()), cwd: cwd.into() }]);
+        let (out, reqs) = sent(cwd, "php_extension", json!({"extension": "xdebug", "enabled": true}));
+        assert_eq!(reqs.last(), Some(&Request::PhpExt { version: "8.4".into(), ext: "xdebug".into(), enabled: true }));
+        assert_eq!(out.unwrap()["version"], "8.4", "the site's PHP");
+        let (_, reqs) = sent(cwd, "commands", json!({"action": "start", "name": "dev"}));
+        assert_eq!(reqs, [Request::CommandStart { site: None, cwd: cwd.into(), name: Some("dev".into()) }]);
+        let (_, reqs) = sent(cwd, "commands", json!({"action": "stop"}));
+        assert_eq!(reqs, [Request::CommandStop { site: None, cwd: cwd.into(), name: None }]);
+        let (_, reqs) = sent(cwd, "restart", json!({"service": "php"}));
+        assert_eq!(reqs.last(), Some(&Request::Restart { service: "php-8.4".into() }));
+        let (_, reqs) = sent(cwd, "restart", json!({"service": "web"}));
+        assert_eq!(reqs.last(), Some(&Request::Restart { service: "caddy".into() }), "the web server in use");
+        let (_, reqs) = sent(cwd, "db_user_add", json!({"engine": "mysql", "name": "blog"}));
+        let want = Request::DbUserAdd {
+            engine: "mysql".into(),
+            name: "blog".into(),
+            database: None,
+            password: None,
+            no_database: false,
+            create_databases: false,
+        };
+        assert_eq!(reqs, [want], "a generated password");
+        let (_, reqs) = sent("/q", "new_project", json!({"template": "laravel", "name": "shop", "db": "mysql"}));
+        let want = Request::NewProject {
+            template: "laravel".into(),
+            name: "shop".into(),
+            path: None,
+            php: None,
+            db: Some("mysql".into()),
+            kit: None,
+            multisite: None,
+        };
+        assert_eq!(reqs, [want]);
+    }
+
+    #[test]
+    fn change_tools_check_their_input_before_asking_the_daemon() {
+        for (tool, a, says) in [
+            ("isolate", json!({}), "needs a version"),
+            ("php_extension", json!({"extension": "opcache", "enabled": true}), "xdebug or pcov"),
+            ("php_extension", json!({"extension": "xdebug", "enabled": "yes"}), "true or false"),
+            ("commands", json!({"action": "restart"}), "start or stop"),
+            ("restart", json!({}), "restart needs service"),
+            ("db_start", json!({"engine": "redis"}), "not redis"),
+            ("db_create", json!({"engine": "mysql"}), "database's name"),
+            ("new_project", json!({"name": "shop"}), "needs a template"),
+        ] {
+            let (out, reqs) = sent("/p/blog", tool, a);
+            assert!(out.unwrap_err().contains(says), "{tool}");
+            assert!(reqs.is_empty(), "{tool} sent {reqs:?}");
         }
     }
 }

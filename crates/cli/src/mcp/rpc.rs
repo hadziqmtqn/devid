@@ -24,11 +24,28 @@ pub const UNSUPPORTED_VERSION: i64 = -32022;
 /// How long a 2026-07-28 client may keep the tool list: it never changes while this process runs.
 const LIST_TTL_MS: u64 = 3_600_000;
 
-const INSTRUCTIONS: &str = "Devid serves this computer's local PHP and Node.js sites at \
+const ABOUT: &str = "Devid serves this computer's local PHP and Node.js sites at \
 https://<name>.test, with PHP 8.3 to 8.6 and nginx, Caddy or Apache, its own MySQL, PostgreSQL \
-and MongoDB on 127.0.0.1, and Mail, which catches every message the sites send. These tools read \
-Devid's state; the only thing they change is that reading a message marks it read in Mail. The \
-site tools look at the folder this server was started in unless you name a site.";
+and MongoDB on 127.0.0.1, and Mail, which catches every message the sites send. The site tools \
+look at the folder this server was started in unless you name a site.";
+
+/// What the server tells the client about itself, which says whether its tools change anything.
+fn instructions(allow_changes: bool) -> String {
+    let tools = match allow_changes {
+        false => {
+            "These tools read Devid's state; the only thing they change is that reading a \
+            message marks it read in Mail. The user can let them change things by adding Devid with \
+            `devid mcp --allow-changes`."
+        }
+        true => {
+            "The user let these tools change things: serve a folder, pin a site's PHP, turn \
+            Xdebug or PCOV on, start a site's commands, restart PHP or the web server, start Devid's \
+            database servers and add databases and accounts, clear Mail, and create projects. None \
+            removes a site, a server or an account."
+        }
+    };
+    format!("{ABOUT} {}", tools.split_whitespace().collect::<Vec<_>>().join(" "))
+}
 
 /// What the client said about itself so far.
 #[derive(Clone, Default)]
@@ -37,6 +54,8 @@ pub struct Session {
     handshake: Option<String>,
     /// Whether the client's name and revision went to stderr already.
     announced: bool,
+    /// `devid mcp --allow-changes`: the tools that change something are offered too.
+    pub allow_changes: bool,
 }
 
 /// What one line from the client asks for.
@@ -93,7 +112,7 @@ pub fn read(session: &mut Session, cwd: &str, line: &[u8]) -> Incoming {
             "protocolVersion": agreed,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": server_info(),
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(session.allow_changes),
         });
         return Incoming::Reply(reply(id, result, false));
     }
@@ -116,14 +135,14 @@ pub fn read(session: &mut Session, cwd: &str, line: &[u8]) -> Incoming {
             let result = json!({
                 "supportedVersions": STATELESS_VERSIONS.into_iter().chain(HANDSHAKE_VERSIONS).collect::<Vec<_>>(),
                 "capabilities": {"tools": {"listChanged": false}},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(session.allow_changes),
                 "ttlMs": LIST_TTL_MS,
                 "cacheScope": "private",
             });
             Incoming::Reply(reply(id, result, true))
         }
         "tools/list" => {
-            let mut result = json!({"tools": tools::list()});
+            let mut result = json!({"tools": tools::list(session.allow_changes)});
             if stateless {
                 result["ttlMs"] = LIST_TTL_MS.into();
                 result["cacheScope"] = "private".into();
@@ -134,7 +153,7 @@ pub fn read(session: &mut Session, cwd: &str, line: &[u8]) -> Incoming {
             let Some(name) = params["name"].as_str() else {
                 return Incoming::Reply(error(id, INVALID_PARAMS, "tools/call needs the tool's name"));
             };
-            if !tools::exists(name) {
+            if !tools::exists(name, session.allow_changes) {
                 return Incoming::Reply(error(id, INVALID_PARAMS, &format!("Unknown tool: {name}")));
             }
             let args = match &params["arguments"] {
@@ -323,5 +342,29 @@ mod tests {
         assert_eq!(msg["error"]["code"], UNSUPPORTED_VERSION);
         assert_eq!(msg["error"]["data"]["requested"], "1900-01-01");
         assert_eq!(msg["error"]["data"]["supported"][0], "2026-07-28");
+    }
+
+    #[test]
+    fn change_tools_need_the_flag() {
+        let call = r#"{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "link"}}"#;
+        let list = r#"{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}"#;
+        let init =
+            r#"{"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}"#;
+
+        let mut reading = Session::default();
+        let refused = answer(&mut reading, call);
+        assert_eq!(refused["error"]["code"], INVALID_PARAMS, "{refused}");
+        let names = |msg: &Value| {
+            msg["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>()
+        };
+        assert!(!names(&answer(&mut reading, list)).contains(&json!("link")));
+        assert!(answer(&mut reading, init)["result"]["instructions"].as_str().unwrap().contains("--allow-changes"));
+
+        let mut changing = Session { allow_changes: true, ..Session::default() };
+        assert!(matches!(read(&mut changing, "/nowhere", call.as_bytes()), Incoming::Call(_)));
+        assert!(names(&answer(&mut changing, list)).contains(&json!("new_project")));
+        assert!(
+            answer(&mut changing, init)["result"]["instructions"].as_str().unwrap().contains("let these tools change")
+        );
     }
 }
