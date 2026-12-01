@@ -308,12 +308,19 @@ pub async fn choose_folder(window: tauri::WebviewWindow, purpose: String) -> Res
     Ok(Some(if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path }))
 }
 
+/// Runs `devid <args>` as Terminal would: in the user's interactive login shell, so what it looks
+/// for on PATH (doctor's checks, `claude` and `codex` for `devid mcp`) is what the user's PATH has.
+/// An app opened from the Dock gets launchd's PATH instead. Phase 17's W5 adds the Windows side here.
+fn devid_in_shell(args: &[&str], limit: Duration) -> Result<Output, String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    output(Command::new(shell).args(["-ilc", "\"$0\" \"$@\""]).arg(devid_bin()).args(args), limit)
+}
+
 /// `devid doctor`'s checks. They look at PATH as Terminal sees it, so they run in the user's
 /// interactive login shell, as `devid doctor` would in Terminal.
 #[tauri::command]
 pub async fn doctor() -> Result<Value, String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let out = output(Command::new(shell).args(["-ilc", "\"$0\" doctor"]).arg(devid_bin()), Duration::from_secs(30))?;
+    let out = devid_in_shell(&["doctor"], Duration::from_secs(30))?;
     let checks = doctor_checks(&out.stdout);
     if checks.is_empty() {
         return Err(first_line(&out.stderr, "`devid doctor` printed no checks"));
@@ -333,6 +340,56 @@ fn doctor_checks(text: &str) -> Vec<Value> {
         }
     }
     checks
+}
+
+/// The AI Agents page (D-067): `devid mcp agents --json`, which lists each agent, whether its
+/// command is on PATH and whether Devid was added to it, and the JSON for the other clients. The
+/// page never reads an agent's own files.
+#[tauri::command]
+pub async fn mcp_agents() -> Result<Value, String> {
+    let out = devid_in_shell(&["mcp", "agents", "--json"], Duration::from_secs(20))?;
+    agents_list(&out.stdout).ok_or_else(|| first_line(&out.stderr, "`devid mcp agents` gave no list"))
+}
+
+/// The list in `devid mcp agents --json`'s output, past anything the shell's startup files print.
+fn agents_list(stdout: &str) -> Option<Value> {
+    let start = stdout.find("{\n  \"agents\"").or_else(|| stdout.find('{'))?;
+    serde_json::from_str(&stdout[start..]).ok()
+}
+
+/// `devid mcp add claude|codex [--allow-changes]`, which runs the agent's own command. Adding again
+/// replaces Devid's entry, so the page's Allow changes switch uses this too.
+#[tauri::command]
+pub async fn mcp_add(agent: String, allow_changes: bool) -> Result<Value, String> {
+    let mut args = vec!["mcp", "add", mcp_agent(&agent)?];
+    if allow_changes {
+        args.push("--allow-changes");
+    }
+    Ok(mcp_reply(&devid_in_shell(&args, Duration::from_secs(60))?))
+}
+
+/// `devid mcp remove claude|codex`, with the agent's own command.
+#[tauri::command]
+pub async fn mcp_remove(agent: String) -> Result<Value, String> {
+    Ok(mcp_reply(&devid_in_shell(&["mcp", "remove", mcp_agent(&agent)?], Duration::from_secs(60))?))
+}
+
+fn mcp_agent(agent: &str) -> Result<&str, String> {
+    match agent {
+        "claude" | "codex" => Ok(agent),
+        _ => Err(format!("Devid adds itself to claude and codex, not {agent}")),
+    }
+}
+
+/// What `devid mcp add|remove` printed: `$ claude mcp add …` is the command it ran, the indented
+/// lines under it the agent's own output, and the last line what came of it.
+fn mcp_reply(out: &Output) -> Value {
+    let ran = out.stdout.lines().find_map(|l| l.strip_prefix("$ ")).unwrap_or_default();
+    let said: Vec<&str> =
+        out.stdout.lines().filter_map(|l| l.strip_prefix("  ")).map(str::trim).filter(|l| !l.is_empty()).collect();
+    let last = out.stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let error = if out.ok { String::new() } else { first_line(&out.stderr, "`devid mcp` failed") };
+    json!({"ok": out.ok, "ran": ran, "said": said, "result": last, "error": error})
 }
 
 /// `devid self-update --no-sudo` in the background, as an app updates itself: download, check,
@@ -713,6 +770,37 @@ mod tests {
         assert_eq!(checks.len(), 3);
         assert_eq!(checks[1], json!({"ok": false, "what": "DNS stopped", "fix": "change dns_port"}));
         assert_eq!(checks[2]["fix"], "", "a fix belongs to the problem above it only");
+    }
+
+    #[test]
+    fn mcp_replies_keep_the_command_and_the_agents_words() {
+        let out = |ok: bool, stdout: &str, stderr: &str| Output { ok, stdout: stdout.into(), stderr: stderr.into() };
+        let added = mcp_reply(&out(
+            true,
+            "$ claude mcp add --scope user devid -- /Users/a/.devid/bin/devid mcp\n  Added stdio MCP server devid\n\nadded Devid to Claude Code: its tools only read\n",
+            "",
+        ));
+        assert_eq!(added["ran"], "claude mcp add --scope user devid -- /Users/a/.devid/bin/devid mcp");
+        assert_eq!(added["said"], json!(["Added stdio MCP server devid"]));
+        assert_eq!(added["result"], "added Devid to Claude Code: its tools only read");
+        assert_eq!(added["error"], "");
+
+        let failed = mcp_reply(&out(
+            false,
+            "$ codex mcp add devid -- /x/devid mcp\n  permission denied\n",
+            "error: `codex mcp add` failed (exit status: 1)\n",
+        ));
+        assert_eq!((failed["ok"].as_bool(), failed["said"][0].as_str()), (Some(false), Some("permission denied")));
+        assert_eq!(failed["error"], "`codex mcp add` failed (exit status: 1)");
+
+        assert!(mcp_agent("cursor").is_err(), "only the agents with a command of their own");
+    }
+
+    #[test]
+    fn the_agents_list_skips_what_the_shell_prints_first() {
+        let text = "Welcome {user}\n{\n  \"agents\": [],\n  \"json_clients\": []\n}\n";
+        assert_eq!(agents_list(text), Some(json!({"agents": [], "json_clients": []})));
+        assert_eq!(agents_list("error: unrecognized subcommand 'mcp'"), None);
     }
 
     #[test]

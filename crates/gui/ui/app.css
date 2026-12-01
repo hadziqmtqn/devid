@@ -63,6 +63,7 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-nav:nth-child(3) .dv-ico { background: #30B158; }
 .dv-nav.is-mail .dv-ico { background: #F07818; }
 .dv-nav.is-db .dv-ico { background: #0E7C8A; }
+.dv-nav.is-agents .dv-ico { background: #6E56CF; }
 .dv-nav .dv-chip { background: none; color: var(--text-2); font-weight: 400; }
 .dv-nav.is-active .dv-chip { color: rgba(255,255,255,.85); }
 .dv-navdot { width: 7px; height: 7px; flex: none; margin-right: 4px; border-radius: 50%; background: var(--switch-on); }
@@ -169,7 +170,7 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-mark { width: 12px; flex: none; margin-left: -4px; }
 .dv-kbd { margin-left: auto; padding-left: 12px; color: var(--text-3); font-size: 12px; }
 
-/* Tooltips: an (i) after a title; the text floats above it (tip() in app.js). */
+/* Tooltips: a (?) after a title; the text floats above it (tip() in app.js). */
 .dv-tip { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 3px; border-radius: 50%; color: var(--text-3); vertical-align: -4px; cursor: help; }
 .dv-tip .dv-ico { width: 13px; height: 13px; }
 .dv-tip:hover, .dv-tip:focus-visible { color: var(--text); }
@@ -499,3 +500,17 @@ p.dv-note { margin: 10px 4px 0; }
 .np-url { margin-top: 2px; font-weight: 600; color: var(--accent-ink); }
 .np-k { width: 92px; flex: none; color: var(--text-2); font-size: 12px; }
 .np-secret { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .02em; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+
+/* AI Agents (D-067) */
+.ag-first { margin-top: 16px; }
+.ag-tile { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; color: #fff; font: 700 12px/1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -.02em; }
+.ag-tile.claude { background: #B5603D; }
+.ag-tile.codex { background: #3B3B40; }
+.ag-tile.is-none { opacity: .45; }
+.ag-title { display: flex; align-items: center; gap: 6px; }
+.ag-btn { min-width: 76px; }
+.ag-ran { display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--log-bg); font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.dv-toast.bad .dv-sub { white-space: pre-line; }
+.ag-file { min-height: 30px; padding-top: 2px; padding-bottom: 8px; }
+.ag-k { width: 34px; flex: none; color: var(--text-2); font-size: 12px; }
+.ag-json { margin: 0; max-height: none; border: 0; border-top: .5px solid var(--border); border-radius: 0 0 10px 10px; }
