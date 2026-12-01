@@ -119,7 +119,24 @@ fn read_tools_for_both_kinds_of_client() {
     agent.handshake();
     let tools = agent.ask("tools/list", json!({}))["result"]["tools"].clone();
     let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["status", "sites", "site", "php_versions", "php_extensions", "logs", "read_log"]);
+    assert_eq!(
+        names,
+        [
+            "status",
+            "sites",
+            "site",
+            "php_versions",
+            "php_extensions",
+            "logs",
+            "read_log",
+            "databases",
+            "db_accounts",
+            "db_env",
+            "mail",
+            "mail_message",
+            "new_templates"
+        ]
+    );
 
     let status = agent.call("status", json!({}));
     assert_eq!(status["isError"], false, "{status}");
@@ -148,6 +165,22 @@ fn read_tools_for_both_kinds_of_client() {
     let all = agent.call("read_log", json!({"name": "test.log", "lines": 1000}))["structuredContent"].clone();
     assert_eq!(all["lines"], 300);
     assert!(all.get("note").is_none());
+
+    // Devid's databases, none of which has run here, and Mail, which is off.
+    let dbs = agent.call("databases", json!({}))["structuredContent"]["databases"].clone();
+    let engines: Vec<&str> = dbs.as_array().unwrap().iter().map(|d| d["engine"].as_str().unwrap()).collect();
+    assert_eq!(engines, ["mysql", "postgresql", "mongodb"], "{dbs}");
+    let env = agent.call("db_env", json!({"engine": "mysql"}));
+    assert_eq!(env["isError"], true, "{env}");
+    assert!(env["content"][0]["text"].as_str().unwrap().contains("has not run yet"), "{env}");
+    let redis = agent.call("db_accounts", json!({"engine": "redis"}));
+    assert_eq!(redis["isError"], true, "{redis}");
+    let mail = agent.call("mail", json!({}));
+    assert_eq!(mail["isError"], true, "{mail}");
+    assert!(mail["content"][0]["text"].as_str().unwrap().contains("Mail is off"), "{mail}");
+    let templates = agent.call("new_templates", json!({}))["structuredContent"]["templates"].clone();
+    assert!(templates.as_array().unwrap().iter().any(|t| t["template"] == "laravel"), "{templates}");
+
     let nameless = agent.call("read_log", json!({}));
     assert_eq!(nameless["isError"], true, "a tool's failure, for the agent to read");
     let unknown = agent.ask("tools/call", json!({"name": "nope"}));
@@ -161,7 +194,7 @@ fn read_tools_for_both_kinds_of_client() {
     assert_eq!(discover["resultType"], "complete");
     assert_eq!(discover["supportedVersions"][0], "2026-07-28");
     let list = agent.ask("tools/list", json!({"_meta": meta}))["result"].clone();
-    assert_eq!(list["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 13);
     let site = agent.ask("tools/call", json!({"name": "site", "_meta": meta}))["result"].clone();
     assert_eq!(site["resultType"], "complete");
     assert_eq!(site["structuredContent"]["served"], false);

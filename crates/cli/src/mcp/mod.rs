@@ -88,6 +88,7 @@ fn help(paths: &Paths) -> String {
          Cursor, VS Code, Claude Desktop: in their MCP settings, under \"mcpServers\":\n\
          \x20 \"devid\": {{ \"command\": \"{bin}\", \"args\": [\"mcp\"] }}\n\
          \n\
-         The tools only read: the site of the folder the agent works in, PHP, and logs.\n"
+         The tools only read: the site of the folder the agent works in, PHP, logs, Devid's\n\
+         databases and their .env lines, Mail, and what `devid new` can make.\n"
     )
 }

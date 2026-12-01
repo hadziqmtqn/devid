@@ -25,9 +25,10 @@ pub const UNSUPPORTED_VERSION: i64 = -32022;
 const LIST_TTL_MS: u64 = 3_600_000;
 
 const INSTRUCTIONS: &str = "Devid serves this computer's local PHP and Node.js sites at \
-https://<name>.test, with PHP 8.3 to 8.6 and nginx, Caddy or Apache. These tools read Devid's \
-state and change nothing. The site tools look at the folder this server was started in unless \
-you name a site.";
+https://<name>.test, with PHP 8.3 to 8.6 and nginx, Caddy or Apache, its own MySQL, PostgreSQL \
+and MongoDB on 127.0.0.1, and Mail, which catches every message the sites send. These tools read \
+Devid's state; the only thing they change is that reading a message marks it read in Mail. The \
+site tools look at the folder this server was started in unless you name a site.";
 
 /// What the client said about itself so far.
 #[derive(Clone, Default)]
