@@ -504,8 +504,9 @@ p.dv-note { margin: 10px 4px 0; }
 /* AI Agents (D-067) */
 .ag-first { margin-top: 16px; }
 .ag-tile { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; color: #fff; font: 700 12px/1 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -.02em; }
-.ag-tile.claude { background: #B5603D; }
-.ag-tile.codex { background: #3B3B40; }
+.ag-tile svg { width: 18px; height: 18px; fill: currentColor; }
+.ag-tile.claude { background: #D97757; }
+.ag-tile.codex { background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
 .ag-tile.is-none { opacity: .45; }
 .ag-title { display: flex; align-items: center; gap: 6px; }
 .ag-btn { min-width: 76px; }
