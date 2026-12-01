@@ -34,6 +34,7 @@ const ICONS = {
   mail: '<svg viewBox="0 0 16 16"><rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/><path d="m2.4 4.3 5.6 4.5 5.6-4.5"/></svg>',
   databases: '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.9" rx="5.2" ry="2"/><path d="M2.8 3.9v8.2c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V3.9M2.8 8c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2"/></svg>',
   logs: '<svg viewBox="0 0 16 16"><rect x="3" y="1.8" width="10" height="12.4" rx="1.6"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>',
+  agents: '<svg viewBox="0 0 16 16"><path d="M6.5 2c.45 2.8 1.7 4.05 4.5 4.5-2.8.45-4.05 1.7-4.5 4.5-.45-2.8-1.7-4.05-4.5-4.5 2.8-.45 4.05-1.7 4.5-4.5zM12 9.6c.22 1.3.8 1.88 2.1 2.1-1.3.22-1.88.8-2.1 2.1-.22-1.3-.8-1.88-2.1-2.1 1.3-.22 1.88-.8 2.1-2.1z"/></svg>',
   settings: '<svg viewBox="0 0 16 16"><path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.6"/><circle cx="5" cy="11.5" r="1.6"/></svg>',
   folder: '<svg viewBox="0 0 16 16"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.3l1.5 1.5H13a1.2 1.2 0 0 1 1.2 1.2v6.6A1.2 1.2 0 0 1 13 13.5H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>',
   more: '<svg viewBox="0 0 16 16"><circle class="f" cx="3.5" cy="8" r="1.3"/><circle class="f" cx="8" cy="8" r="1.3"/><circle class="f" cx="12.5" cy="8" r="1.3"/></svg>',
@@ -51,6 +52,7 @@ const ICONS = {
   file: '<svg viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v9.2H4z"/><path d="M9 1.8V5h3.5"/></svg>',
   download: '<svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M3 13.5h10"/></svg>',
   info: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.3v4"/><circle class="f" cx="8" cy="5" r=".85"/></svg>',
+  help: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M6.2 6.3a1.85 1.85 0 0 1 3.6.55c0 1.25-1.8 1.55-1.8 2.75"/><circle class="f" cx="8" cy="11.45" r=".85"/></svg>',
   terminal: '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.5" width="12.4" height="11" rx="1.6"/><path d="m4.6 6.2 2 1.8-2 1.8M8.4 10.2h3"/></svg>',
 };
 
@@ -82,6 +84,9 @@ const S = {
   // or `stale`), a first start's download, the port being typed, the series the release offers, and
   // the terminal apps on this Mac with the one picked last.
   db: { eng: null, users: null, usersKey: '', usersErr: null, stale: false, dl: null, port: null, avail: null, terms: null, term: null },
+  // AI Agents (D-067): `devid mcp agents --json` and when it was asked, the Allow changes switch, and
+  // the client whose JSON shows.
+  ag: { data: null, at: 0, allow: false, client: 'cursor' },
 };
 const $ = (id) => document.getElementById(id);
 
@@ -122,12 +127,12 @@ const text = (title, sub) => h('div.dv-grow', {}, h('div', {}, title), sub ? h('
 
 // ---------- tooltips ----------
 
-/** An (i) that shows `about` on hover or keyboard focus. Fixed on the body, as the menus are, so no
+/** A (?) that shows `about` on hover or keyboard focus. Fixed on the body, as the menus are, so no
  *  card or scroll area clips it; screen readers read the same text from its label. */
 function tip(about) {
   return h('span.dv-tip', { tabindex: '0', role: 'img', 'aria-label': about, 'data-tip': about,
     onmouseenter: showTip, onmouseleave: hideTip, onfocus: showTip, onblur: hideTip,
-    onkeydown: (e) => { if (e.key === 'Escape') hideTip(); } }, icon('info'));
+    onkeydown: (e) => { if (e.key === 'Escape') hideTip(); } }, icon('help'));
 }
 
 let tipOpen = null;
@@ -307,6 +312,7 @@ const PAGES = {
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
   databases: { title: 'Databases', sub: () => 'MySQL, PostgreSQL and MongoDB, run by Devid on this Mac.', load: loadDatabases, render: dbRender },
   logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + '/log.', load: loadLogs, render: logsPage },
+  agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage },
   settings: { title: 'Settings', sub: () => 'Preferences for Devid on this Mac.', load: async () => ({}), render: settingsPage },
 };
 
@@ -1396,7 +1402,7 @@ function mailOff(m) {
 
 // ---------- Databases (Phase 14, D-061): MySQL, PostgreSQL and MongoDB, with accounts ----------
 // As on the canvas page "Fase 14: databases": one tab per engine, its server, its accounts, the port
-// and the series, and where its data is. Explanations sit behind (i) (D-055).
+// and the series, and where its data is. Explanations sit behind (?) (D-055).
 
 const DB_ENGINES = {
   mysql: { label: 'MySQL', usual: 3306, main: 'root', clients: 'mysql · mysqldump', tile: '#2F7FB5' },
@@ -2409,6 +2415,115 @@ function terminalRows(t) {
   ];
 }
 
+// ---------- AI Agents (D-067) ----------
+
+const AG_MCP = 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on this Mac.';
+const AG_MONO = { claude: 'CC', codex: 'Cx' };
+const AG_PASTE = {
+  cursor: 'Paste it into ~/.cursor/mcp.json, then restart Cursor.',
+  vscode: 'Paste it into .vscode/mcp.json in your project.',
+  claude_desktop: 'Paste it into claude_desktop_config.json, then restart Claude Desktop.',
+};
+
+/** The list runs `devid mcp agents` in a login shell, so it is asked for when the page opens and
+ *  after a change, then once a minute at most, not on every poll. */
+async function loadAgents() {
+  if (S.ag.data && Date.now() - S.ag.at < 60000) return S.ag.data;
+  S.ag.at = Date.now();
+  try {
+    S.ag.data = await invoke('mcp_agents');
+    const added = S.ag.data.agents.filter((a) => a.added);
+    if (added.length) S.ag.allow = added.some((a) => a.allow_changes);
+  } catch (e) {
+    S.ag.data = { error: String(e) };
+  }
+  return S.ag.data;
+}
+
+const homeTilde = (path) => path.replace(/^\/Users\/[^/]+/, '~');
+
+function agentsPage(d) {
+  if (d.error) return card(row(h('div.dv-grow.dv-error', { role: 'alert' }, d.error)));
+  const allow = S.ag.allow;
+  return [
+    h('div.dv-card.ag-first', {}, row(
+      h('div.dv-grow', {}, h('label', { for: 'ag-allow' }, 'Allow changes'),
+        tip('Off, an agent only reads. On, it can also serve a folder, pin a site’s PHP, turn Xdebug or PCOV on, start dev servers and databases, add databases and accounts, and create projects. It can never remove a site, a database or an account. Switching re-adds Devid to the agents it was added to.'),
+        h('div.dv-sub', {}, S.busyAt === 'ag-allow' ? S.busy : allow ? 'Agents can also change things, never remove them.' : 'Agents only read.')),
+      h('input.dv-switch', { type: 'checkbox', role: 'switch', id: 'ag-allow', checked: allow, disabled: !!S.busy,
+        onchange: (e) => setAgentsAllow(e.target.checked) }))),
+    h('h2.dv-h2', {}, 'Agents', tip('Add runs the agent’s own command, such as claude mcp add, and never edits its files. The agent gets Devid in every project and works on the site of the folder you open it in. Start a new session of the agent to use it.')),
+    h('div.dv-card', { role: 'list' }, d.agents.map(agentRow)),
+    h('h2.dv-h2', {}, 'Other apps', tip('These apps read a JSON file you edit and have no command Devid could run. Paste the entry in, then restart the app. Devid does not edit their files.')),
+    agentsJson(d.json_clients, allow),
+  ];
+}
+
+function agentRow(a) {
+  const sub = !a.command ? 'Not installed: ' + a.agent + ' isn’t on your PATH.'
+    : a.added ? (a.allow_changes ? 'Its tools may change things.' : 'Its tools only read.') : homeTilde(a.command);
+  const key = 'ag-' + a.agent;
+  return h('div.dv-row', { role: 'listitem' },
+    h('span.ag-tile.' + a.agent + (a.command ? '' : '.is-none'), { 'aria-hidden': 'true' }, AG_MONO[a.agent] || a.label[0]),
+    h('div.dv-grow', {}, h('div.ag-title', {}, h('span.dv-strong', {}, a.label), a.added ? h('span.dv-chip.ok', {}, 'Added') : null),
+      h('div.dv-sub.dv-ellipsis', {}, sub)),
+    a.added ? busyBtn(key, 'Remove', () => removeAgent(a), 'ag-btn')
+      : a.command ? busyBtn(key, 'Add', () => addAgent(a), 'ag-btn') : null);
+}
+
+/** `devid mcp add|remove`'s reply as a toast: the command it ran, or why it failed, in the agent's own words. */
+function agentToast(r, done, failed, next = '') {
+  S.ag.at = 0;
+  if (!r.ok) return toast(failed, true, [r.error, ...r.said].filter(Boolean).join('\n'));
+  toast(done, false, h('span', {}, next, r.ran ? h('code.ag-ran', {}, '$ ' + r.ran) : null));
+}
+
+const addAgent = (a) => act('Adding…', () => invoke('mcp_add', { agent: a.agent, allowChanges: S.ag.allow }),
+  (r) => agentToast(r, 'Added Devid to ' + a.label, 'Couldn’t add Devid to ' + a.label, 'Start a new ' + a.label + ' session to use it.'), 'ag-' + a.agent);
+
+const removeAgent = (a) => act('Removing…', () => invoke('mcp_remove', { agent: a.agent }),
+  (r) => agentToast(r, r.result ? capital(r.result) : 'Removed Devid from ' + a.label, 'Couldn’t remove Devid from ' + a.label), 'ag-' + a.agent);
+
+/** The switch adds Devid again to each agent it was added to, with or without --allow-changes. With
+ *  none added, it only changes what Add and the JSON below carry. */
+function setAgentsAllow(on) {
+  const added = (S.ag.data?.agents || []).filter((a) => a.added);
+  S.ag.allow = on;
+  if (!added.length) return renderPage();
+  act(on ? 'Adding again with changes allowed…' : 'Adding again, read only…', async () => {
+    const replies = [];
+    for (const a of added) replies.push([a, await invoke('mcp_add', { agent: a.agent, allowChanges: on })]);
+    return replies;
+  }, (replies) => {
+    const bad = replies.find(([, r]) => !r.ok);
+    if (bad) return agentToast(bad[1], '', 'Couldn’t add Devid to ' + bad[0].label + ' again');
+    S.ag.at = 0;
+    toast(on ? 'Changes allowed' : 'Read only again', false, 'Added Devid to ' + andList(replies.map(([a]) => a.label)) + ' again, '
+      + (on ? 'with' : 'without') + ' --allow-changes. New sessions get it.');
+  }, 'ag-allow');
+}
+
+function agentsJson(clients, allow) {
+  const c = clients.find((x) => x.client === S.ag.client) || clients[0];
+  if (!c) return null;
+  // The entry as the clients' own docs write it: command before args, each list on one line.
+  const json = {};
+  for (const [key, servers] of Object.entries(c.json)) {
+    json[key] = {};
+    for (const [name, { type, command, args, ...rest }] of Object.entries(servers))
+      json[key][name] = { type, command, args: allow ? [...args, '--allow-changes'] : args, ...rest };
+  }
+  const textJson = JSON.stringify(json, null, 2).replace(/\[\n\s+([^\]]*?)\n\s+\]/g, (_, items) => '[' + items.split(/,\n\s+/).join(', ') + ']');
+  const copy = () => invoke('copy_text', { text: textJson, what: 'the JSON for ' + c.label })
+    .then((m) => toast(m, false, AG_PASTE[c.client] || ''), (e) => toast(String(e), true));
+  return card(
+    row(h('div.dv-seg', { role: 'group', 'aria-label': 'App' }, clients.map((x) =>
+      h('button', { type: 'button', 'aria-pressed': String(x.client === c.client), onclick: () => { S.ag.client = x.client; renderPage(); } }, x.label))),
+    h('span.dv-grow'), btn('Copy', copy, '', { 'aria-label': 'Copy the JSON for ' + c.label })),
+    h('div.dv-row.ag-file', {}, h('span.ag-k', {}, 'File'), h('span.dv-sub.dv-grow', {}, c.file)),
+    h('pre.dv-pre.ag-json', { 'aria-label': 'JSON for ' + c.label }, textJson));
+}
+
 function settingsPage() {
   const st = S.status;
   const ports = portsText(st);
@@ -2895,7 +3010,7 @@ function renderChrome() {
   if (key === chromeKey) return;
   chromeKey = key;
   $('nav').replaceChildren(...Object.entries(PAGES).map(([key, p]) =>
-    h('button.dv-nav' + (key === S.page ? '.is-active' : '') + (key === 'mail' ? '.is-mail' : key === 'databases' ? '.is-db' : ''), { type: 'button', 'aria-current': key === S.page ? 'page' : null,
+    h('button.dv-nav' + (key === S.page ? '.is-active' : '') + (key === 'mail' ? '.is-mail' : key === 'databases' ? '.is-db' : key === 'agents' ? '.is-agents' : ''), { type: 'button', 'aria-current': key === S.page ? 'page' : null,
       onclick: () => go(key) }, icon(key), h('span.dv-grow', {}, p.title),
     key === 'sites' && st ? h('span.dv-chip', {}, String(st.sites)) : key === 'php' && st ? h('span.dv-chip', {}, st.default_php) :
       key === 'mail' && st?.mail?.unread ? h('span.dv-chip', { 'aria-label': plural(st.mail.unread, 'unread message') }, String(st.mail.unread)) :
@@ -2903,6 +3018,7 @@ function renderChrome() {
       key === 'settings' && upd ? h('span.dv-navpct', { 'aria-label': 'Updating, ' + pct + '%' }, pct + '%') :
       key === 'settings' && autoUpdates(st)?.count ? h('span.dv-navdot', { title: 'Updates available', 'aria-label': 'Updates available' }) : null)));
   $('title').textContent = heading;
+  if (S.page === 'agents') $('title').append(tip(AG_MCP));
   const back = (label, run) => [h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': label, title: label, onclick: run }, icon('back'))];
   $('lead').replaceChildren(...(S.page === 'sites' && S.site ? back('Back to Sites', () => openSite(null))
     : S.page === 'mail' && S.mailSettings && st?.mail?.state === 'running' ? back('Back to Inbox', () => showMailSettings(false)) : []));
@@ -2980,6 +3096,7 @@ function go(key) {
   S.site = null;
   S.mailSettings = false;
   S.logPanel = null;
+  if (key === 'agents') S.ag.at = 0; // asked again each time the page opens
   closeMenu();
   $('page').parentElement.scrollTop = 0;
   renderChrome();

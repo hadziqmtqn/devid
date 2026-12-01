@@ -954,6 +954,7 @@ See ARCHITECTURE, "PHP runtime".
   - The (i) can be focused, and its label is the same text for screen readers.
   - Esc closes it. A redraw from polling waits until it closes.
 - **Scope:** the site detail. Other pages keep their texts until there is a reason to change them.
+- **Amended 2026-12-01 (Phase 18 M5):** the tooltip's icon is a (?) instead of an (i), on every page of the app and on the design boards that have one (Databases, New project, AI Agents), at the owner's request in a board comment ("ganti semua ikon (i) dengan (?) termasuk di semua halaman"). The (i) itself stays only where it marks a warning (a New project fact that needs attention, a failed step).
 
 ## D-056: Vite over HTTPS for Laravel sites (proposed and accepted 2026-11-22, Phase 11)
 
@@ -1475,4 +1476,9 @@ See ARCHITECTURE, "PHP runtime".
   - Agents are found on PATH with PATHEXT's extensions, so Windows needs no OS-specific code.
   - The guide's `/docs/mcp`, README, and the competitors note's Trust line ("no AI built in" plus the optional MCP server).
   - The check with the owner's own Claude Code moves to M6's rc, since `add` registers the installed `devid`, which is 0.23.0 on the M1 (`phase-18.md`, "M4 results").
-- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 and M3 done on 2026-12-01; M4 built on 2026-12-01.
+- **M5 (2026-12-01):**
+  - The owner approved the AI Agents board and its name.
+  - The app's AI Agents page, after Logs: an Allow changes switch, Add and Remove for Claude Code and Codex, and Copy for the JSON of Cursor, VS Code and Claude Desktop.
+  - It runs `devid mcp agents|add|remove` through `devid_in_shell`, the login-shell helper that `doctor` now shares, and never reads an agent's files.
+  - The try in the real app with the owner's own Claude Code comes with M6's rc (`phase-18.md`, "M5 results").
+- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 and M3 done on 2026-12-01; M4 merged on 2026-12-01; M5 built on 2026-12-01.
