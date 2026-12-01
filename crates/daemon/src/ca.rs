@@ -179,7 +179,11 @@ pub fn cacert(paths: &Paths) -> PathBuf {
 }
 
 /// D-008: PHP trusts the system bundle plus the Devid CA. Rewritten only when its content changes.
+/// Windows keeps its roots in a store, not in a bundle file; W3c gives PHP a bundle there.
 pub fn write_cacert(paths: &Paths) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
     let source =
         SYSTEM_BUNDLES.iter().find(|p| Path::new(p).is_file()).ok_or_else(|| err("no system CA bundle found"))?;
     let mut bundle = fs::read_to_string(source)?;

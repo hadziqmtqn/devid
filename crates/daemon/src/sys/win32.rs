@@ -545,3 +545,70 @@ pub fn wait_stop_event() -> u32 {
         stop = STOP.arrived.wait(stop).unwrap();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    fn socket(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("devid-pipe-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("devid.sock")
+    }
+
+    /// A line goes each way, the marker is written, and only one daemon can hold the name.
+    #[test]
+    fn a_line_each_way_and_one_listener() {
+        let sock = socket("echo");
+        let listener = Listener::bind(&sock).unwrap();
+        assert!(sock.is_file(), "the marker at the socket's path");
+        let second = Listener::bind(&sock).err().map(|e| e.kind());
+        assert_eq!(second, Some(io::ErrorKind::AddrInUse), "the first instance holds the name");
+        let server = std::thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            writer.write_all(format!("echo {line}").as_bytes()).unwrap();
+        });
+        let mut client = Stream::connect(&sock).unwrap();
+        client.write_all(b"ping\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(reply, "echo ping\n");
+        server.join().unwrap();
+        std::fs::remove_dir_all(sock.parent().unwrap()).unwrap();
+    }
+
+    /// The wake socket's timeout holds, the pipe still works after it, and a closed end reads as
+    /// the end of the stream.
+    #[test]
+    fn a_read_times_out_and_a_closed_end_reads_as_the_end() {
+        let sock = socket("timeout");
+        let listener = Listener::bind(&sock).unwrap();
+        let mut client = Stream::connect(&sock).unwrap();
+        let mut server = listener.accept().unwrap();
+        server.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut buf = [0u8; 8];
+        let started = Instant::now();
+        assert_eq!(server.read(&mut buf).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= Duration::from_millis(150), "{:?}", started.elapsed());
+        client.write_all(b"x").unwrap();
+        assert_eq!(server.read(&mut buf).unwrap(), 1, "the pipe works after a timeout");
+        drop(client);
+        assert_eq!(server.read(&mut buf).unwrap(), 0);
+        drop((server, listener));
+        std::fs::remove_dir_all(sock.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_process_runs_until_it_is_ended() {
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).spawn().unwrap();
+        assert!(alive(child.id()));
+        terminate(child.id());
+        child.wait().unwrap();
+        assert!(!alive(child.id()));
+        assert!(!alive(u32::MAX - 1), "no such process");
+    }
+}
