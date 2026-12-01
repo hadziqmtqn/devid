@@ -1,0 +1,265 @@
+//! `devid mcp` end to end (D-067): an agent's side of the pipe, against a test daemon. Both kinds
+//! of client, the read tools, and the process ending when its stdin closes or its agent dies.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+/// `devid mcp` as an agent starts it: stdin and stdout are pipes, the working folder is the
+/// project's, and HOME is a temporary folder.
+struct Agent {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<Value>,
+    next_id: u64,
+}
+
+impl Agent {
+    fn start(root: &Path, home: &Path, cwd: &Path) -> Agent {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("DEVID_HOME", home)
+            .env("HOME", root)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                // Nothing but MCP messages may reach stdout.
+                let msg: Value =
+                    serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON on stdout: {line} ({e})"));
+                if tx.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+        Agent { stdin: child.stdin.take(), child, lines, next_id: 0 }
+    }
+
+    fn send(&mut self, msg: Value) {
+        writeln!(self.stdin.as_mut().unwrap(), "{msg}").unwrap();
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let msg = self.lines.recv_timeout(Duration::from_secs(10)).expect("an answer from devid mcp");
+        assert_eq!(msg["id"], id, "{msg}");
+        msg
+    }
+
+    /// Open as a client on the handshake revisions does.
+    fn handshake(&mut self) {
+        let params = json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+        assert_eq!(self.ask("initialize", params)["result"]["protocolVersion"], "2025-11-25");
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    }
+
+    /// A tool's result.
+    fn call(&mut self, name: &str, args: Value) -> Value {
+        let msg = self.ask("tools/call", json!({"name": name, "arguments": args}));
+        msg["result"].clone()
+    }
+
+    /// Close stdin, as an agent does when it stops a server, and return how long the process took
+    /// to end.
+    fn close(&mut self) -> Duration {
+        let start = Instant::now();
+        drop(self.stdin.take());
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "devid mcp still runs 5 s after its stdin closed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        start.elapsed()
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn read_tools_for_both_kinds_of_client() {
+    let root = temp_root("devid-mcp-it");
+    let home = root.join("home");
+    let project = root.join("projects/blog");
+    let elsewhere = root.join("other/shop");
+    for dir in [project.join("public/css"), elsewhere.clone(), home.join("log")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let b84 = fake_build(&root, "8.4");
+    let daemon = start_daemon(&home);
+    assert!(devid(&home, &["php", "install", "8.4", "--from", b84.to_str().unwrap()]).status.success());
+    assert!(devid(&home, &["php", "use", "8.4"]).status.success());
+    assert!(devid(&home, &["link", "--path", project.to_str().unwrap()]).status.success());
+    let log: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    fs::write(home.join("log/test.log"), log).unwrap();
+
+    // A handshake client, working in a subfolder of the project.
+    let mut agent = Agent::start(&root, &home, &project.join("public/css"));
+    agent.handshake();
+    let tools = agent.ask("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["status", "sites", "site", "php_versions", "php_extensions", "logs", "read_log"]);
+
+    let status = agent.call("status", json!({}));
+    assert_eq!(status["isError"], false, "{status}");
+    assert_eq!(status["structuredContent"]["version"], env!("CARGO_PKG_VERSION"));
+    let text: Value = serde_json::from_str(status["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, status["structuredContent"], "the text holds the same JSON");
+
+    let site = agent.call("site", json!({}))["structuredContent"].clone();
+    assert_eq!(site["served"], true);
+    assert_eq!(site["site"]["name"], "blog");
+    assert_eq!(site["site"]["url"], format!("https://blog.test:{TEST_HTTPS_PORT}"));
+    assert_eq!(site["site"]["subdomains"], format!("https://*.blog.test:{TEST_HTTPS_PORT}"));
+    assert_eq!(site["site"]["php"], "8.4");
+    assert_eq!(agent.call("sites", json!({}))["structuredContent"]["sites"][0]["name"], "blog");
+    assert_eq!(agent.call("php_versions", json!({}))["structuredContent"]["php"][0]["version"], "8.4");
+    let ext = agent.call("php_extensions", json!({}));
+    assert_eq!(ext["isError"], false, "{ext}");
+    assert_eq!(ext["structuredContent"]["version"], "8.4", "the site's PHP");
+
+    let logs = agent.call("logs", json!({}))["structuredContent"]["logs"].clone();
+    assert!(logs.as_array().unwrap().iter().any(|l| l["name"] == "test.log"), "{logs}");
+    let log = agent.call("read_log", json!({"name": "test.log"}))["structuredContent"].clone();
+    assert_eq!(log["lines"], 200);
+    assert!(log["text"].as_str().unwrap().starts_with("line 101\n"), "{log}");
+    assert!(log["note"].is_string(), "says the start was left out");
+    let all = agent.call("read_log", json!({"name": "test.log", "lines": 1000}))["structuredContent"].clone();
+    assert_eq!(all["lines"], 300);
+    assert!(all.get("note").is_none());
+    let nameless = agent.call("read_log", json!({}));
+    assert_eq!(nameless["isError"], true, "a tool's failure, for the agent to read");
+    let unknown = agent.ask("tools/call", json!({"name": "nope"}));
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert!(agent.close() < Duration::from_secs(1));
+
+    // A 2026-07-28 client, with no handshake, in a folder Devid does not serve.
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+    let mut agent = Agent::start(&root, &home, &elsewhere);
+    let discover = agent.ask("server/discover", json!({"_meta": meta}))["result"].clone();
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(discover["supportedVersions"][0], "2026-07-28");
+    let list = agent.ask("tools/list", json!({"_meta": meta}))["result"].clone();
+    assert_eq!(list["tools"].as_array().unwrap().len(), 7);
+    let site = agent.ask("tools/call", json!({"name": "site", "_meta": meta}))["result"].clone();
+    assert_eq!(site["resultType"], "complete");
+    assert_eq!(site["structuredContent"]["served"], false);
+    assert_eq!(site["structuredContent"]["if_linked"]["host"], "shop.test");
+    drop(agent);
+    daemon.stop();
+}
+
+#[test]
+fn a_stopped_daemon_is_the_tools_failure() {
+    let root = temp_root("devid-mcp-nodaemon");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut agent = Agent::start(&root, &home, &root);
+    agent.handshake();
+    let status = agent.call("status", json!({}));
+    assert_eq!(status["isError"], true);
+    assert!(status["content"][0]["text"].as_str().unwrap().contains("daemon is not running"), "{status}");
+}
+
+#[test]
+fn ends_when_its_stdin_closes_even_during_a_call() {
+    let root = temp_root("devid-mcp-eof");
+    let home = root.join("home");
+    fs::create_dir_all(home.join("run")).unwrap();
+    let mut agent = Agent::start(&root, &home, &root);
+    agent.handshake();
+    let idle = agent.close();
+    assert!(idle < Duration::from_secs(1), "idle: {idle:?}");
+
+    // A daemon that takes the call and never answers it: the call is in flight when stdin closes.
+    let daemon = std::os::unix::net::UnixListener::bind(home.join("run/devid.sock")).unwrap();
+    let mut agent = Agent::start(&root, &home, &root);
+    agent.handshake();
+    agent.send(json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "status"}}));
+    let (_call, _) = daemon.accept().unwrap();
+    let busy = agent.close();
+    assert!(busy < Duration::from_secs(1), "with a call in flight: {busy:?}");
+}
+
+/// Whether a process exists and is not a zombie.
+fn running(pid: &str) -> bool {
+    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+#[test]
+fn ends_when_its_agent_is_killed() {
+    let root = temp_root("devid-mcp-kill");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    // A stand-in agent: a shell that holds the only write end of devid mcp's stdin, as an agent
+    // holds its pipe, and has a child of its own that got no copy of it (3>&-), as an agent's
+    // pipes are close-on-exec. Then the shell is killed with SIGKILL.
+    let script = r#"mkfifo "$2"
+"$1" mcp < "$2" &
+mcp=$!
+exec 3>"$2"
+sleep 600 3>&- &
+echo "$mcp $!"
+wait"#;
+    let mut agent = Command::new("sh")
+        .args(["-c", script, "sh", BIN, root.join("pipe").to_str().unwrap()])
+        .env("DEVID_HOME", &home)
+        .env("HOME", &root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut pids = String::new();
+    BufReader::new(agent.stdout.take().unwrap()).read_line(&mut pids).unwrap();
+    let (mcp, sleep) = pids.trim().split_once(' ').unwrap();
+    assert!(running(mcp), "devid mcp waits for its agent");
+
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    let start = Instant::now();
+    while running(mcp) {
+        assert!(start.elapsed() < Duration::from_secs(5), "devid mcp outlived its agent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = Command::new("kill").arg(sleep).status();
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
+/// MCP code reaches the daemon only through `protocol::request` and has no platform code of its
+/// own, so Phase 17's transport serves it on Windows unchanged (D-067).
+#[test]
+fn mcp_code_has_no_platform_code() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp");
+    let banned =
+        ["libc", "std::os::", "cfg(unix)", "cfg(windows)", "cfg(target_os", "UnixStream", ".socket()", "sigaction"];
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for word in banned {
+            assert!(!text.contains(word), "{} has {word:?}", path.display());
+        }
+    }
+}

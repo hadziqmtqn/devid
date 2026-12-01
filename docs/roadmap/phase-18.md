@@ -2,7 +2,7 @@
 
 > Scope: `devid mcp`, a Model Context Protocol server over stdio that coding agents (Claude Code, Codex, Cursor, VS Code, Claude Desktop) start themselves, so an agent can see a project's site, PHP, logs, databases and mail, and, only when the user allows it, change them; `devid mcp add`, which adds Devid to Claude Code and Codex with their own commands; and an AI Agents page in the app that does the same in one click (D-067)
 > Verified against: 2026-12-01 (Devid 0.23.0, main e44bf33; `protocol.rs`, `server.rs`'s accept loop and `Status`, `config.rs`, `db.rs`'s bind addresses, `paths.rs`, `commands.rs`'s login shell environment, `crates/cli/src/main.rs` and `setup.rs`'s `uninstall`, `crates/gui/src/api.rs`'s `doctor`, `crates/gui/ui/app.js`'s pages, the workspace's `Cargo.toml` files; the installed `~/.devid/bin/devid`; the web sources in "What others do" and "Sources")
-> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. Nothing is built yet; M1 is next.
+> Status: accepted 2026-12-01 (D-067): the owner put MCP in Phase 18 and settled every open point (see "Owner's answers"). Written to run beside Phase 17 (Windows) without touching its files. **M1 built 2026-12-01** on branch `phase18-m1`: `devid mcp` with the seven read tools, both protocol forms and its tests; Claude Code 2.1.332 connects to it over 2026-07-28 (see "M1 results"). A session with a model, Claude Desktop, Codex and Cursor are still to check.
 
 On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP feature for AI agents could be worked on in parallel with Windows. Claude's answer was yes, starting with a plan, kept platform-neutral so that it does not collide with the Windows work. No MCP decision existed before this one. On 2026-12-01 the owner answered the plan's questions and placed it as Phase 18.
 
@@ -149,6 +149,44 @@ On 2026-11-30, with Phase 17's plan merged, the owner asked whether an MCP featu
 5. **Output:** does a 200-line log tail fit each client's limit, and is `structuredContent` shown or ignored?
 6. **A dropped call:** when the agent quits during `new_project`, does the daemon's job finish and its progress stay readable?
 7. **Adding:** does `claude mcp add --scope user` keep the absolute path and `mcp --allow-changes` after `--`, and what do `claude` and `codex` print when an entry named `devid` already exists? Does the app's login-shell run find both on the M1?
+
+## M1 results (2026-12-01)
+
+- **Built** on branch `phase18-m1`, from main abf3367:
+  - `devid mcp [--cwd <path>]` in `crates/cli/src/mcp/`: `mod.rs` holds the stdio loop, `rpc.rs` the JSON-RPC layer for both forms, and `tools.rs` the seven read tools. `main.rs` gains one subcommand. No new dependency.
+  - **The handshake form:** `initialize` for 2024-11-05 to 2025-11-25, `ping`, and `notifications/cancelled`, whose request then gets no answer.
+  - **The 2026-07-28 form:** `server/discover`; the version in each request's `_meta`; `resultType` and the server's name in each result; error -32022 for a version Devid does not speak.
+  - **Answers:** each tool's answer is the daemon's JSON, as `structuredContent` (2025-06-18 and later) and as text. `read_log` gives the last 200 lines, at most 1000, and at most 32 KB.
+  - **In a terminal,** `devid mcp` prints how to add it to Claude Code, Codex and the JSON-configured clients, and exits.
+- **Tests:**
+  - 9 unit tests (the protocol, `site`, `php_extensions`, the log cut).
+  - 5 integration tests in `crates/cli/tests/mcp.rs`: both forms against a test daemon with all seven tools; a stopped daemon; end of file, idle and with a call held by a daemon that never answers; SIGKILL of a stand-in agent; and a check that `src/mcp/` holds no `libc`, `std::os::`, `cfg(unix)`, `UnixStream` or socket path.
+  - All pass on the M1, with clippy and fmt clean. Ubuntu CI runs them on the pull request.
+- **1. Clients:**
+  - **Claude Code 2.1.332 speaks 2026-07-28.** Its health check (`claude mcp list`) probes with `server/discover` (id `server-discover-probe-1`), then sends `tools/list` with `_meta` and no `initialize`, and reports Connected. It sends its own name and version in `_meta`, and capabilities for roots and elicitation, which this server does not use. The check ran with a throwaway `CLAUDE_CONFIG_DIR`, so the owner's `~/.claude.json` was not touched.
+  - **It starts the server in its own working folder,** the project, so `site` needs no `--cwd`.
+  - **Not checked yet:** Codex and Cursor are not installed on the M1. Claude Desktop is, but checking it means adding Devid to the owner's `claude_desktop_config.json`.
+- **2. Exit** (from a Node script that starts `devid mcp` the way Node-based agents do, `child_process.spawn` with pipes):
+  - **When stdin closes,** it exits in 1 to 3 ms, idle and with a call in flight.
+  - **When the agent is killed with SIGKILL,** it ends within about 11 ms, including the `ps` polling. The agent's other child holds no copy of the pipe (lsof), since Node opens its pipes close-on-exec; Rust's standard library does the same.
+  - **A process that keeps the pipe's write end** (in the test, a shell's child that inherited it) keeps `devid mcp` waiting, and it ends when that process ends, as any pipe stays open while it has a writer. No client checked hands its pipe on.
+  - **So no parent check:** end of file is enough, and M1 adds nothing to `platform/`.
+- **3. Cost** (release build, M1):
+  - **Idle:** 1.7 MB physical footprint (3.3 MB RSS, which counts the shared code pages), one thread, and no CPU over 10 s.
+  - **After six read calls against the owner's daemon:** 2.0 MB, still one thread. Each call's thread ends with the call.
+  - **Size:** `devid` grows from 3,388,016 to 3,454,240 bytes, 65 KB or 2%.
+- **4. Timeouts:** M1's tools answer in milliseconds. A client's limit matters for `new_project` and a first `db_start`, which come in M3, so M3 measures it against them.
+- **5. Output:**
+  - **Answers from the owner's daemon:** `sites` is 7.5 KB of JSON, and its whole line 16 KB, since the text and `structuredContent` each carry it. `status` is 2.3 KB, the others under 1 KB. A log's tail is cut at 32 KB.
+  - **Limits:** even counted twice, that stays far inside Claude Code's 25,000-token default.
+  - **Still open:** whether Claude Code hands the model the text or `structuredContent` needs a session with the model.
+- **6. A dropped call,** read from the code: the daemon runs `NewProject` on the connection's own thread (`server.rs`, `new_project`) to its end, whether or not the client is still there. Writing the reply then fails and is logged; Rust ignores SIGPIPE, so the daemon carries on. `NewProjectProgress` keeps the last job. M3 checks it end to end with `new_project`.
+- **7. Adding** (Claude Code 2.1.332, in a throwaway config):
+  - **Storage:** `claude mcp add --scope user devid -- /abs/devid mcp --allow-changes` stores `"command": "/abs/devid"` and `"args": ["mcp", "--allow-changes"]` unchanged.
+  - **The same name again** fails: "MCP server devid already exists in user config", exit 1. So `devid mcp add` removes the entry first, as planned. `claude mcp remove --scope user devid` removes it.
+  - **With `CLAUDE_CONFIG_DIR` set,** the file is `$CLAUDE_CONFIG_DIR/.claude.json` instead of `~/.claude.json`.
+  - **The login shell** (`zsh -ilc`) finds `claude` in `~/.local/bin`. Codex is not installed, so its answer waits.
+- **D-067 holds.** The 2026-07-28 form is what Claude Code speaks today, not only a later client's.
 
 ## Sources (2026-12-01)
 
