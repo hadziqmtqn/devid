@@ -447,6 +447,9 @@ fn spawn_signal_thread(state: Arc<State>) {
 pub fn run(paths: Paths) -> io::Result<()> {
     // Before any other thread exists, so that only the signal thread gets them.
     sys::block_stop_signals();
+    if let Err(e) = sys::contain_children() {
+        eprintln!("devid: services may outlive the daemon: {e}");
+    }
     let mut config = Config::load_or_create(&paths.config())?;
     // D-042: projects added while the daemon was stopped.
     let moved = sites::spread_ports(&config.clone(), &mut config, ports::in_use);
@@ -540,8 +543,9 @@ pub fn run(paths: Paths) -> io::Result<()> {
 /// Bind the socket, refusing to start twice and cleaning up a stale socket file.
 fn bind(paths: &Paths) -> io::Result<Listener> {
     let sock = paths.socket();
-    // macOS limits unix socket paths to 104 bytes (sun_path); say so instead of "SUN_LEN".
-    if sock.as_os_str().len() >= 104 {
+    // macOS limits unix socket paths to 104 bytes (sun_path); say so instead of "SUN_LEN". Windows'
+    // pipe takes its name from a hash of the path.
+    if cfg!(unix) && sock.as_os_str().len() >= 104 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("socket path {} is too long for a unix socket; use a shorter DEVID_HOME", sock.display()),

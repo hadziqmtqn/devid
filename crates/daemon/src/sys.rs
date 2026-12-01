@@ -2,10 +2,12 @@
 //! and processes, how a child starts, the daemon's socket, file modes and links, the account's
 //! home and login shell, and curl. Each has a Unix side and a Windows side.
 //!
-//! Phase 17 brings Windows in steps (docs/roadmap/phase-17.md). From W3a the Windows side builds,
-//! but what needs Windows' own API is still missing there: process control and the named pipe come
-//! in W3b. Until then `Listener` and `Stream` answer `Unsupported` on Windows, so no daemon runs
-//! there.
+//! Phase 17 brings Windows in steps (docs/roadmap/phase-17.md). From W3b the daemon runs there: its
+//! API is a named pipe, and a job object holds its children (`win32`). User commands' own jobs and
+//! each server's stop command come next; until then a stop ends a process at once.
+
+#[cfg(windows)]
+mod win32;
 
 use std::{
     ffi::OsString,
@@ -20,8 +22,7 @@ pub type Signal = libc::c_int;
 #[cfg(unix)]
 pub use libc::{SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGTERM, SIGUSR1};
 
-/// Windows has no signals. The numbers only say which stop or reload a caller means; from W3b each
-/// server stops with its own command.
+/// Windows has no signals. The numbers only say which stop or reload a caller means.
 #[cfg(windows)]
 pub type Signal = i32;
 #[cfg(windows)]
@@ -46,9 +47,14 @@ pub fn signal(pid: i32, sig: Signal) {
     }
 }
 
-/// W3b.
+/// A detached process on Windows gets no Ctrl+C, so a stop ends it at once. A reload is not a
+/// signal there.
 #[cfg(windows)]
-pub fn signal(_pid: i32, _sig: Signal) {}
+pub fn signal(pid: i32, sig: Signal) {
+    if pid > 0 && matches!(sig, SIGINT | SIGQUIT | SIGTERM | SIGKILL) {
+        win32::terminate(pid as u32);
+    }
+}
 
 /// Whether process `pid` exists.
 #[cfg(unix)]
@@ -57,10 +63,23 @@ pub fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// W3b.
 #[cfg(windows)]
-pub fn alive(_pid: i32) -> bool {
-    false
+pub fn alive(pid: i32) -> bool {
+    pid > 0 && win32::alive(pid as u32)
+}
+
+/// Makes every child of this process end with it, even when it is killed. Unix needs nothing: the
+/// daemon stops its children itself, and an orphan from a killed daemon is stopped at the next
+/// start (`supervisor::kill_orphan`).
+#[cfg(unix)]
+pub fn contain_children() -> io::Result<()> {
+    Ok(())
+}
+
+/// A job object that ends its processes when the daemon's handle to it closes (D-066).
+#[cfg(windows)]
+pub fn contain_children() -> io::Result<()> {
+    win32::contain_children()
 }
 
 /// Sends `sig` to every process of group `pgid`.
@@ -249,9 +268,12 @@ pub fn block_stop_signals() {
     }
 }
 
-/// W3b: the logon task stops the daemon.
+/// Ctrl+C, Ctrl+Break, the console closing, log-off and shutdown, from a console. Started by the
+/// logon task, the daemon has none, and the system ends it with its job.
 #[cfg(windows)]
-pub fn block_stop_signals() {}
+pub fn block_stop_signals() {
+    win32::catch_stop_events();
+}
 
 /// Waits for a stop signal and returns it; None if waiting failed.
 #[cfg(unix)]
@@ -262,73 +284,23 @@ pub fn wait_stop_signal() -> Option<Signal> {
     (unsafe { libc::sigwait(&set, &mut sig) } == 0).then_some(sig)
 }
 
-/// W3b.
+/// A console event, named by the signal that means the same on Unix.
 #[cfg(windows)]
 pub fn wait_stop_signal() -> Option<Signal> {
-    None
+    Some(match win32::wait_stop_event() {
+        win32::CTRL_C_EVENT => SIGINT,
+        win32::CTRL_CLOSE_EVENT => SIGHUP,
+        _ => SIGTERM,
+    })
 }
 
-/// The daemon's API (D-012) and the wake socket (D-054): Unix sockets on macOS and Linux.
+/// The daemon's API (D-012) and the wake socket (D-054): Unix sockets on macOS and Linux, a named
+/// pipe on Windows, which only the user can open (D-066).
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 
 #[cfg(windows)]
-pub use pipe::{Listener, Stream};
-
-/// W3b: a named pipe that only the user can open, in place of the daemon's socket (D-066). Until
-/// then both ends answer `Unsupported`.
-#[cfg(windows)]
-mod pipe {
-    use std::{io, path::Path, time::Duration};
-
-    fn not_yet() -> io::Error {
-        io::Error::new(io::ErrorKind::Unsupported, "Devid's daemon does not run on Windows yet (Phase 17)")
-    }
-
-    pub struct Listener(());
-
-    pub struct Stream(());
-
-    impl Listener {
-        pub fn bind(_path: impl AsRef<Path>) -> io::Result<Self> {
-            Err(not_yet())
-        }
-
-        pub fn incoming(&self) -> std::iter::Empty<io::Result<Stream>> {
-            std::iter::empty()
-        }
-    }
-
-    impl Stream {
-        pub fn connect(_path: impl AsRef<Path>) -> io::Result<Self> {
-            Err(not_yet())
-        }
-
-        pub fn try_clone(&self) -> io::Result<Self> {
-            Err(not_yet())
-        }
-
-        pub fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
-            Err(not_yet())
-        }
-    }
-
-    impl io::Read for Stream {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            Err(not_yet())
-        }
-    }
-
-    impl io::Write for Stream {
-        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-            Err(not_yet())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Err(not_yet())
-        }
-    }
-}
+pub use win32::{Listener, Stream};
 
 /// Sets a file's permission bits, such as 0o600 for a private key.
 #[cfg(unix)]
