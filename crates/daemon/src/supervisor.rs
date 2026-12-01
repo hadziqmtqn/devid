@@ -1,6 +1,7 @@
 //! Keeps child services (php-fpm masters, the web server, Mailpit, databases) alive, restarting them
 //! if they die.
 
+use crate::sys::{self, Signal};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -40,7 +41,7 @@ pub struct Spec {
     /// Graceful stop: SIGQUIT for php-fpm and nginx, SIGTERM for Caddy, Apache, Mailpit, MySQL and
     /// MongoDB (SIGQUIT makes Caddy quit abruptly and is not handled by Apache), SIGINT for
     /// PostgreSQL (its fast shutdown).
-    pub stop_signal: libc::c_int,
+    pub stop_signal: Signal,
     /// How long a stop may take before SIGKILL: `STOP_TIMEOUT`, or longer for a database to flush
     /// (D-061).
     pub stop_timeout: Duration,
@@ -131,11 +132,11 @@ impl Supervisor {
 
     /// Send a signal to a running service, e.g. SIGHUP for an nginx config reload.
     /// Returns false if it is not running.
-    pub fn signal(&self, name: &str, sig: libc::c_int) -> bool {
+    pub fn signal(&self, name: &str, sig: Signal) -> bool {
         let slots = self.slots.lock().unwrap();
         match slots.get(name).map(|s| s.pid.load(Ordering::SeqCst)) {
             Some(pid) if pid != 0 => {
-                signal(pid as i32, sig);
+                sys::signal(pid as i32, sig);
                 true
             }
             _ => false,
@@ -248,7 +249,6 @@ fn wait_ready(slot: &Slot, child: &mut Child) -> io::Result<ExitStatus> {
 }
 
 fn start(spec: &Spec) -> io::Result<Child> {
-    use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args).stdin(Stdio::null());
     for (key, value) in &spec.env {
@@ -261,42 +261,8 @@ fn start(spec: &Spec) -> io::Result<Child> {
         let file = fs::OpenOptions::new().create(true).append(true).open(log)?;
         cmd.stdout(file.try_clone()?).stderr(file);
     }
-    // The daemon blocks its stop signals (server.rs) and children inherit the mask; without this
-    // nginx would never see SIGHUP (reload) and php-fpm/nginx would ignore launchd's SIGTERM.
-    // SAFETY: runs between fork and exec; sigemptyset/pthread_sigmask are async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            let mut empty: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut empty);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    keep_no_fds(&mut cmd);
+    sys::service_child(&mut cmd);
     cmd.spawn()
-}
-
-/// Makes a long-lived child drop all of the daemon's file descriptors at exec. On macOS, std
-/// marks a new pipe or socket close-on-exec only after creating it, so a child forked by another
-/// thread in between inherits it. If that is another spawn's exec-status pipe, that spawn() blocks
-/// for as long as the child lives: php-fpm 8.4 ran for days while its slot said "starting".
-pub(crate) fn keep_no_fds(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // Read before fork. launchd gives the daemon 256; a shell may allow 60,000, and sweeping
-    // that many would cost about 45 ms per child.
-    // shortcut: fds above 4096 stay inheritable; fine while the daemon holds a few dozen.
-    // SAFETY: getdtablesize has no preconditions.
-    let limit = unsafe { libc::getdtablesize() }.min(4096);
-    // SAFETY: runs between fork and exec, where fcntl is async-signal-safe; it only sets a flag
-    // on fds this process holds.
-    unsafe {
-        cmd.pre_exec(move || {
-            for fd in 3..limit {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            Ok(())
-        });
-    }
 }
 
 /// The pid on a pid file's first line.
@@ -332,17 +298,17 @@ fn kill_orphan(spec: &Spec) {
     let Some(pid) = fs::read_to_string(&spec.pid_file).ok().and_then(|s| first_pid(&s)) else {
         return;
     };
-    if pid > 0 && alive(pid) && runs_program(pid, spec) {
-        signal(pid, spec.stop_signal);
+    if pid > 0 && sys::alive(pid) && runs_program(pid, spec) {
+        sys::signal(pid, spec.stop_signal);
         let deadline = Instant::now() + spec.stop_timeout;
-        while alive(pid) && Instant::now() < deadline {
+        while sys::alive(pid) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
         }
-        if alive(pid) {
+        if sys::alive(pid) {
             eprintln!("devid: an earlier {} (pid {pid}) did not stop; killing it", spec.program.display());
-            signal(pid, libc::SIGKILL);
+            sys::signal(pid, sys::SIGKILL);
             let deadline = Instant::now() + Duration::from_secs(2);
-            while alive(pid) && Instant::now() < deadline {
+            while sys::alive(pid) && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
             }
         }
@@ -373,9 +339,9 @@ fn stop_slot(slot: &Slot) {
         if pid != 0 {
             if start.elapsed() >= timeout {
                 eprintln!("devid: pid {pid} ignored its stop signal for {timeout:?}; killing it");
-                signal(pid, libc::SIGKILL);
+                sys::signal(pid, sys::SIGKILL);
             } else if last_quit.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-                signal(pid, slot.spec.stop_signal);
+                sys::signal(pid, slot.spec.stop_signal);
                 last_quit = Some(Instant::now());
             }
         }
@@ -384,23 +350,14 @@ fn stop_slot(slot: &Slot) {
     let _ = handle.join();
 }
 
-fn signal(pid: i32, sig: libc::c_int) {
-    // SAFETY: kill(2) has no memory-safety preconditions.
-    unsafe {
-        libc::kill(pid, sig);
-    }
-}
-
-fn alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::{io::Read, net::TcpListener, os::fd::FromRawFd, sync::mpsc};
 
+    // The services here are shell scripts; Windows runs these tests from W3b.
+    #[cfg(unix)]
     fn sh(script: &str) -> Spec {
         Spec {
             program: "/bin/sh".into(),
@@ -409,7 +366,7 @@ mod tests {
             pid_file: PathBuf::new(),
             write_pid: false,
             comm: "sh",
-            stop_signal: libc::SIGTERM,
+            stop_signal: sys::SIGTERM,
             stop_timeout: STOP_TIMEOUT,
             log: None,
             ready_port: None,
@@ -418,6 +375,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !cond() {
@@ -429,6 +387,7 @@ mod tests {
     /// A pipe that another thread has not yet marked close-on-exec must not stay open in a
     /// service. When it did, that thread's spawn() never returned, and php-fpm 8.4 ran for days
     /// while its slot still said "starting".
+    #[cfg(unix)]
     #[test]
     fn a_service_keeps_none_of_the_daemons_fds() {
         let mut fds = [0; 2];
@@ -452,6 +411,7 @@ mod tests {
 
     /// D-061: a database counts as starting until its port answers, and what it prints goes to its
     /// own log.
+    #[cfg(unix)]
     #[test]
     fn ready_once_the_port_answers_and_output_goes_to_its_log() {
         let dir = std::env::temp_dir().join(format!("devid-supervisor-{}", std::process::id()));
@@ -482,6 +442,7 @@ mod tests {
 
     /// PostgreSQL answers on its port while it still starts up and turns connections away; it
     /// counts as starting until its postmaster.pid names it and says `ready`.
+    #[cfg(unix)]
     #[test]
     fn a_postgresql_server_counts_as_starting_until_its_pid_file_says_ready() {
         let dir = std::env::temp_dir().join(format!("devid-supervisor-pg-{}", std::process::id()));
@@ -517,6 +478,7 @@ mod tests {
 
     /// A service that ignores its stop signal is killed after its own stop timeout, and `state`
     /// answers while it stops.
+    #[cfg(unix)]
     #[test]
     fn a_stop_ends_in_sigkill_after_the_specs_timeout_without_blocking_state() {
         let mut spec = sh("trap '' TERM; while :; do sleep 0.1; done");
@@ -537,10 +499,15 @@ mod tests {
     }
 
     #[test]
-    fn the_orphan_check_reads_the_first_line_and_the_program() {
+    fn the_orphan_check_reads_the_first_line() {
         assert_eq!(first_pid("4242\n/data\n1700000000\n"), Some(4242), "PostgreSQL's postmaster.pid");
         assert_eq!(first_pid(" 17 \n"), Some(17));
         assert_eq!(first_pid("not a pid"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_orphan_check_reads_the_program() {
         let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
         let mut spec = sh("");
         spec.program = "/bin/sleep".into();

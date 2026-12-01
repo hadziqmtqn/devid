@@ -10,12 +10,12 @@ use crate::{
     php,
     sites::{Mode, Site},
     supervisor::Spec,
+    sys::symlink,
     webserver::NO_SITE,
 };
 use std::{
     fmt::Write as _,
     fs, io,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -337,7 +337,7 @@ pub fn spec(paths: &Paths) -> Spec {
         write_pid: false,
         comm: "httpd",
         // SIGTERM stops Apache and its children; it does not handle SIGQUIT.
-        stop_signal: libc::SIGTERM,
+        stop_signal: crate::sys::SIGTERM,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

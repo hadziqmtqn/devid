@@ -7,6 +7,7 @@ use crate::{
     ca, install,
     paths::Paths,
     sites::{self, Site, ViteTls},
+    sys::{self, group_alive},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,10 +15,6 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::{
-        ffi::OsStringExt,
-        process::{CommandExt, ExitStatusExt},
-    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -153,22 +150,7 @@ impl Commands {
         let mut cmd = Command::new(shell);
         cmd.arg("-c").arg(run).current_dir(dir).env_clear().envs(env).envs(vars.iter().cloned()).stdin(Stdio::null());
         cmd.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
-        // SAFETY: runs between fork and exec; setsid, sigemptyset and pthread_sigmask are
-        // async-signal-safe.
-        unsafe {
-            cmd.pre_exec(|| {
-                // Its own session and process group, so stop reaches npm, node, cargo and the app.
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                // The daemon blocks its stop signals (server.rs); a command must get Ctrl+C's SIGINT.
-                let mut empty: libc::sigset_t = std::mem::zeroed();
-                libc::sigemptyset(&mut empty);
-                libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
-                Ok(())
-            });
-        }
-        crate::supervisor::keep_no_fds(&mut cmd);
+        sys::command_child(&mut cmd);
         let child = cmd.spawn().map_err(|e| format!("could not start {run:?}: {e}"))?;
         let pgid = child.id() as i32;
         let pid_file = self.pid_file(site, name);
@@ -310,7 +292,7 @@ fn watch(mut child: Child, run: &Run, log: &Path, pid_file: &Path) {
         }
         thread::sleep(Duration::from_secs(1));
     };
-    let (code, signal) = (status.and_then(|s| s.code()), status.and_then(|s| s.signal()));
+    let (code, signal) = (status.and_then(|s| s.code()), status.as_ref().and_then(sys::exit_signal));
     *run.exit.lock().unwrap() = Some(json!({"code": code, "signal": signal, "at": now()}));
     if !group_alive(run.pgid) {
         remove_pid_file(pid_file, run.pgid);
@@ -340,31 +322,25 @@ fn remove_pid_file(path: &Path, pgid: i32) {
     }
 }
 
-fn group_alive(pgid: i32) -> bool {
-    // SAFETY: kill(2) with signal 0 only checks that the group has a process we may signal.
-    unsafe { libc::kill(-pgid, 0) == 0 }
-}
-
 /// Stop process groups the way Ctrl+C does, then harder: SIGINT, SIGTERM after 5 s, SIGKILL after
 /// 10 s. Returns when no process of any group is left (or 2 s after SIGKILL).
 pub fn stop_groups(groups: &[i32]) {
     let send = |sig| {
         for &g in groups {
-            // SAFETY: killpg(2) has no memory-safety preconditions.
-            unsafe { libc::killpg(g, sig) };
+            sys::signal_group(g, sig);
         }
     };
-    send(libc::SIGINT);
+    send(sys::SIGINT);
     let start = Instant::now();
     let (mut term, mut kill) = (false, false);
     while groups.iter().any(|&g| group_alive(g)) {
         let waited = start.elapsed();
         if !term && waited >= Duration::from_secs(5) {
-            send(libc::SIGTERM);
+            send(sys::SIGTERM);
             term = true;
         }
         if !kill && waited >= Duration::from_secs(10) {
-            send(libc::SIGKILL);
+            send(sys::SIGKILL);
             kill = true;
         }
         if waited >= Duration::from_secs(12) {
@@ -400,8 +376,7 @@ fn login_env(shell: &Path) -> Result<Env, String> {
     let out = match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(out) => out.map_err(|e| e.to_string())?,
         Err(_) => {
-            // SAFETY: kill(2) has no memory-safety preconditions.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            sys::signal(pid, sys::SIGKILL);
             return Err(format!("{} -l took longer than 10 s", shell.display()));
         }
     };
@@ -413,7 +388,7 @@ fn login_env(shell: &Path) -> Result<Env, String> {
         .split(|b| *b == 0)
         .filter_map(|kv| {
             let eq = kv.iter().position(|b| *b == b'=')?;
-            Some((OsString::from_vec(kv[..eq].to_vec()), OsString::from_vec(kv[eq + 1..].to_vec())))
+            Some((sys::os_string_from_bytes(kv[..eq].to_vec()), sys::os_string_from_bytes(kv[eq + 1..].to_vec())))
         })
         .collect())
 }

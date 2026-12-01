@@ -1,18 +1,22 @@
-//! Everything that differs between macOS and Linux (D-013, D-057), behind one set of functions:
-//! the root step's actions and status, the login service, the shell startup files, the arch key
-//! of the runtime manifest, on-demand's open-connection check, the browser trust step that runs as
-//! the user, and the programs that open a URL or copy text. Nothing else branches on the OS.
+//! Everything that differs between macOS, Linux and Windows (D-013, D-057, D-066), behind one set
+//! of functions: the root step's actions and status, the login service, the shell startup files,
+//! the arch key of the runtime manifest, on-demand's open-connection check, the browser trust step
+//! that runs as the user, and the programs that open a URL or copy text. Apart from the few calls
+//! in `sys`, nothing else branches on the OS.
 //!
-//! Both implementations compile on both systems, so each one's generated files and action lists
+//! Every implementation compiles on every system, so each one's generated files and action lists
 //! are tested on the owner's Mac and on CI alike; only the calls into the OS are behind `cfg`.
 
 pub mod linux;
 pub mod macos;
+pub mod windows;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use linux as os;
 #[cfg(target_os = "macos")]
 use macos as os;
+#[cfg(windows)]
+use windows as os;
 
 pub use os::{
     COPY_COMMANDS, DESKTOP_APP, DEVID_ASSET, NAME, OPEN_COMMAND, REDIRECT_FIX, SERVICE, arch_key, browser_trust,
@@ -53,6 +57,7 @@ pub(crate) mod tests {
     }
 
     /// `established` sees a connection this test process holds, and only while it is open.
+    #[cfg(unix)]
     pub fn sees_an_open_connection(established: fn(i32, u16) -> bool) {
         use std::net::{TcpListener, TcpStream};
         // SAFETY: getpgrp(2) has no preconditions.

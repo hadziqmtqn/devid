@@ -200,7 +200,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
         pid_file: pid_file(paths, version),
         write_pid: false,
         comm: "php-fpm",
-        stop_signal: libc::SIGQUIT,
+        stop_signal: crate::sys::SIGQUIT,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

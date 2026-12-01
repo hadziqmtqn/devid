@@ -1,6 +1,8 @@
 //! Phase 5 R4: `devid self-update` and install.sh against a local `file://` release (fake devid
 //! binary, real checksums): self-update reads GitHub's Latest (`latest/`, D-038), install.sh the
 //! rolling `devid-latest/`.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

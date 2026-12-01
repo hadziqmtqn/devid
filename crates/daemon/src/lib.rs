@@ -1,4 +1,5 @@
-//! Devid daemon: owns all state and behaviour; clients talk to it over a unix socket (D-012).
+//! Devid daemon: owns all state and behaviour; clients talk to it over a unix socket (D-012), or
+//! on Windows a named pipe (D-066).
 
 pub mod apache;
 pub mod ca;
@@ -24,6 +25,7 @@ pub mod releases;
 pub mod server;
 pub mod sites;
 pub mod supervisor;
+pub mod sys;
 pub mod webserver;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

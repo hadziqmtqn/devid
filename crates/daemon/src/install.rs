@@ -2,11 +2,12 @@
 //! shell's startup files, and composer.phar. The login service that keeps the daemon running (a
 //! LaunchAgent or a systemd user unit) is in platform/, the root step in helper.rs.
 
-use crate::paths::{Paths, user_home};
+use crate::{
+    paths::{Paths, user_home},
+    sys,
+};
 use std::{
-    ffi::CStr,
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -132,20 +133,7 @@ fn login_shell() -> String {
     if let Some(shell) = std::env::var("DEVID_LOGIN_SHELL").ok().filter(|s| !s.is_empty()) {
         return shell;
     }
-    let mut buf = vec![0 as libc::c_char; 4096];
-    // SAFETY: getpwuid_r (thread-safe, the daemon has threads) fills `pw` with strings that point
-    // into `buf`, which outlives the read; `found` is null when there is no record.
-    let shell = unsafe {
-        let mut pw: libc::passwd = std::mem::zeroed();
-        let mut found: *mut libc::passwd = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found);
-        if rc != 0 || found.is_null() || pw.pw_shell.is_null() {
-            None
-        } else {
-            Some(CStr::from_ptr(pw.pw_shell).to_string_lossy().into_owned())
-        }
-    };
-    shell.filter(|s| !s.is_empty()).or_else(|| std::env::var("SHELL").ok()).unwrap_or_default()
+    sys::login_shell().filter(|s| !s.is_empty()).or_else(|| std::env::var("SHELL").ok()).unwrap_or_default()
 }
 
 /// The startup files that put `~/.devid/bin` on PATH (D-053) for the login shell.
@@ -265,7 +253,7 @@ pub fn install_binary(paths: &Paths) -> io::Result<()> {
     if fs::canonicalize(&current).ok() != fs::canonicalize(&target).ok() {
         let tmp = target.with_extension("new");
         fs::copy(&current, &tmp)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        sys::set_mode(&tmp, 0o755)?;
         fs::rename(tmp, &target)?;
     }
     for shim in SHIMS {
@@ -313,8 +301,7 @@ pub fn ensure_composer(paths: &Paths) -> io::Result<bool> {
     fs::create_dir_all(target.parent().expect("phar has a parent"))?;
     let tmp = target.with_extension("download");
     let fetch = |url: &str, out: &Path| -> io::Result<()> {
-        let status =
-            Command::new("/usr/bin/curl").args(["-fsSL", "--proto", "=https", "-o"]).arg(out).arg(url).status()?;
+        let status = Command::new(sys::curl()).args(["-fsSL", "--proto", "=https", "-o"]).arg(out).arg(url).status()?;
         if status.success() { Ok(()) } else { Err(err(format!("download failed: {url}"))) }
     };
     fetch(COMPOSER_URL, &tmp)?;
@@ -356,7 +343,7 @@ pub fn ensure_wp_cli(paths: &Paths) -> io::Result<Option<String>> {
 
 /// The tag that a GitHub `releases/latest` page redirects to, read without following it.
 fn latest_tag(page: &str) -> io::Result<String> {
-    let out = Command::new("/usr/bin/curl")
+    let out = Command::new(sys::curl())
         .args(["-fsS", "--proto", "=https", "-o", "/dev/null", "-w", "%{redirect_url}", page])
         .output()?;
     match release_tag(&String::from_utf8_lossy(&out.stdout)) {
@@ -375,13 +362,13 @@ fn release_tag(url: &str) -> Option<String> {
 }
 
 fn curl_to(url: &str, out: &Path) -> io::Result<()> {
-    let status = Command::new("/usr/bin/curl").args(["-fsSL", "--proto", "=https", "-o"]).arg(out).arg(url).status()?;
+    let status = Command::new(sys::curl()).args(["-fsSL", "--proto", "=https", "-o"]).arg(out).arg(url).status()?;
     if status.success() { Ok(()) } else { Err(err(format!("download failed: {url}"))) }
 }
 
 /// A small text download (a checksum, a release's JSON).
 pub fn curl_text(url: &str) -> io::Result<String> {
-    let out = Command::new("/usr/bin/curl").args(["-fsSL", "--proto", "=https", url]).output()?;
+    let out = Command::new(sys::curl()).args(["-fsSL", "--proto", "=https", url]).output()?;
     if !out.status.success() {
         return Err(err(format!("download failed: {url}")));
     }
@@ -403,6 +390,7 @@ mod tests {
         assert_eq!(tag("https://github.com/wp-cli/wp-cli/releases/tag/v2.12.0/../../x"), None, "only a version");
     }
 
+    #[cfg(unix)]
     #[test]
     fn shims_are_hard_links_to_the_installed_binary() {
         use std::os::unix::fs::MetadataExt;

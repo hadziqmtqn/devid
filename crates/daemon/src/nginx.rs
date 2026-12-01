@@ -426,7 +426,7 @@ pub fn spec(paths: &Paths) -> Spec {
         pid_file: pid_file(paths),
         write_pid: false,
         comm: "nginx",
-        stop_signal: libc::SIGQUIT,
+        stop_signal: crate::sys::SIGQUIT,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

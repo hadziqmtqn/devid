@@ -10,7 +10,6 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -298,7 +297,7 @@ pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
         }
         return Err(e);
     }
-    fs::set_permissions(&d, fs::Permissions::from_mode(0o700))
+    crate::sys::set_mode(&d, 0o700)
 }
 
 fn run(cmd: &mut Command, what: &str) -> io::Result<()> {
@@ -330,7 +329,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
     let run_dir = paths.run_dir();
     let log = log(paths, engine);
     let mut env: Vec<(String, OsString)> = Vec::new();
-    let (args, pid_file, stop_signal): (Vec<OsString>, PathBuf, libc::c_int) = match engine {
+    let (args, pid_file, stop_signal): (Vec<OsString>, PathBuf, crate::sys::Signal) = match engine {
         Engine::Mysql => {
             let pid = run_dir.join("mysql.pid");
             let args = vec![
@@ -346,7 +345,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
                 format!("--log-error={}", log.display()).into(),
                 format!("--pid-file={}", pid.display()).into(),
             ];
-            (args, pid, libc::SIGTERM)
+            (args, pid, crate::sys::SIGTERM)
         }
         Engine::Postgresql => {
             let socket_dir = if sockets { run_dir.display().to_string() } else { String::new() };
@@ -365,7 +364,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
                 "max_connections=50".into(),
             ];
             // PostgreSQL's own pid file; its first line is the postmaster's pid.
-            (args, d.join("postmaster.pid"), libc::SIGINT)
+            (args, d.join("postmaster.pid"), crate::sys::SIGINT)
         }
         Engine::Mongodb => {
             let pid = run_dir.join("mongod.pid");
@@ -397,7 +396,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
             if cfg!(target_os = "linux") {
                 env.push(("LD_LIBRARY_PATH".into(), dir(paths, engine, series).join("lib").into()));
             }
-            (args, pid, libc::SIGTERM)
+            (args, pid, crate::sys::SIGTERM)
         }
     };
     Spec {
@@ -480,7 +479,7 @@ fn write_accounts(path: &Path, accounts: &Accounts) -> io::Result<()> {
     );
     let tmp = path.with_extension("toml.tmp");
     let _ = fs::remove_file(&tmp);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut file = crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
     file.write_all(text.as_bytes())?;
     drop(file);
     fs::rename(tmp, path)
@@ -608,7 +607,7 @@ pub fn pg_host(paths: &Paths, port: u16) -> String {
 fn mongo_script(paths: &Paths, port: u16, js: &str) -> io::Result<String> {
     let script = paths.run_dir().join(format!("mongosh-{}.js", std::process::id()));
     let _ = fs::remove_file(&script);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&script)?;
+    let mut file = crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&script)?;
     file.write_all(js.as_bytes())?;
     drop(file);
     let mut cmd = Command::new(mongosh(paths));
@@ -673,7 +672,8 @@ impl<'a> Admin<'a> {
             Engine::Mysql => {
                 let cnf = self.paths.run_dir().join(format!("mysql-devid-{}.cnf", std::process::id()));
                 let _ = fs::remove_file(&cnf);
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&cnf)?;
+                let mut file =
+                    crate::sys::owner_only(fs::OpenOptions::new().write(true).create_new(true)).open(&cnf)?;
                 write!(file, "[client]\nuser=devid\npassword={}\n", self.accounts()?.devid)?;
                 drop(file);
                 let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, "mysql"));
@@ -1062,7 +1062,7 @@ mod tests {
         assert_eq!(a[0], "--no-defaults", "MySQL reads no my.cnf of the system's");
         assert_eq!(
             (mysql.stop_signal, mysql.ready_port, mysql.stop_timeout),
-            (libc::SIGTERM, Some(3307), STOP_TIMEOUT)
+            (crate::sys::SIGTERM, Some(3307), STOP_TIMEOUT)
         );
         assert_eq!(mysql.log, Some(PathBuf::from("/h/.devid/log/mysql.log")));
 
@@ -1071,7 +1071,7 @@ mod tests {
         assert!(a.contains("-D /h/.devid/data/postgresql-18 -p 5433 -c listen_addresses=127.0.0.1"), "{a}");
         assert!(a.contains("unix_socket_directories=/h/.devid/run") && a.contains("shared_buffers=32MB"), "{a}");
         assert_eq!(pg.pid_file, PathBuf::from("/h/.devid/data/postgresql-18/postmaster.pid"));
-        assert_eq!(pg.stop_signal, libc::SIGINT, "PostgreSQL's fast shutdown");
+        assert_eq!(pg.stop_signal, crate::sys::SIGINT, "PostgreSQL's fast shutdown");
         assert!(pg.ready_in_pid_file && !mysql.ready_in_pid_file, "only PostgreSQL waits for its pid file");
 
         let mongo = spec(&p, Engine::Mongodb, "8.0", 27017);
@@ -1237,7 +1237,8 @@ mod tests {
         let root = Account { password: "b".into(), database: Some("admin".into()) };
         let accounts = Accounts { devid: "a".into(), users: BTreeMap::from([("root".into(), root)]) };
         write_accounts(&file, &accounts).unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
         assert_eq!(read_accounts(&p, Engine::Mongodb, "8.0"), Some(accounts));
         assert!(fs::read_to_string(&file).unwrap().starts_with("# Devid (D-061)"));
         fs::remove_dir_all(&home).unwrap();

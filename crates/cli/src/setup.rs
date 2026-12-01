@@ -551,7 +551,7 @@ pub fn self_update(paths: &Paths, check: bool, no_sudo: bool) -> Result<(), Stri
         let _ = std::fs::remove_file(&bin);
         return Err(format!("checksum mismatch for {asset}; not installed"));
     }
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+    devid_daemon::sys::set_mode(&bin, 0o755).map_err(|e| e.to_string())?;
     // The new binary installs itself (copy to ~/.devid/bin, restart of the login service); same steps
     // as setup.
     releases::self_update_step(paths, &serde_json::json!({"to": latest, "step": "install"}), false);
@@ -584,6 +584,8 @@ mod tests {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         fs::write(dir.join("config.toml"), "").unwrap();
+        // A link goes, not what it points to. Windows makes one only in Developer Mode.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("php"), dir.join("php-link")).unwrap();
         super::delete_all_but(&dir, Some(&dir.join("data")));
         let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();

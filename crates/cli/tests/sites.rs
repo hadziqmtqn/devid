@@ -1,4 +1,6 @@
 //! Sites end to end: park, link, isolate, nginx config + reload, and rollback on a rejected config.
+// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+#![cfg(unix)]
 
 mod common;
 

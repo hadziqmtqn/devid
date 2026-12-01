@@ -1,7 +1,7 @@
 //! The Devid local CA and per-site certificates (D-008, risk 3). Nothing here touches the system
 //! trust store; trusting the CA is a separate, explicit step (M5 helper).
 
-use crate::paths::Paths;
+use crate::{paths::Paths, sys};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, SerialNumber,
@@ -9,7 +9,6 @@ use rcgen::{
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -84,9 +83,9 @@ fn serial() -> SerialNumber {
 fn write_secret(path: &Path, pem: &str) -> io::Result<()> {
     fs::create_dir_all(path.parent().expect("key has a parent"))?;
     let tmp = path.with_extension("tmp");
-    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut file = sys::owner_only(fs::OpenOptions::new().write(true).create(true).truncate(true)).open(&tmp)?;
     file.write_all(pem.as_bytes())?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    sys::set_mode(&tmp, 0o600)?;
     fs::rename(tmp, path)
 }
 
@@ -210,12 +209,16 @@ mod tests {
 
         assert!(ensure_ca(&paths, "test").unwrap(), "created on first call");
         assert!(!ensure_ca(&paths, "test").unwrap(), "kept on the next call");
-        let mode = fs::metadata(ca_key(&paths)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "CA key is private");
+        #[cfg(unix)]
+        let mode =
+            |path: PathBuf| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path).unwrap().permissions()) & 0o777;
+        #[cfg(unix)]
+        assert_eq!(mode(ca_key(&paths)), 0o600, "CA key is private");
 
         assert!(ensure_site_cert(&paths, "blog.test").unwrap());
         assert!(!ensure_site_cert(&paths, "blog.test").unwrap(), "not reissued while valid");
-        assert_eq!(fs::metadata(site_key(&paths, "blog.test")).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(mode(site_key(&paths, "blog.test")), 0o600);
 
         // An independent verifier: the leaf chains to the CA and is valid for its host and TLS servers.
         let out = Command::new("openssl")

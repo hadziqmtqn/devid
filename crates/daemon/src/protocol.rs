@@ -386,7 +386,7 @@ pub enum Request {
 pub fn request(paths: &crate::paths::Paths, req: &Request) -> Result<serde_json::Value, String> {
     use std::io::{BufRead, BufReader, Write};
     let sock = paths.socket();
-    let mut stream = std::os::unix::net::UnixStream::connect(&sock).map_err(|_| {
+    let mut stream = crate::sys::Stream::connect(&sock).map_err(|_| {
         format!("daemon is not running (no socket at {}); start it with `devid daemon run`", sock.display())
     })?;
     let mut line = serde_json::to_string(req).expect("request serializes");

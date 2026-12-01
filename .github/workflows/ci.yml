@@ -28,6 +28,24 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  windows:
+    # Phase 17 (D-066): the daemon and the CLI build, lint and test on Windows 11's server twin.
+    # The integration tests' stand-ins are shell scripts, so until W3b they stay Unix-only and this
+    # job runs the unit tests. Checked out with LF, as on the other systems.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast
+
   gui:
     # The desktop app (crates/gui, Phase 7) is not a default member, so the job above skips it.
     # It ships for macOS only, but Linux compiles and lints all of it except a few

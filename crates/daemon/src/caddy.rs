@@ -266,7 +266,7 @@ pub fn spec(paths: &Paths) -> Spec {
         pid_file: paths.run_dir().join("caddy.pid"),
         write_pid: false,
         comm: "caddy",
-        stop_signal: libc::SIGTERM,
+        stop_signal: crate::sys::SIGTERM,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

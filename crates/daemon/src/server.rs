@@ -13,6 +13,7 @@ use crate::{
     releases,
     sites::{self, Mode, Site},
     supervisor::{ProcState, Spec, Supervisor},
+    sys::{self, Listener, Stream},
     webserver,
 };
 use serde_json::{Value, json};
@@ -20,10 +21,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -337,7 +334,7 @@ fn listen_wake(state: &Arc<State>) {
     let path = state.paths.wake_socket();
     // A crashed daemon's socket; the main socket already proved no other daemon runs.
     let _ = fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match Listener::bind(&path) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("devid: could not listen on {}: {e}; on-demand sites cannot wake", path.display());
@@ -345,7 +342,7 @@ fn listen_wake(state: &Arc<State>) {
         }
     };
     // Only the owner (and the web server, which runs as the owner) may wake a site.
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    let _ = sys::set_mode(&path, 0o600);
     *listening = true;
     let state = Arc::clone(state);
     std::thread::spawn(move || {
@@ -363,7 +360,7 @@ fn listen_wake(state: &Arc<State>) {
 
 /// One wake request from the web server: start the site's on-demand command and answer when its
 /// dev server accepts (see `ondemand::wake`).
-fn serve_wake(mut stream: UnixStream, state: &Arc<State>) {
+fn serve_wake(mut stream: Stream, state: &Arc<State>) {
     let Ok(Some(req)) = ondemand::read_request(&mut stream) else { return };
     let config = state.config.lock().unwrap().clone();
     let found = on_demand_sites(&config).into_iter().find(|s| s.name == req.site).and_then(|s| {
@@ -435,49 +432,21 @@ fn log_moved(moved: Vec<(String, u16)>) {
     }
 }
 
-/// SIGTERM (launchd stopping the agent), SIGINT (Ctrl+C) and SIGHUP all mean "shut down cleanly".
-const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
-
-fn stop_signal_set() -> libc::sigset_t {
-    // SAFETY: sigemptyset/sigaddset only write to the set we own.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for sig in STOP_SIGNALS {
-            libc::sigaddset(&mut set, sig);
-        }
-        set
-    }
-}
-
-/// Block the stop signals in this thread before any other thread exists, so every thread inherits
-/// the mask and only the dedicated `sigwait` thread receives them. Child processes would inherit
-/// it too; the supervisor clears it before exec (supervisor::start).
-fn block_stop_signals() {
-    let set = stop_signal_set();
-    // SAFETY: valid set; a null old-set pointer is allowed.
-    unsafe {
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-    }
-}
-
 /// Wait for a stop signal, then stop the daemon the same way a `stop` request does.
 fn spawn_signal_thread(state: Arc<State>) {
     std::thread::spawn(move || {
-        let set = stop_signal_set();
-        let mut sig: libc::c_int = 0;
-        // SAFETY: valid set and out pointer.
-        if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
+        if let Some(sig) = sys::wait_stop_signal() {
             eprintln!("devid: received signal {sig}; stopping");
             state.stopping.store(true, Ordering::SeqCst);
-            let _ = UnixStream::connect(state.paths.socket());
+            let _ = Stream::connect(state.paths.socket());
         }
     });
 }
 
 /// Run the daemon until a `stop` request or a stop signal arrives.
 pub fn run(paths: Paths) -> io::Result<()> {
-    block_stop_signals();
+    // Before any other thread exists, so that only the signal thread gets them.
+    sys::block_stop_signals();
     let mut config = Config::load_or_create(&paths.config())?;
     // D-042: projects added while the daemon was stopped.
     let moved = sites::spread_ports(&config.clone(), &mut config, ports::in_use);
@@ -569,7 +538,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
 }
 
 /// Bind the socket, refusing to start twice and cleaning up a stale socket file.
-fn bind(paths: &Paths) -> io::Result<UnixListener> {
+fn bind(paths: &Paths) -> io::Result<Listener> {
     let sock = paths.socket();
     // macOS limits unix socket paths to 104 bytes (sun_path); say so instead of "SUN_LEN".
     if sock.as_os_str().len() >= 104 {
@@ -579,18 +548,18 @@ fn bind(paths: &Paths) -> io::Result<UnixListener> {
         ));
     }
     if sock.exists() {
-        if UnixStream::connect(&sock).is_ok() {
+        if Stream::connect(&sock).is_ok() {
             return Err(io::Error::new(io::ErrorKind::AddrInUse, "devid daemon is already running"));
         }
         fs::remove_file(&sock)?;
     }
-    let listener = UnixListener::bind(&sock)?;
+    let listener = Listener::bind(&sock)?;
     // Only the owner may talk to the daemon.
-    fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+    sys::set_mode(&sock, 0o600)?;
     Ok(listener)
 }
 
-fn handle(stream: UnixStream, state: &Arc<State>) -> io::Result<()> {
+fn handle(stream: Stream, state: &Arc<State>) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
     for line in BufReader::new(stream).lines() {
         let line = line?;
@@ -605,7 +574,7 @@ fn handle(stream: UnixStream, state: &Arc<State>) -> io::Result<()> {
         writer.write_all(b"\n")?;
         if state.stopping.load(Ordering::SeqCst) {
             // Reply sent; now wake the accept loop so it sees the flag and shuts down.
-            let _ = UnixStream::connect(state.paths.socket());
+            let _ = Stream::connect(state.paths.socket());
             break;
         }
     }

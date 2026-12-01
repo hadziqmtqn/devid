@@ -2026,8 +2026,7 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
             if status.success() { Ok(()) } else { Err(format!("helper failed ({status})")) }
         }
         HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca } => {
-            // SAFETY: geteuid has no preconditions.
-            if unsafe { libc::geteuid() } != 0 {
+            if !devid_daemon::sys::is_root() {
                 return Err("`helper apply` must run as root; use `devid helper install`".into());
             }
             let plan = Plan { tld, dns_port, http_port, https_port, ca_cert: ca };
