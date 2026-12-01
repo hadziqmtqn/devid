@@ -320,7 +320,7 @@ def web_root():
     (WWW / "shop" / "sleep.php").write_text(
         "<?php usleep(((int) ($_GET['ms'] ?? 1000)) * 1000); echo 'slept pid ', getmypid();\n", encoding="utf-8"
     )
-    (WWW / "static" / "index.html").write_text("rogue\n", encoding="utf-8")
+    (WWW / "static" / "index.html").write_text("w1-rogue-body\n", encoding="utf-8")
 
 
 def backends(cgi):
@@ -499,6 +499,9 @@ def on_demand(name, host, proc_name):
         time.sleep(0.5)
     left = len(php_cgi_pids(parent))
     record(2, "PASS" if not left else "FAIL", f"{name}: php-cgi stops after 10 s idle", f"{left} left after {time.monotonic() - start:.1f} s")
+    if proc_name == "pool":
+        owners = [l.split()[1] for l in (LOGS / "pool.log").read_text().splitlines() if " owners:" in l]
+        record(10, "INFO", "TCP table owner of connections php-cgi accepted on the inherited socket", "; ".join(sorted(set(owners))) or "none seen")
 
 
 def fixed_pool():
@@ -620,7 +623,7 @@ def constraint_checks(php):
     cert_error = code in (35, 60) and any(m in err for m in ("CERT", "certificate", "SEC_E", "trust"))
     record(6, "PASS" if cert_error else "FAIL", f"curl.exe refuses https://{ROGUE}/ from the same CA, with a certificate error", f"curl {code}: {err[:160]}" if http != "200" else body[:60])
     for which in ("chrome", "edge"):
-        ok, out = browser(which, f"https://{ROGUE}/", "rogue", "--map", ROGUE)
+        ok, out = browser(which, f"https://{ROGUE}/", "w1-rogue-body", "--map", ROGUE)
         cert_error = "ERR_CERT" in out or "Privacy error" in out
         record(6, "PASS" if not ok and cert_error else "FAIL", f"{which} refuses https://{ROGUE}/ with a certificate error", out)
     hosts = r"C:\Windows\System32\drivers\etc\hosts"
@@ -629,7 +632,7 @@ def constraint_checks(php):
         with open(hosts, "a", encoding="utf-8") as f:
             f.write(f"\n127.0.0.1 {ROGUE}\n")
         ps("Clear-DnsClientCache")
-        ok, out = browser("firefox", f"https://{ROGUE}/", "rogue")
+        ok, out = browser("firefox", f"https://{ROGUE}/", "w1-rogue-body")
         cert_error = any(m in out for m in ("Insecure", "SEC_ERROR", "nssFailure", "MOZILLA_PKIX"))
         record(6, "PASS" if not ok and cert_error else "FAIL", f"firefox refuses https://{ROGUE}/ with a certificate error", out)
     finally:
