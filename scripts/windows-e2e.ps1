@@ -45,6 +45,11 @@ function Page([string]$site, [string]$path = '/', [string]$scheme = 'http') {
     ($body -join "`n")
 }
 
+# The page, or '' while nothing answers yet.
+function TryPage([string]$site, [string]$path = '/', [string]$scheme = 'http') {
+    try { Page $site $path $scheme } catch { '' }
+}
+
 function Download([string]$url, [string]$name) {
     $file = Join-Path $downloads $name
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
@@ -102,6 +107,8 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     WaitFor 'nginx running' { (Status).server_status -eq 'running' }
     WaitFor 'PHP running' { (Status).php[0].status -eq 'running' }
     if ((Count 'php-cgi') -ne 0) { Fail 'php-cgi runs before any request' }
+    # `devid link` returns once nginx is told to reload; the reloaded worker serves the site soon after.
+    WaitFor 'blog.test through nginx' { (TryPage 'blog.test') -match '^devid e2e' }
     foreach ($scheme in 'http', 'https') {
         $page = Page 'blog.test' '/' $scheme
         if ($page -notmatch '^devid e2e: PHP 8\.5\.\d+ cgi-fcgi$') { Fail "blog.test over ${scheme}: $page" }
@@ -129,6 +136,8 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Devid server use caddy | Write-Host
     WaitFor 'Caddy running' { (Status).server -eq 'caddy' -and (Status).server_status -eq 'running' }
     WaitFor 'nginx stopped' { (Count 'nginx') -eq 0 }
+    # Caddy counts as running once it starts, a moment before it listens.
+    WaitFor 'blog.test through Caddy' { (TryPage 'blog.test') -match '^devid e2e' }
     foreach ($scheme in 'http', 'https') {
         $page = Page 'blog.test' '/' $scheme
         if ($page -notmatch '^devid e2e: PHP 8\.5\.\d+ cgi-fcgi$') { Fail "blog.test through Caddy over ${scheme}: $page" }
