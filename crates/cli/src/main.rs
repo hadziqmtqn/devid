@@ -45,6 +45,7 @@ fn stdout_failed(e: std::io::Error) -> ! {
     std::process::exit(1);
 }
 
+mod mcp;
 mod setup;
 mod shim;
 mod tui;
@@ -285,6 +286,13 @@ enum Command {
     Db {
         #[command(subcommand)]
         action: Option<DbAction>,
+    },
+    /// An MCP server for AI coding agents (Claude Code, Codex, Cursor…), over stdin and stdout.
+    /// The agent starts it; in a terminal it shows how to add it to one
+    Mcp {
+        /// The folder whose site the tools look at (default: the folder the agent starts it in)
+        #[arg(long)]
+        cwd: Option<PathBuf>,
     },
 }
 
@@ -780,6 +788,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
         }),
         Command::Mail { action } => mail(action, paths),
         Command::Db { action } => db(action, paths),
+        Command::Mcp { cwd } => mcp::run(paths, cwd),
         Command::Share { site, stop: false } => {
             println!("starting a Cloudflare quick tunnel…");
             let v = send(Request::ShareStart { site, cwd: cwd()? })?;

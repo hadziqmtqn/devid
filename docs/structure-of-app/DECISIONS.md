@@ -1457,7 +1457,14 @@ See ARCHITECTURE, "PHP runtime".
   - **The release:** "ya boleh dirilis dulu".
   - **The app:** "saya setuju dengan usulanmu", and "untuk menu MCP dipisah dari `Settings` disisi lain agar orang yang baru kenal Devid langsung faham bahwa fitur ini ada dan halaman Settings juga tetap lega".
   - **The phase:** "MCP masuk ke Phase 18".
+- **M1 (2026-12-01):** the decision holds.
+  - **Built:** `devid mcp` with the seven read tools, both protocol forms, and tests for them, for end of file and for a killed agent.
+  - **Claude Code 2.1.332** speaks 2026-07-28 (`server/discover`, then `tools/list` with `_meta`), connects, and starts the server in the project's folder.
+  - **Exit:** `devid mcp` ends 1 to 3 ms after its stdin closes, a call in flight or not, and within about 11 ms of its agent's SIGKILL. Node opens its pipes close-on-exec, so no other process keeps them, and no parent check is needed.
+  - **Cost:** idle, 1.7 MB of physical footprint, one thread, no CPU. `devid` grows by 65 KB.
+  - **`claude mcp add`** keeps the absolute path and the flag, and refuses a second `devid`, so `devid mcp add` removes the entry first.
+  - **Still to check:** a session with the model (does it read `structuredContent` or the text), Claude Desktop, Codex and Cursor (`phase-18.md`, "M1 results").
 - **Not decided here:** the page's name and layout, which M5's board settles (working name: AI Agents).
 - **Not chosen:** `rmcp`; a resident MCP server or one over HTTP; a Devid setting for changes; Devid editing an agent's config file; a section inside Settings.
 - **Plan:** `docs/roadmap/phase-18.md`, milestones M1 to M6.
-- **Status:** accepted on 2026-12-01. M1 confirms or changes the design.
+- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01.
