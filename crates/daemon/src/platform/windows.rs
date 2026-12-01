@@ -26,7 +26,8 @@ pub const NAME: &str = "Windows";
 /// `explorer.exe <url>` opens it in the default browser.
 pub const OPEN_COMMAND: &str = "explorer";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
-/// Never shown: the web server listens on ports 80 and 443 itself, with no redirect to lose.
+/// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
+/// redirect to lose.
 pub const REDIRECT_FIX: &str = "ports 80 and 443 do not reach the web server; run `devid doctor`";
 pub const SERVICE: &str = "logon task Devid";
 /// The desktop app comes to Windows in W5.
@@ -55,9 +56,11 @@ pub fn system_status(_plan: &Plan) -> Vec<(&'static str, bool)> {
     Vec::new()
 }
 
-/// The web server listens on ports 80 and 443 itself, so no redirect can be missing.
-pub fn redirect_installed(_plan: &Plan) -> bool {
-    true
+/// Whether ports 80 and 443 reach the web server. There is no redirect on Windows: the web server
+/// listens on its configured ports itself (D-066), so they do exactly when those are 80 and 443.
+/// Otherwise a site's address keeps its port.
+pub fn redirect_installed(plan: &Plan) -> bool {
+    plan.http_port == 80 && plan.https_port == 443
 }
 
 /// Setup stops here until W3 is done.
@@ -281,6 +284,22 @@ mod tests {
         assert!(task.contains("<Priority>4</Priority>"), "a normal priority, not the default 7");
         let file = utf16(&task);
         assert_eq!(file[..4], [0xFF, 0xFE, b'<', 0], "UTF-16 with its byte order mark, as declared");
+    }
+
+    /// With no redirect, a site's address drops its port only when the web server listens on 80
+    /// and 443 itself.
+    #[test]
+    fn the_standard_ports_are_the_web_servers_own() {
+        let plan = |http_port, https_port| Plan {
+            tld: "test".into(),
+            dns_port: 5353,
+            http_port,
+            https_port,
+            ca_cert: PathBuf::from(r"C:\Users\me\.devid\ca\devid-ca.crt"),
+        };
+        assert!(redirect_installed(&plan(80, 443)));
+        assert!(!redirect_installed(&plan(8088, 8443)), "the defaults elsewhere, reached through a redirect");
+        assert!(!redirect_installed(&plan(80, 18443)));
     }
 
     /// Task Scheduler takes the task as written: its schema is strict, so this registers it under a

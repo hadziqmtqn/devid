@@ -130,6 +130,8 @@ Implemented in Phase 5 R3:
 | `cli` (TUI mode) | User | Running `devid` with no arguments opens a ratatui TUI with pages for Sites, PHP, Server, Logs and Settings, mapped from the prototype. Every action is also a plain subcommand. |
 
 - **Paths the clients send** are absolute, with `.`, `..` and links resolved (`paths::canonical`). On Windows that drops the `\\?\` that `fs::canonicalize` puts before a drive path, which cmd.exe refuses as a working folder.
+- **Paths in web server configs** are quoted by `nginx::quotable`, which leaves out a path it cannot quote safely. On Windows it writes the backslashes as `/`, which nginx and Caddy read there too; in nginx's quotes, `\r` in `C:\Users\runner` would be a carriage return.
+- **Site addresses** drop their port when ports 80 and 443 reach the web server (`platform::redirect_installed`): through pf on macOS and the ports unit on Linux. On Windows there is no redirect, so that holds only when the web server listens on 80 and 443 itself.
 - **Integration tests' stand-ins** (`crates/cli/tests/common`): shell scripts on Unix, which the daemon stops and reloads with signals; on Windows, copies of one program (`stand_in.rs`, built by rustc at test time) that take each server's own stop command (Phase 17 W3b).
 
 ## Request flow
