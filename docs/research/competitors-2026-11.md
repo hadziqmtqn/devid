@@ -23,7 +23,7 @@ Caveats:
 | Dev servers only proxied, not run | ServBay, Yerd and FlyEnv proxy a server the user starts (FlyEnv by hand); in containers HMR needs polling, and Next.js advises against `next dev` in Docker | Implemented: commands, the proxy and HMR (Phase 8). Herd 2 starts and idles dev servers, but only with Herd Studio. |
 | LAN and phone testing | Herd only tunnels; MAMP needs NAMO, a separate product; Valet needs nginx edits; EnvKit exposes sites on the LAN by default | Not available. A local port per site exists (D-037). |
 | Idle cost and system side effects | No published idle numbers; Herd battery and CPU issues; Local's helper keeps using CPU after quit; ServBay broke Wi-Fi after sleep; Docker reserves 50% of RAM | About 30 MB at idle (README), but no published method. |
-| Trust | ServBay collects usage data and fingerprints machines for licensing; FlyEnv runs a root helper and had an RCE through its AI chat; users push back on Herd 2's AI features | Open source (AGPL, D-043), no account, no telemetry, no AI features. |
+| Trust | ServBay collects usage data and fingerprints machines for licensing; FlyEnv runs a root helper and had an RCE through its AI chat; users push back on Herd 2's AI features | Open source (AGPL, D-043), no account, no telemetry, no AI built in. An optional MCP server for your own agent (D-067): read-only unless you allow changes, no resident process, free. |
 
 ### Risks for Devid found on the way
 

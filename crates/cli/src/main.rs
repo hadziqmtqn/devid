@@ -288,7 +288,7 @@ enum Command {
         action: Option<DbAction>,
     },
     /// An MCP server for AI coding agents (Claude Code, Codex, Cursor…), over stdin and stdout.
-    /// The agent starts it; in a terminal it shows how to add it to one
+    /// The agent starts it; `devid mcp add claude` adds it to one
     Mcp {
         /// The folder whose site the tools look at (default: the folder the agent starts it in)
         #[arg(long)]
@@ -297,6 +297,27 @@ enum Command {
         /// databases, Mail, new projects. Without it the tools only read
         #[arg(long)]
         allow_changes: bool,
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    /// Add Devid to an agent with the agent's own command (claude: Claude Code, codex: Codex),
+    /// replacing an entry named devid that is there
+    Add {
+        agent: String,
+        /// Let the agent's tools change things too
+        #[arg(long)]
+        allow_changes: bool,
+    },
+    /// Take Devid out of an agent; with no agent, out of every agent Devid was added to
+    Remove { agent: Option<String> },
+    /// Each agent: installed or not, and what Devid added; the JSON for Cursor, VS Code, Claude Desktop
+    Agents {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -792,7 +813,12 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
         }),
         Command::Mail { action } => mail(action, paths),
         Command::Db { action } => db(action, paths),
-        Command::Mcp { cwd, allow_changes } => mcp::run(paths, cwd, allow_changes),
+        Command::Mcp { cwd, allow_changes, action } => match action {
+            None => mcp::run(paths, cwd, allow_changes),
+            Some(McpAction::Add { agent, allow_changes }) => mcp::add(paths, &agent, allow_changes),
+            Some(McpAction::Remove { agent }) => mcp::remove(paths, agent.as_deref()),
+            Some(McpAction::Agents { json }) => mcp::agents(paths, json),
+        },
         Command::Share { site, stop: false } => {
             println!("starting a Cloudflare quick tunnel…");
             let v = send(Request::ShareStart { site, cwd: cwd()? })?;

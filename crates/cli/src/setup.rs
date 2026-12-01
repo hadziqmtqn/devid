@@ -436,6 +436,12 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
             platform::browser_untrust().unwrap_or(Ok(String::new()))
         })?;
     }
+    // D-067: before `devid` goes, so no agent is left starting a program that is gone.
+    if let Some(agents) = crate::mcp::recorded(paths) {
+        step(dry_run, &format!("remove Devid from {agents}, with their own commands"), || {
+            crate::mcp::remove_recorded(paths)
+        })?;
+    }
     step(dry_run, &format!("stop the daemon and remove the {}", platform::SERVICE), || {
         platform::remove_service();
         let _ = std::fs::remove_file(install::app_agent_plist_path());
