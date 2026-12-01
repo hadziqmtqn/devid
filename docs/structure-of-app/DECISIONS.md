@@ -1467,5 +1467,5 @@ See ARCHITECTURE, "PHP runtime".
 - **Not decided here:** the page's name and layout, which M5's board settles (working name: AI Agents).
 - **Not chosen:** `rmcp`; a resident MCP server or one over HTTP; a Devid setting for changes; Devid editing an agent's config file; a section inside Settings.
 - **Plan:** `docs/roadmap/phase-18.md`, milestones M1 to M6.
-- **M2 (2026-12-01):** the six other read tools, in `src/mcp/` only. `mail` lists 50 messages at most, since 100 came to about 24,000 tokens with the answer's two copies; a message's HTML comes only when asked for or when it has no text (`phase-18.md`, "M2 results").
-- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 built on 2026-12-01.
+- **M2 (2026-12-01):** the six other read tools, in `src/mcp/` only. `mail` lists 50 messages at most, since 100 came to about 24,000 tokens with the answer's two copies; a message's HTML comes only when asked for or when it has no text. On a throwaway Devid, Claude Code read a Laravel site's `.env` lines for Devid's MySQL and the email the site sent, through these tools only (`phase-18.md`, "M2 results").
+- **Status:** accepted on 2026-12-01; M1 built on 2026-12-01; M2 done on 2026-12-01.
