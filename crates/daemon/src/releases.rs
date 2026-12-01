@@ -403,14 +403,19 @@ mod tests {
             "php": {"8.4": {"version": "8.4.27", "arch": {
                 "x86_64": {"url": "x86_64", "sha256": "AB"},
                 "arm64": {"url": "arm64", "sha256": "ab"},
-                "linux-x86_64": {"url": "linux-x86_64", "sha256": "aB"}}}},
+                "linux-x86_64": {"url": "linux-x86_64", "sha256": "aB"},
+                "windows-x86_64": {"url": "windows-x86_64", "sha256": "Ab"}}}},
             "nginx": {"version": "1.30.6", "arch": {
                 "x86_64": {"url": "n", "sha256": "cd"}, "arm64": {"url": "n", "sha256": "cd"},
-                "linux-x86_64": {"url": "n", "sha256": "cd"}}}
+                "linux-x86_64": {"url": "n", "sha256": "cd"}, "windows-x86_64": {"url": "n", "sha256": "cd"}}}
         });
         let php = artifact(&manifest, "php", Some("8.4")).unwrap();
         assert_eq!((php.version.as_str(), php.sha256.as_str()), ("8.4.27", "ab"));
-        assert_eq!(php.url, crate::platform::arch_key(), "this system's build, macOS and Linux apart (D-057)");
+        assert_eq!(
+            php.url,
+            crate::platform::arch_key(),
+            "this system's build, macOS, Linux and Windows apart (D-057, D-066)"
+        );
         assert_eq!(artifact(&manifest, "nginx", None).unwrap().version, "1.30.6");
         assert!(artifact(&manifest, "php", Some("8.1")).is_none());
         assert!(artifact(&manifest, "caddy", None).is_none());
@@ -425,15 +430,17 @@ mod tests {
         let manifest: Value = serde_json::json!({
             "schema": 1,
             "mysql": {"8.4": {"version": "8.4.13", "arch": {
-                "x86_64": build("8.4.11"), "arm64": build("8.4.13"), "linux-x86_64": build("8.4.13")}}},
+                "x86_64": build("8.4.11"), "arm64": build("8.4.13"), "linux-x86_64": build("8.4.13"),
+                "windows-x86_64": build("8.4.13")}}},
             "postgresql": {
                 "9": {"version": "9.6.24", "arch": {"x86_64": build("9.6.24"), "arm64": build("9.6.24"),
-                      "linux-x86_64": build("9.6.24")}},
+                      "linux-x86_64": build("9.6.24"), "windows-x86_64": build("9.6.24")}},
                 "18": {"version": "18.7", "arch": {"x86_64": build("18.7"), "arm64": build("18.7"),
-                       "linux-x86_64": build("18.7")}},
+                       "linux-x86_64": build("18.7"), "windows-x86_64": build("18.7")}},
                 "19": {"version": "19.0", "arch": {}}},
             "mongosh": {"version": "2.14.3", "arch": {
-                "x86_64": build("2.14.3"), "arm64": build("2.14.3"), "linux-x86_64": build("2.14.3")}}
+                "x86_64": build("2.14.3"), "arm64": build("2.14.3"), "linux-x86_64": build("2.14.3"),
+                "windows-x86_64": build("2.14.3")}}
         });
         let mysql = db_artifact(&manifest, "mysql", Some("8.4")).unwrap();
         let intel_mac = cfg!(target_os = "macos") && crate::platform::arch_key() == "x86_64";

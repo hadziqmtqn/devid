@@ -448,6 +448,7 @@ mod tests {
         assert_eq!(rc_files_for("/bin/bash", home), [home.join(".bash_profile")]);
     }
 
+    #[cfg_attr(windows, ignore = "a LaunchAgent, checked on macOS and Linux")]
     #[test]
     fn agent_plist_runs_the_installed_binary() {
         let paths = Paths { home: PathBuf::from("/Users/me/.devid") };

@@ -879,7 +879,10 @@ mod tests {
         let (_, reqs) = sent(cwd, "link", json!({"path": "sub", "name": "shop"}));
         assert_eq!(
             reqs,
-            [Request::Link { name: Some("shop".into()), path: "/p/blog/sub".into() }],
+            [Request::Link {
+                name: Some("shop".into()),
+                path: std::path::Path::new(cwd).join("sub").display().to_string()
+            }],
             "relative to the folder"
         );
         let (_, reqs) = sent(cwd, "isolate", json!({"version": "8.3"}));

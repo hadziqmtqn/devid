@@ -2859,6 +2859,7 @@ fn check_updates(state: &State) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg_attr(windows, ignore = "W3d: cloudflared's folders on Windows")]
     #[test]
     fn cloudflared_is_also_found_in_the_users_own_bin_folders() {
         use std::path::{Path, PathBuf};

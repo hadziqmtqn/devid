@@ -269,10 +269,14 @@ mod tests {
         assert!(!site_cert(&paths, "blog.test").exists());
         ensure_ca(&paths, "test").unwrap();
 
-        // cacert.pem = system bundle + the Devid CA.
-        write_cacert(&paths).unwrap();
-        let bundle = fs::read_to_string(cacert(&paths)).unwrap();
-        assert!(bundle.ends_with(&fs::read_to_string(ca_cert(&paths)).unwrap()));
+        // cacert.pem = system bundle + the Devid CA. Windows keeps its roots in a store, not in a
+        // bundle file; W3c gives PHP a bundle there.
+        #[cfg(unix)]
+        {
+            write_cacert(&paths).unwrap();
+            let bundle = fs::read_to_string(cacert(&paths)).unwrap();
+            assert!(bundle.ends_with(&fs::read_to_string(ca_cert(&paths)).unwrap()));
+        }
 
         fs::remove_dir_all(&home).unwrap();
     }

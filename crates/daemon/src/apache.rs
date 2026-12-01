@@ -350,6 +350,7 @@ pub fn spec(paths: &Paths) -> Spec {
 mod tests {
     use super::*;
 
+    #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -386,6 +387,7 @@ mod tests {
         assert!(!conf.contains("ProxyPass"));
     }
 
+    #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]
     #[test]
     fn render_static_and_proxy() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -410,6 +412,7 @@ mod tests {
         assert!(!conf.contains("devid-wake") && !conf.contains("CustomLog"), "no on-demand");
     }
 
+    #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -454,6 +457,7 @@ mod tests {
         ));
     }
 
+    #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]
     #[test]
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };

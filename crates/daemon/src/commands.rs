@@ -428,6 +428,7 @@ pub fn nvm_bin(nvm_dir: &Path, folder: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg_attr(windows, ignore = "W3b: Node for user commands on Windows; nvm's alias files are Unix-only")]
     #[test]
     fn nvm_picks_the_highest_matching_installed_node() {
         let root = std::env::temp_dir().join(format!("devid-nvm-test-{}", std::process::id()));
@@ -510,7 +511,7 @@ mod tests {
         fs::write(home.join("certs/shop.test.crt"), "c").unwrap();
         let vars = site_vars(&paths, &site);
         assert_eq!(names(vars.clone()), ["VITE_DEV_SERVER_KEY", "VITE_DEV_SERVER_CERT"]);
-        assert_eq!(vars[1].1, home.join("certs/shop.test.crt").display().to_string());
+        assert_eq!(vars[1].1, home.join("certs").join("shop.test.crt").display().to_string());
 
         let proxy = Site { mode: sites::Mode::Proxy, upstream: 4321, ..site.clone() };
         assert_eq!(site_vars(&paths, &proxy), [("PORT".to_string(), "4321".to_string())]);

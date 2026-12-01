@@ -452,6 +452,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -477,6 +478,7 @@ mod tests {
         assert!(!conf.contains("proxy_pass"), "PHP sites are served as before");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_static_and_proxy() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -541,6 +543,7 @@ mod tests {
         assert!(!conf.contains("devid_wake") && !conf.contains("log_format"), "nothing on demand unless set");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -591,6 +594,7 @@ mod tests {
         assert!(!erd.contains("access_log") && !erd.contains("@devid_wake"), "only on-demand sites: {erd}");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -603,6 +607,7 @@ mod tests {
         assert!(net.find(rules).unwrap() < net.find("location / {").unwrap(), "before the locations");
     }
 
+    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
