@@ -42,6 +42,9 @@ pub struct Spec {
     /// MongoDB (SIGQUIT makes Caddy quit abruptly and is not handled by Apache), SIGINT for
     /// PostgreSQL (its fast shutdown).
     pub stop_signal: Signal,
+    /// How the service stops on Windows, which has no signals (D-066). None ends it at once, which
+    /// suits a service with nothing to flush (Caddy, Mailpit). Unix sends `stop_signal` instead.
+    pub stop_command: Option<StopCommand>,
     /// How long a stop may take before SIGKILL: `STOP_TIMEOUT`, or longer for a database to flush
     /// (D-061).
     pub stop_timeout: Duration,
@@ -66,6 +69,16 @@ impl Spec {
     fn waits(&self) -> bool {
         self.ready_port.is_some() || self.ready_file.is_some() || self.ready_in_pid_file
     }
+}
+
+/// A service's own stop on Windows (D-066), where Unix sends its stop signal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StopCommand {
+    /// A program that asks the service to stop, and its arguments: `nginx -s quit`.
+    Program(PathBuf, Vec<OsString>),
+    /// A database's own shutdown (`db::Admin::shutdown`): `mysqladmin shutdown`, `pg_ctl stop`
+    /// in fast mode, and MongoDB's `shutdown` command, since `mongod --shutdown` is Linux-only.
+    Database { home: PathBuf, engine: crate::db::Engine, series: String, port: u16 },
 }
 
 struct Slot {
@@ -276,20 +289,43 @@ fn says_ready(text: &str, pid: u32) -> bool {
     first_pid(text) == Some(pid as i32) && text.lines().nth(7).is_some_and(|s| s.trim() == "ready")
 }
 
-/// Whether `pid` runs `spec`'s program. On Linux the executable's path says so (an updated binary
-/// shows " (deleted)" after it); `ps -o comm=` there is only the name, which DBngin's or the
-/// system's server would share. On macOS `comm` is the whole path.
+/// Whether `pid` runs `spec`'s program. On Linux and Windows the executable's path says so
+/// (`sys::runs_program`); `ps -o comm=` on Linux is only the name, which DBngin's or the system's
+/// server would share. On macOS `comm` is the whole path.
 fn runs_program(pid: i32, spec: &Spec) -> bool {
-    #[cfg(target_os = "linux")]
-    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) {
-        let exe = exe.to_string_lossy();
-        let exe = std::path::Path::new(exe.strip_suffix(" (deleted)").unwrap_or(&exe));
-        return exe == spec.program || fs::canonicalize(&spec.program).is_ok_and(|p| p == exe);
+    if let Some(runs) = sys::runs_program(pid, &spec.program) {
+        return runs;
     }
     Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(spec.comm))
+}
+
+/// Ask a service to stop: its stop signal, or on Windows its stop command (D-066), which runs on
+/// its own so that a slow one never holds up the stop; with none, the service ends at once.
+fn ask_to_stop(spec: &Spec, pid: i32) {
+    if sys::SIGNALS {
+        sys::signal(pid, spec.stop_signal);
+        return;
+    }
+    match spec.stop_command.clone() {
+        None => sys::signal(pid, sys::SIGKILL),
+        Some(StopCommand::Program(program, args)) => {
+            let mut cmd = Command::new(program);
+            cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            sys::service_child(&mut cmd);
+            thread::spawn(move || {
+                let _ = cmd.status();
+            });
+        }
+        Some(StopCommand::Database { home, engine, series, port }) => {
+            thread::spawn(move || {
+                let paths = crate::paths::Paths { home };
+                let _ = crate::db::Admin::new(&paths, engine, &series, port).shutdown();
+            });
+        }
+    }
 }
 
 /// A service left over from a daemon that died would hold its socket, port or data folder; stop it
@@ -299,7 +335,7 @@ fn kill_orphan(spec: &Spec) {
         return;
     };
     if pid > 0 && sys::alive(pid) && runs_program(pid, spec) {
-        sys::signal(pid, spec.stop_signal);
+        ask_to_stop(spec, pid);
         let deadline = Instant::now() + spec.stop_timeout;
         while sys::alive(pid) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
@@ -327,9 +363,11 @@ fn stop_slots(slots: Vec<Arc<Slot>>) {
 
 /// Stop a service without ever hanging the daemon. Its stop signal lets it finish in-flight
 /// requests, but php-fpm drops signals that arrive while it is still starting up, so repeat it
-/// every second and fall back to SIGKILL after the spec's stop timeout.
+/// every second and fall back to SIGKILL after the spec's stop timeout. A stop command on Windows
+/// repeats every 5 s, in case the service could not take it yet (a database still starting up).
 fn stop_slot(slot: &Slot) {
     let timeout = slot.spec.stop_timeout;
+    let every = Duration::from_secs(if sys::SIGNALS { 1 } else { 5 });
     slot.stop.store(true, Ordering::SeqCst);
     let Some(handle) = slot.handle.lock().unwrap().take() else { return };
     let start = Instant::now();
@@ -340,8 +378,8 @@ fn stop_slot(slot: &Slot) {
             if start.elapsed() >= timeout {
                 eprintln!("devid: pid {pid} ignored its stop signal for {timeout:?}; killing it");
                 sys::signal(pid, sys::SIGKILL);
-            } else if last_quit.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-                sys::signal(pid, slot.spec.stop_signal);
+            } else if last_quit.is_none_or(|t| t.elapsed() >= every) {
+                ask_to_stop(&slot.spec, pid);
                 last_quit = Some(Instant::now());
             }
         }
@@ -353,20 +391,26 @@ fn stop_slot(slot: &Slot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
     #[cfg(unix)]
-    use std::{io::Read, net::TcpListener, os::fd::FromRawFd, sync::mpsc};
+    use std::{io::Read, os::fd::FromRawFd, sync::mpsc};
 
-    // The services here are shell scripts; Windows runs these tests from W3b.
-    #[cfg(unix)]
-    fn sh(script: &str) -> Spec {
+    /// A service that runs until it is stopped: the shell script `unix`, or on Windows `ping`, which
+    /// prints its address and has no stop command, so a stop ends it at once.
+    fn service(unix: &str) -> Spec {
+        let (program, args): (PathBuf, Vec<OsString>) = match cfg!(windows) {
+            true => ("ping".into(), ["-n", "30", "127.0.0.1"].map(OsString::from).to_vec()),
+            false => ("/bin/sh".into(), vec!["-c".into(), unix.into()]),
+        };
         Spec {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script.into()],
+            program,
+            args,
             env: Vec::new(),
             pid_file: PathBuf::new(),
             write_pid: false,
             comm: "sh",
             stop_signal: sys::SIGTERM,
+            stop_command: None,
             stop_timeout: STOP_TIMEOUT,
             log: None,
             ready_port: None,
@@ -375,13 +419,19 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !cond() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("devid-supervisor-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     /// A pipe that another thread has not yet marked close-on-exec must not stay open in a
@@ -395,7 +445,7 @@ mod tests {
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         // SAFETY: fds[0] is new and owned by nothing else.
         let mut read_end = unsafe { fs::File::from_raw_fd(fds[0]) };
-        let mut spec = sh("sleep 30");
+        let mut spec = service("sleep 30");
         spec.program = "/bin/sleep".into();
         spec.args = vec!["30".into()];
         let mut child = start(&spec).unwrap();
@@ -411,21 +461,19 @@ mod tests {
 
     /// D-061: a database counts as starting until its port answers, and what it prints goes to its
     /// own log.
-    #[cfg(unix)]
     #[test]
     fn ready_once_the_port_answers_and_output_goes_to_its_log() {
-        let dir = std::env::temp_dir().join(format!("devid-supervisor-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir("ready");
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut spec = sh("echo started; exec sleep 30");
+        let mut spec = service("echo started; exec sleep 30");
         spec.ready_port = Some(port);
         spec.ready_file = Some(dir.join("db.sock"));
         spec.log = Some(dir.join("log/db.log"));
-        fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("db.sock"), "left by a crash").unwrap();
+        let printed = if cfg!(windows) { "127.0.0.1" } else { "started" };
         let sup = Supervisor::new();
         sup.reconcile(&BTreeMap::from([("db".to_string(), spec)]));
-        wait_until("the log", || fs::read_to_string(dir.join("log/db.log")).is_ok_and(|t| t.contains("started")));
+        wait_until("the log", || fs::read_to_string(dir.join("log/db.log")).is_ok_and(|t| t.contains(printed)));
         assert_eq!(sup.state()["db"], ProcState::Starting, "no answer on the port yet");
         // The port answers (here the test listens, as the database would), but its socket is not
         // there yet: another program on the port does not count.
@@ -442,14 +490,11 @@ mod tests {
 
     /// PostgreSQL answers on its port while it still starts up and turns connections away; it
     /// counts as starting until its postmaster.pid names it and says `ready`.
-    #[cfg(unix)]
     #[test]
     fn a_postgresql_server_counts_as_starting_until_its_pid_file_says_ready() {
-        let dir = std::env::temp_dir().join(format!("devid-supervisor-pg-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("pg");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut spec = sh(&format!("echo $$ > '{}'; exec sleep 30", dir.join("child").display()));
+        let mut spec = service("exec sleep 30");
         spec.ready_port = Some(listener.local_addr().unwrap().port());
         spec.pid_file = dir.join("postmaster.pid");
         spec.ready_in_pid_file = true;
@@ -462,8 +507,9 @@ mod tests {
         postmaster("2147483646", "ready   ");
         let sup = Supervisor::new();
         sup.reconcile(&BTreeMap::from([("pg".to_string(), spec)]));
-        wait_until("the child's pid", || fs::read_to_string(dir.join("child")).is_ok_and(|t| t.ends_with('\n')));
-        let pid = fs::read_to_string(dir.join("child")).unwrap().trim().to_string();
+        let child = || sup.slots.lock().unwrap()["pg"].pid.load(Ordering::SeqCst);
+        wait_until("the child's pid", || child() != 0);
+        let pid = child().to_string();
         thread::sleep(Duration::from_millis(300));
         assert_eq!(sup.state()["pg"], ProcState::Starting, "another postmaster's pid file does not count");
         postmaster(&pid, "starting");
@@ -476,13 +522,18 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A service that ignores its stop signal is killed after its own stop timeout, and `state`
-    /// answers while it stops.
-    #[cfg(unix)]
+    /// A service that ignores how it is asked to stop is killed after its own stop timeout, and
+    /// `state` answers while it stops. On Windows its stop command runs first.
     #[test]
-    fn a_stop_ends_in_sigkill_after_the_specs_timeout_without_blocking_state() {
-        let mut spec = sh("trap '' TERM; while :; do sleep 0.1; done");
+    fn a_stop_ends_in_a_kill_after_the_specs_timeout_without_blocking_state() {
+        let dir = temp_dir("stubborn");
+        let mut spec = service("trap '' TERM; while :; do sleep 0.1; done");
         spec.stop_timeout = Duration::from_millis(1500);
+        // ping ignores it, as the script ignores SIGTERM.
+        let asked = dir.join("asked");
+        let cmd = std::env::var_os("ComSpec").map_or_else(|| PathBuf::from("cmd.exe"), PathBuf::from);
+        spec.stop_command =
+            Some(StopCommand::Program(cmd, vec!["/d".into(), "/c".into(), "mkdir".into(), asked.clone().into()]));
         let sup = Arc::new(Supervisor::new());
         sup.reconcile(&BTreeMap::from([("stubborn".to_string(), spec)]));
         wait_until("running", || matches!(sup.state().get("stubborn"), Some(ProcState::Running(_))));
@@ -490,12 +541,14 @@ mod tests {
         let started = Instant::now();
         let stopper = thread::spawn(move || stopping.stop_all());
         thread::sleep(Duration::from_millis(300));
-        let asked = Instant::now();
+        let at = Instant::now();
         let _ = sup.state();
-        assert!(asked.elapsed() < Duration::from_millis(200), "state waited for the stop");
+        assert!(at.elapsed() < Duration::from_millis(200), "state waited for the stop");
         stopper.join().unwrap();
         let took = started.elapsed();
         assert!(took >= Duration::from_millis(1400) && took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(asked.is_dir(), cfg!(windows), "the stop command runs on Windows only");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -505,15 +558,22 @@ mod tests {
         assert_eq!(first_pid("not a pid"), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_orphan_check_reads_the_program() {
-        let mut child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
-        let mut spec = sh("");
-        spec.program = "/bin/sleep".into();
+        let (program, other, args) = match cfg!(windows) {
+            true => {
+                let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+                // Named without `.exe`, as Devid names the programs it runs.
+                (system32.join("ping"), system32.join("cmd"), vec!["-n", "5", "127.0.0.1"])
+            }
+            false => (PathBuf::from("/bin/sleep"), PathBuf::from("/bin/cat"), vec!["5"]),
+        };
+        let mut child = Command::new(&program).args(args).stdout(Stdio::null()).spawn().unwrap();
+        let mut spec = service("");
+        spec.program = program;
         spec.comm = "sleep";
-        assert!(runs_program(child.id() as i32, &spec), "our own sleep");
-        spec.program = "/bin/cat".into();
+        assert!(runs_program(child.id() as i32, &spec), "our own child");
+        spec.program = other;
         spec.comm = "/bin/cat";
         assert!(!runs_program(child.id() as i32, &spec), "another program's path");
         let _ = child.kill();

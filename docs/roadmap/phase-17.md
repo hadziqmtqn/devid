@@ -280,7 +280,10 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 
 - The Visual C++ runtime's DLLs beside `php.exe` on a machine without it (question 1).
 - The firewall prompt, and WSL (question 5).
-- The logon task (question 7).
+- The logon task (question 7):
+  - The console allocation policy needs Windows 11 24H2 or Windows Server 2025 (build 26100), which every target and the runner have.
+  - Does Task Scheduler start the task again after the daemon crashes? `RestartOnFailure` is set, but reports differ on whether a non-zero exit counts as a failure.
+  - Can a user without admin rights register it?
 - Smart App Control (question 11).
 - The app (question 12).
 
@@ -291,12 +294,41 @@ W3 is the largest milestone, so it lands as five pull requests. Each one keeps C
 | Step | What | Done when |
 |---|---|---|
 | W3a | **The build:** the daemon and the CLI compile on Windows. The calls that differ between Unix and Windows move behind `sys`, with a Unix and a Windows side: signals, how a child starts, the daemon's socket, file modes and links, the account's home and login shell, and curl. `platform/windows.rs` holds the platform functions, which the steps below fill. | CI's `windows` job passes clippy and the unit tests. The integration tests stay Unix-only, since their stand-ins are shell scripts. |
-| W3b | **The daemon runs:** the named pipe; child processes in a job object, started with `DETACHED_PROCESS`; each server's own stop command; `cmd /c` for user commands; the logon task. The integration tests' stand-ins become programs that run on Windows too. Two pull requests: the daemon's side first (the pipe, its job, Ctrl+C), then the processes and the tests. | `devid daemon run` answers the CLI on a runner, and the integration tests run on Windows. |
+| W3b | **The daemon runs:** the named pipe; child processes in a job object, started with `DETACHED_PROCESS`; each server's own stop command; `cmd /c` for user commands; the logon task. The integration tests' stand-ins become programs that run on Windows too. Three pull requests: the daemon's side first (the pipe, its job, Ctrl+C), then the processes (each server's stop command, user commands in jobs of their own, the logon task), then the integration tests' stand-ins. | `devid daemon run` answers the CLI on a runner, and the integration tests run on Windows. |
 | W3c | **PHP and the web servers:** the php-cgi pool (way (a)); nginx's and Caddy's configs with forward slashes; the wake port; on-demand's TCP table. | A site's PHP answers through nginx and through Caddy on a runner. |
 | W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. | `devid setup` and `devid uninstall` work on a runner. |
 | W3e | **End to end:** `scripts/windows-e2e.ps1` in CI, which W4 extends. | W3's "Done when" (see "Milestones"). |
 
-From W3b's first pull request, the daemon runs on Windows and answers on its named pipe. Until the second, a stop ends a process at once and user commands have no job of their own. Setup stops at `platform::prerequisites` until W3d. Nobody can run a Devid build on Windows before W4 makes one.
+From W3b's first pull request, the daemon runs on Windows and answers on its named pipe. Since the second, each server stops through its own command and each user command runs in a job of its own ("W3b's processes"). The integration tests come to Windows with the third. Setup stops at `platform::prerequisites` until W3d. Nobody can run a Devid build on Windows before W4 makes one.
+
+### W3b's processes (2026-12-01)
+
+The second pull request settles these:
+
+- **Stopping a server.** Windows has no signals, so the supervisor runs each server's own stop command (`supervisor::StopCommand`) where Unix sends a signal:
+  - **nginx:** `nginx -s quit`, with the same `-e`, `-p` and `-c` that it runs with.
+  - **MySQL:** `mysqladmin shutdown` as Devid's account. The password goes through an option file that only the user can read.
+  - **PostgreSQL:** `pg_ctl stop -m fast -W`.
+  - **MongoDB:** its `shutdown` command through mongosh, as Devid's administrator. `mongod --shutdown` does not exist on Windows.
+  - Before Devid's account exists, MySQL's `root` has no password, and MongoDB's localhost exception lets the command in.
+  - **Caddy and Mailpit** end at once. `caddy stop` needs the admin API, which is off, and neither keeps anything to flush.
+  - **How a stop runs:** the command runs on its own thread and again every 5 s, in case the server could not take it yet, such as a database still starting up. The supervisor ends the server once its stop timeout passes.
+- **User commands:**
+  - Each runs as `cmd.exe /d /s /c "<run>"`, as npm runs a script.
+  - It starts suspended, with a console but no window. A console program started by a process without a console would open a console window of its own, and npm starts `cmd.exe` and node. The cost is one `conhost.exe` per command.
+  - A job of its own, nested in the daemon's, holds it and everything it starts. A stop ends that job at once.
+  - Its environment is the user's, from `CreateEnvironmentBlock`.
+- **The tools the daemon runs for a database** (`mysqladmin`, `psql`, mongosh, `initdb`) start without a console. W3c does the same for the web servers' config checks.
+- **The logon task:**
+  - It runs `devid daemon run` as the user at logon, from XML that `schtasks /Create` registers.
+  - It has no time limit and no stop on battery.
+  - It runs at priority 4. Task Scheduler's default, 7, lowers CPU, I/O and memory priority, as launchd's `ProcessType` Background did.
+  - A stop asks the daemon over its pipe and waits for it to exit before `schtasks /End`, which would end it and its databases at once.
+  - It serves Devid's default home only, since a task cannot set `DEVID_HOME`.
+  - A daemon started without a console prints to `log\daemon.log`.
+- **Still open on the VM:**
+  - Whether a server's own console children open windows, such as PostgreSQL's backends, which a postmaster without a console starts. If they do, services get a console without a window too, as user commands do.
+  - The logon task's console window, its restart after a crash, and what happens at sign-out (question 7).
 
 ## Sources (2026-11-30)
 
@@ -355,7 +387,7 @@ From W3b's first pull request, the daemon runs on Windows and answers on its nam
 | W3 | **Daemon on Windows:** the workspace builds; the platform interface's Windows side (the elevated step, the logon start, PATH, browser trust); the named pipe; the child processes; the PHP pool; the wake port; `devid doctor` | clippy and the tests pass on a Windows runner; on a runner, `devid setup` serves a site and a subdomain at `https://<site>.test` (curl and headless Chrome and Edge), and `devid uninstall` removes what setup added |
 | W4 | **Install, update and CI:** `install.ps1` and self-update on Windows; a Windows build in `release.yml`; `scripts/windows-e2e.ps1` in CI, with Mail, a database, `devid new` and on-demand | a dry run builds macOS, Linux and Windows and passes the smoke tests on each |
 | W5 | **The app on Windows:** WebView2, the notification area, notifications, the folder dialog, Open in Terminal, Explorer, start at login, and Windows wording in the app's text | the app's checks pass on the VM, and the owner has tried it there |
-| W6 | **Docs and release 0.24.0:** README, CONTRIBUTING, CLAUDE.md's constraints, and the guide's requirements and install pages in English and Indonesian | released after an rc on the VM: install from `install.ps1`, setup, a site and its subdomain in Edge, Chrome and Firefox, a reboot, self-update and uninstall |
+| W6 | **Docs and release 0.25.0:** README, CONTRIBUTING, CLAUDE.md's constraints, and the guide's requirements and install pages in English and Indonesian | released after an rc on the VM: install from `install.ps1`, setup, a site and its subdomain in Edge, Chrome and Firefox, a reboot, self-update and uninstall |
 
 W2 lands before W4, as it did for Linux: the runtime release first, then Devid.
 

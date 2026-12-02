@@ -66,6 +66,12 @@ Implemented in M6:
   - copies the binary to `~/.devid/bin/devid`, with the shims as hard links to it: `php`, `composer`, `php8.3`, `php8.4`, `php8.5`, `php8.6`, `nginx`, `caddy`, `mailpit` (D-053, D-062);
   - adds a marked PATH line to `~/.zshenv` and `~/.zshrc` (or `~/.bash_profile`) for the login shell read from the user database (D-053). `~/.zshenv` reaches every zsh, including those that editors and scripts start; the line in `~/.zshrc`, read after macOS's `path_helper`, keeps Devid's `php` ahead of Homebrew's. `devid path on|off`, the daemon's `shell_path` and Settings › Terminal in the app add or remove it; `status` reports it as `terminal`;
   - installs the LaunchAgent `dev.devid.daemon` (`RunAtLoad`, restart only on a crash, log in `~/.devid/log/daemon.log`) through `launchctl bootstrap gui/<uid>`;
+  - on Windows (D-066, Phase 17 W3b), the logon task `\Devid` in Task Scheduler instead (`platform::windows`):
+    - `devid daemon run` at the user's logon, as the user (`InteractiveToken`, `LeastPrivilege`), with no password stored;
+    - no time limit, no stop on battery, and priority 4, a normal one, where Task Scheduler's default 7 lowers CPU, I/O and memory priority;
+    - registered from UTF-16 XML through `schtasks /Create /XML`; a stop asks the daemon over its pipe and waits for it to exit, and only then runs `schtasks /End`, which would end it at once;
+    - Devid's default home only, since a task cannot set `DEVID_HOME`;
+    - a daemon started without a console prints to `~/.devid/log/daemon.log` itself (`sys::print_to_log_without_console`);
   - downloads `composer.phar` with its published sha256.
 - **Shims** (argv[0] dispatch in the CLI): `php` runs the version of the site that contains the current folder (isolated or default), with Devid's `PHPRC`/`PHP_INI_SCAN_DIR`. `composer` runs `composer.phar` with that PHP. `php8.3`/`php8.4`/`php8.5` run that version anywhere, with `argv[0]` kept so `PHP_BINARY` comes back through the same shim. `nginx` runs Devid's nginx on Devid's prefix and config, and only for `-t`, `-T`, `-s`, `-v`, `-V` or `-h`: starting it is the daemon's job. `caddy` runs Devid's Caddy with the daemon's XDG folders. `mailpit` runs Devid's Mailpit, and `mailpit sendmail` delivers to Devid's SMTP port unless given `-S`. All read `config.toml` directly and work without the daemon (D-053).
 - **`devid setup [--dry-run]`** runs the user steps, then `devid helper install` (sudo) only if the system pieces are missing. **`devid doctor`** is a read-only check with a fix per problem, including Homebrew `php` shadowing the shim and Valet still running. **`devid uninstall [--dry-run] [--purge]`** reverses setup and keeps `~/.devid` data unless `--purge`.
@@ -86,6 +92,11 @@ Implemented in M7:
   - **Proxy sites:** `ProxyPass … upgrade=websocket retry=0 timeout=3600`. The timeout matches nginx's `proxy_read_timeout 1h`; before O4, Apache's `Timeout` (60 s) cut slow responses and idle WebSockets.
   - `shortcut:` the first HTTPS vhost also answers unknown hosts.
 - **`Spec.stop_signal`:** the supervisor stops each service with its own graceful signal: SIGQUIT for php-fpm and nginx, SIGTERM for Caddy, Apache and Mailpit.
+- **`Spec.stop_command`** (Windows, D-066), in place of the signal, which Windows does not have:
+  - nginx: `nginx -s quit` with the service's own `-e`, `-p` and `-c`;
+  - the databases: `db::Admin::shutdown`, which runs `mysqladmin shutdown` as Devid's account, `pg_ctl stop -m fast -W`, or MongoDB's `shutdown` command through mongosh as Devid's administrator. Before Devid's account exists, MySQL's `root` and MongoDB's localhost exception serve;
+  - Caddy and Mailpit have none and end at once: `caddy stop` needs the admin API, which is off.
+  - The command runs on its own thread, again every 5 s, until the service exits or its stop timeout ends it. The tools start without a console (`sys::no_console`), so they open no window when the daemon has none.
 - **`Spec.write_pid`:** for a service that writes no pid file of its own (Mailpit), the supervisor writes the child's pid to `pid_file`, so the next daemon can stop an orphan. Caddy writes none either and does not use it yet.
 - **Readiness of a database (D-061):** a database counts as starting, and `devid db start` waits, until it shows that it takes connections:
   - `Spec.ready_port`: its port on 127.0.0.1 answers;
@@ -242,6 +253,12 @@ Implemented in T5:
   - Each command is `$SHELL -c '<run>'` in the site's folder, in its own session, so its pid is its process group. stdin is `/dev/null`; output is appended to `~/.devid/log/app-<site>-<name>.log` (emptied at start, cut to 1 MB past 10 MB).
   - The environment is the login shell's (`$SHELL -l -c 'env -0'`, read once per daemon), with Devid's `bin` and nvm's Node for the folder first on `PATH`. `commands::site_vars` adds what Devid sets for the site: `PORT=<upstream>` on a proxy site's commands (D-041), and for a PHP site that uses laravel-vite-plugin with `APP_URL` on its host, `VITE_DEV_SERVER_KEY` and `VITE_DEV_SERVER_CERT` with the site's certificate, so Vite serves HTTPS (D-056; `sites::vite_tls` reads only those three names from the `.env` files Vite reads). The sites reply carries the result as `vite`, which the clients show.
   - Stop: SIGINT to the group, SIGTERM after 5 s, SIGKILL after 10 s, until no process of the group is left.
+  - **On Windows (D-066, Phase 17 W3b):**
+    - each command is `cmd.exe /d /s /c "<run>"`, as npm runs a script;
+    - it starts suspended, with a console but no window, which the console programs it starts inherit, so none of them opens a window. It brings one `conhost.exe` (W1: 6.9 MB);
+    - `sys::command_started` puts it in a job of its own, nested in the daemon's, then resumes its thread, found through a Toolhelp snapshot. The job is known by the command's pid, as a process group is;
+    - a stop ends the job at once: Ctrl+C reaches only the processes on the sender's console, and the command has a console of its own;
+    - the environment is the user's, from `CreateEnvironmentBlock`, read at the first start, so a variable set after logon counts. Variable names are kept in capitals for the lookups, since Windows does not tell `Path` from `PATH`.
   - A watcher thread per running command records its exit; `~/.devid/run/app-<site>-<name>.pid` (pid and start time) lets the next daemon stop what a crashed one left.
 - **Lifetime:** the daemon stops every command when it stops (logout, `devid daemon stop`, a self-update). Before `devid setup` reloads the daemon (an update), `remember_running` notes the running commands in `run/resume.json`. The next daemon starts them again and removes the note (D-040); a note older than 10 minutes is dropped.
 - **Requests and CLI:** `command_add`, `command_remove`, `command_start`, `command_stop`; `devid cmd [list|add|rm|start|stop]`. The `sites` reply carries each command's state and suggestions from `package.json` and Laravel; `status` lists `running_commands` for the menu bar.

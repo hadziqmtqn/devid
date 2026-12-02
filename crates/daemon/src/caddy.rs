@@ -267,6 +267,9 @@ pub fn spec(paths: &Paths) -> Spec {
         write_pid: false,
         comm: "caddy",
         stop_signal: crate::sys::SIGTERM,
+        // Windows ends it at once: `caddy stop` needs the admin API, which is off, and Caddy keeps
+        // nothing to flush.
+        stop_command: None,
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,

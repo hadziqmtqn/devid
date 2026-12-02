@@ -1,7 +1,8 @@
 //! User commands (D-036, Phase 8 A4): shell lines the owner saves for a site and starts or stops
-//! from Devid. Each runs in the site's folder in its own session, with the login shell's
-//! environment, nvm's Node and Devid's `php` first on PATH, and its output goes straight to its
-//! log file. Nothing starts at login and nothing restarts by itself.
+//! from Devid. Each runs in the site's folder in its own session (on Windows, `cmd /c` in a job of
+//! its own, D-066), with the login shell's environment, nvm's Node and Devid's `php` first on PATH,
+//! and its output goes straight to its log file. Nothing starts at login and nothing restarts by
+//! itself.
 
 use crate::{
     ca, install,
@@ -17,7 +18,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -28,12 +29,15 @@ const LOG_KEEP: u64 = 1024 * 1024;
 
 pub type Env = Vec<(OsString, OsString)>;
 
-/// One start of a command. Its pid is also its process group (`setsid`).
+/// One start of a command. Its pid is also its process group (`setsid`); on Windows it names the
+/// command's job.
 struct Run {
     pgid: i32,
     since: u64,
     /// Set when the command ended by itself: {"code", "signal", "at"}.
     exit: Mutex<Option<Value>>,
+    /// Kept for the run's life: on Windows the command's job, which ends what is left when dropped.
+    _group: sys::Group,
 }
 
 pub struct Commands {
@@ -146,16 +150,16 @@ impl Commands {
         if let Some(r) = runs.get(&key).filter(|r| r.exit.lock().unwrap().is_none()) {
             return Ok(r.pgid as u32);
         }
-        let shell = env.iter().find(|(k, _)| k == "SHELL").map_or_else(|| "/bin/zsh".into(), |(_, v)| v.clone());
-        let mut cmd = Command::new(shell);
-        cmd.arg("-c").arg(run).current_dir(dir).env_clear().envs(env).envs(vars.iter().cloned()).stdin(Stdio::null());
+        let mut cmd = sys::shell_command(&env, run);
+        cmd.current_dir(dir).env_clear().envs(env).envs(vars.iter().cloned()).stdin(Stdio::null());
         cmd.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         sys::command_child(&mut cmd);
-        let child = cmd.spawn().map_err(|e| format!("could not start {run:?}: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("could not start {run:?}: {e}"))?;
+        let group = sys::command_started(&mut child).map_err(|e| format!("could not start {run:?}: {e}"))?;
         let pgid = child.id() as i32;
         let pid_file = self.pid_file(site, name);
         let _ = fs::write(&pid_file, format!("{pgid} {}\n", start_time(pgid).unwrap_or_default()));
-        let current = Arc::new(Run { pgid, since: now(), exit: Mutex::new(None) });
+        let current = Arc::new(Run { pgid, since: now(), exit: Mutex::new(None), _group: group });
         runs.insert(key, Arc::clone(&current));
         thread::spawn(move || watch(child, &current, &log_path, &pid_file));
         Ok(pgid as u32)
@@ -249,10 +253,7 @@ impl Commands {
     /// could not be read.
     pub fn env_for(&self, dir: &Path) -> (Env, Option<String>) {
         let mut cached = self.env.lock().unwrap();
-        let login = cached.get_or_insert_with(|| {
-            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-            login_env(Path::new(&shell))
-        });
+        let login = cached.get_or_insert_with(sys::login_environment);
         let (base, warning) = match login {
             Ok(env) => (env.clone(), None),
             Err(e) => (
@@ -261,7 +262,7 @@ impl Commands {
             ),
         };
         drop(cached);
-        let mut vars: BTreeMap<OsString, OsString> = base.into_iter().collect();
+        let mut vars: BTreeMap<OsString, OsString> = base.into_iter().map(|(k, v)| (sys::env_name(k), v)).collect();
         let home = vars.get(&OsString::from("HOME")).map_or_else(crate::paths::user_home, PathBuf::from);
         let nvm = vars.get(&OsString::from("NVM_DIR")).map_or_else(|| home.join(".nvm"), PathBuf::from);
         // Devid's php and composer shims, then the folder's Node, then the login shell's PATH.
@@ -323,7 +324,8 @@ fn remove_pid_file(path: &Path, pgid: i32) {
 }
 
 /// Stop process groups the way Ctrl+C does, then harder: SIGINT, SIGTERM after 5 s, SIGKILL after
-/// 10 s. Returns when no process of any group is left (or 2 s after SIGKILL).
+/// 10 s. Returns when no process of any group is left (or 2 s after SIGKILL). On Windows the first
+/// ends them at once (`sys::signal_group`).
 pub fn stop_groups(groups: &[i32]) {
     let send = |sig| {
         for &g in groups {
@@ -356,41 +358,6 @@ fn start_time(pid: i32) -> Option<String> {
     let out = Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !text.is_empty()).then_some(text)
-}
-
-/// `$SHELL -l -c 'env -0'`: what a new Terminal tab gets from the login files, without the slow
-/// interactive part (A1: 5.9 s with the owner's .zshrc). Ten seconds at most.
-fn login_env(shell: &Path) -> Result<Env, String> {
-    let child = Command::new(shell)
-        .args(["-l", "-c", "env -0"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", shell.display()))?;
-    let pid = child.id() as i32;
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    let out = match rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(out) => out.map_err(|e| e.to_string())?,
-        Err(_) => {
-            sys::signal(pid, sys::SIGKILL);
-            return Err(format!("{} -l took longer than 10 s", shell.display()));
-        }
-    };
-    if !out.status.success() {
-        return Err(format!("{} -l failed ({})", shell.display(), out.status));
-    }
-    Ok(out
-        .stdout
-        .split(|b| *b == 0)
-        .filter_map(|kv| {
-            let eq = kv.iter().position(|b| *b == b'=')?;
-            Some((sys::os_string_from_bytes(kv[..eq].to_vec()), sys::os_string_from_bytes(kv[eq + 1..].to_vec())))
-        })
-        .collect())
 }
 
 /// nvm's Node `bin` for a folder (D-036): the version in its `.nvmrc`, else nvm's default alias,
@@ -428,7 +395,10 @@ pub fn nvm_bin(nvm_dir: &Path, folder: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[cfg_attr(windows, ignore = "W3b: Node for user commands on Windows; nvm's alias files are Unix-only")]
+    #[cfg_attr(
+        windows,
+        ignore = "nvm is Unix-only, and its `lts/*` alias cannot be a Windows file name; Node comes from the user's PATH there"
+    )]
     #[test]
     fn nvm_picks_the_highest_matching_installed_node() {
         let root = std::env::temp_dir().join(format!("devid-nvm-test-{}", std::process::id()));
