@@ -23,9 +23,10 @@ use windows_sys::{
             SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         NetworkManagement::IpHelper::{
-            GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+            GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+            TCP_TABLE_OWNER_PID_ALL,
         },
-        Networking::WinSock::{AF_INET, POLLRDNORM, WSAPOLLFD, WSAPoll},
+        Networking::WinSock::{AF_INET, AF_INET6, POLLRDNORM, WSAPOLLFD, WSAPoll},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -51,9 +52,9 @@ use windows_sys::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-                JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-                TerminateJobObject,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
@@ -628,11 +629,9 @@ pub fn group_alive(pid: u32) -> bool {
     read != 0 && info.ActiveProcesses > 0
 }
 
-/// The pids in the job of user command `pid`; on-demand's open-connection check will match them
-/// with the TCP table (W3c).
-#[cfg(test)]
+/// The pids in the job of user command `pid`, which on-demand's open-connection check matches with
+/// the TCP table (W3c); empty for a command Devid does not run, or one with more than 256.
 pub fn group_processes(pid: u32) -> Vec<u32> {
-    use windows_sys::Win32::System::JobObjects::{JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList};
     const MAX: usize = 256;
     let Some(job) = group_job(pid) else { return Vec::new() };
     let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
@@ -884,16 +883,30 @@ pub struct TcpEntry {
     pub pid: u32,
 }
 
-/// The IPv4 TCP table. A connection accepted on a socket that another process created is owned by
-/// that creator (W1, question 2).
+/// The TCP table, IPv4 and IPv6. A connection accepted on a socket that another process created is
+/// owned by that creator (W1, question 2).
 pub fn tcp_table() -> io::Result<Vec<TcpEntry>> {
+    let mut entries = tcp_rows(AF_INET)?;
+    entries.extend(tcp_rows(AF_INET6)?);
+    Ok(entries)
+}
+
+/// One family's table. Its rows are u32s: an IPv4 row is state, local address and port, remote
+/// address and port, and pid; an IPv6 row has 16-byte addresses with a scope after each, and the
+/// state after the remote port.
+fn tcp_rows(family: u16) -> io::Result<Vec<TcpEntry>> {
+    // (u32s in a row, then the state's, local port's, remote port's and pid's places in it)
+    let (row, state, local, remote, pid) = match family {
+        AF_INET => (size_of::<MIB_TCPROW_OWNER_PID>() / 4, 0, 2, 4, 5),
+        _ => (size_of::<MIB_TCP6ROW_OWNER_PID>() / 4, 12, 5, 11, 13),
+    };
     let mut size = 0u32;
     loop {
-        // u32 units: the table is a count followed by rows of six u32s.
+        // u32 units: the table is a count followed by its rows.
         let mut table = vec![0u32; (size as usize).div_ceil(4).max(1)];
         // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
         let code = unsafe {
-            GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL, 0)
+            GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, family as u32, TCP_TABLE_OWNER_PID_ALL, 0)
         };
         if code == ERROR_INSUFFICIENT_BUFFER {
             continue;
@@ -902,7 +915,6 @@ pub fn tcp_table() -> io::Result<Vec<TcpEntry>> {
             return Err(os_error(code));
         }
         let count = table[0] as usize;
-        let row = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
         if 1 + count * row > table.len() {
             return Err(io::Error::other("the TCP table is shorter than its count"));
         }
@@ -910,10 +922,10 @@ pub fn tcp_table() -> io::Result<Vec<TcpEntry>> {
         return Ok(table[1..1 + count * row]
             .chunks_exact(row)
             .map(|r| TcpEntry {
-                established: r[0] == MIB_TCP_STATE_ESTAB as u32,
-                local_port: port(r[2]),
-                remote_port: port(r[4]),
-                pid: r[5],
+                established: r[state] == MIB_TCP_STATE_ESTAB as u32,
+                local_port: port(r[local]),
+                remote_port: port(r[remote]),
+                pid: r[pid],
             })
             .collect());
     }

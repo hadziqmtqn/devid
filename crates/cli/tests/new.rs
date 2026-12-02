@@ -130,7 +130,7 @@ fn new_projects_from_the_php_templates() {
     assert_eq!(site(&listed, "shop")["preset"], "laravel");
 
     // A starter kit saves Vite as the site's command (Node is checked first; skip without one).
-    // Windows' runner has a real Node, which real npm would run on: W3c's Node part brings fakes.
+    // This test has no fake Node, and Windows' runner has a real one, which would run real npm.
     #[cfg(unix)]
     {
         let kit = devid(&home, &["new", "laravel", "kit", "--kit", "react"]);
@@ -197,20 +197,34 @@ esac
 exit 0
 "#;
 
-/// Unix only until W3c's third part, which brings on-demand dev servers to Windows.
 #[cfg(unix)]
+fn fake_node_tools(bin: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, body) in [("node", FAKE_NODE), ("npm", FAKE_NPM), ("npx", FAKE_NPM)] {
+        fs::write(bin.join(name), body).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// On Windows (D-066) npm and npx are batch files, `npm.cmd` and `npx.cmd`; these start a stand-in
+/// with their own name first, which then acts as the Unix fake does.
+#[cfg(windows)]
+fn fake_node_tools(bin: &Path) {
+    stand_in(&bin.join("node.exe"), "node", &[]);
+    stand_in(&bin.join("npm-tool.exe"), "npm", &[]);
+    for name in ["npm", "npx"] {
+        fs::write(bin.join(format!("{name}.cmd")), format!("@\"%~dp0npm-tool.exe\" {name} %*\r\n")).unwrap();
+    }
+}
+
 #[test]
 fn new_node_projects_are_proxied_and_start_on_demand() {
-    use std::os::unix::fs::PermissionsExt;
     let root = temp_root("devid-new-node-it");
     let home = root.join("home");
     let sites = root.join("sites");
     fs::create_dir_all(home.join("bin")).unwrap();
     fs::create_dir_all(&sites).unwrap();
-    for (name, body) in [("node", FAKE_NODE), ("npm", FAKE_NPM), ("npx", FAKE_NPM)] {
-        fs::write(home.join("bin").join(name), body).unwrap();
-        fs::set_permissions(home.join("bin").join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    fake_node_tools(&home.join("bin"));
     let s = |p: &Path| p.to_str().unwrap().to_string();
     let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
     ok(&home, &["park", &s(&sites)]);
@@ -238,7 +252,9 @@ fn new_node_projects_are_proxied_and_start_on_demand() {
     assert_eq!(web["preset"], "vite");
     assert_eq!(web["mode"], "proxy");
     assert!(web["upstream"].as_u64().unwrap() >= 5173, "{web}");
-    assert!(web["commands"].to_string().contains("npm run dev -- --port $PORT --strictPort"), "{web}");
+    // The port as the command's shell reads it: sh, or Windows' cmd.exe.
+    let port = shell("$PORT", "%PORT%");
+    assert!(web["commands"].to_string().contains(&format!("npm run dev -- --port {port} --strictPort")), "{web}");
     assert_eq!(web["app"]["on_demand"], "dev", "{web}");
 
     // Next.js gets its options and another port than any site's.

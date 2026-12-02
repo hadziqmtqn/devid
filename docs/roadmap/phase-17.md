@@ -383,7 +383,7 @@ The first of W3c's pull requests: PHP answers through nginx and through Caddy on
 - **Tests:**
   - **Integration:** `php` and `sites` run on Windows. The stand-ins are `php.exe` and a `php-cgi.exe` that accepts on the socket it is given, and a new test checks the pool's on-demand start, growth and idle stop.
   - **Two tests stay Unix-only:** a stop during php-fpm's startup, and SIGTERM.
-  - **Test ports:** each test daemon gets a port base of its own (`DEVID_PHP_PORT_BASE`), and a short idle time (`DEVID_PHP_IDLE`) where a test needs one.
+  - **Test ports:** each test daemon gets a port base of its own (`DEVID_PORT_BASE`, which W3c's third part named so; the wake endpoint shares it), and a short idle time (`DEVID_PHP_IDLE`) where a test needs one.
 - **CI's `windows-e2e` job:** the real thing on a runner, with no setup (W3d) and PHP, nginx and Caddy from upstream.
   - PHP 8.5 answers through nginx over HTTP and HTTPS, with Devid's extensions, and makes an HTTPS request with the CA bundle.
   - 4 requests at once take several php-cgi, which stop when idle.
@@ -413,6 +413,24 @@ The second of W3c's pull requests: catalog extensions and `devid new`'s PHP temp
   - **`new`'s PHP templates on Windows:** the stand-in `php.exe` plays Composer and artisan.
   - **Still Unix-only:** the Laravel starter kit check (the runner's real Node would run real npm) and the Node templates. Both wait for W3c's third part, with on-demand dev servers.
 - **Not checked yet:** a real catalog DLL on Windows. That waits for a runtime release with Windows builds (W2), as the PHP and nginx downloads in `windows-e2e` do.
+
+### W3c's on-demand dev servers (2026-12-01)
+
+The third of W3c's pull requests: on-demand dev servers (D-054) on Windows, and with them the rest of `devid new`'s tests.
+
+- **The wake endpoint:**
+  - It is `127.0.0.1:9080`, since nginx for Windows has no Unix sockets. The port comes from `ports::own_port`, which the PHP pool's 9083 to 9086 now share; tests give each daemon its own base in `DEVID_PORT_BASE`.
+  - It is fixed, because nginx's and Caddy's configs name it before the daemon first listens.
+  - `run\wake.sock` holds the address once the daemon listens.
+  - The reading of a wake request no longer depends on the kind of stream, so the Unix socket and TCP share it, and its tests run on every system over TCP.
+  - **The cost:** any local user can reach the port, where only the owner can open the Unix socket. A wake request only starts a command the owner saved for an on-demand site.
+- **The open-connection check:** the TCP table, now IPv4 and IPv6, matched with the processes in the command's job (`sys::group_established`), as libproc and `/proc` serve it elsewhere.
+- **Tests:**
+  - **Unit tests:** nginx's and Caddy's on-demand configs, and the wake request's reading, run on Windows. Windows' own tests check that both tables name each connection's process, and that a dev server in a command's job (PowerShell listening) is seen while a connection is open and not after.
+  - **`new`'s Node templates on Windows:** fakes in `<DEVID_HOME>\bin`, a `node.exe` stand-in and `npm.cmd`/`npx.cmd` batch files that start a stand-in, as npm is a batch file there.
+  - **Still Unix-only:** the Laravel starter kit check in the PHP templates test, which has no fake Node, while the runner's real Node would run real npm.
+  - **`windows-e2e`:** an on-demand site's first request wakes its dev server, the runner's own Node, through nginx. After a stop it wakes again through Caddy.
+- **W3c is done with this:** PHP answers through nginx and through Caddy on a runner, and so does an on-demand dev server.
 
 ## Sources (2026-11-30)
 

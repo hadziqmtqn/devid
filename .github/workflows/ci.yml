@@ -49,8 +49,9 @@ jobs:
 
   windows-e2e:
     # Phase 17 W3c (D-066): real PHP answers through real nginx and Caddy on Windows, with php-cgi
-    # started on demand by Devid's pool. A test home with no setup (W3d), and PHP, nginx and Caddy
-    # from upstream until a runtime release carries Windows builds.
+    # started on demand by Devid's pool, and an on-demand site's dev server wakes through the wake
+    # port. A test home with no setup (W3d), and PHP, nginx and Caddy from upstream until a runtime
+    # release carries Windows builds.
     runs-on: windows-2025
     timeout-minutes: 30
     steps:

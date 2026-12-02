@@ -33,6 +33,8 @@ fn main() {
     match setting("role").as_str() {
         "php" => php(&args, &setting),
         "php-cgi" => php_cgi(&args),
+        "node" => node(),
+        "npm" => npm(&args),
         "nginx" => nginx(&args),
         "caddy" => caddy(&args),
         "httpd" => httpd(&args),
@@ -166,6 +168,30 @@ fn modules(args: &[String]) {
             }
             false => println!("PHP Warning:  PHP Startup: Unable to load dynamic library '{file}'"),
         }
+    }
+}
+
+/// `node --version`: `<DEVID_HOME>/node-version`, or v24.22.3.
+fn node() {
+    print!("{}", fs::read_to_string(home().join("node-version")).unwrap_or_else(|_| "v24.22.3\n".into()));
+}
+
+/// npm and npx, which `npm.cmd` and `npx.cmd` start with their own name first, as `tests/new.rs`'s
+/// Unix fake plays them: every call goes to `<DEVID_HOME>/calls`; the create tools make a
+/// package.json like the framework's, `npm install` a node_modules folder, and `npm view` answers
+/// with Vite's `engines.node`.
+fn npm(args: &[String]) {
+    append(&home().join("calls"), &format!("{}\n", args.join(" ")));
+    let package = |dir: &str, json: &str| {
+        fs::create_dir_all(dir).expect("the project");
+        fs::write(Path::new(dir).join("package.json"), json).expect("package.json");
+    };
+    match args.get(1).map(String::as_str) {
+        Some("view") => println!("^20.19.0 || >=22.12.0"),
+        Some("install") => fs::create_dir_all("node_modules").expect("node_modules"),
+        Some("create") => package(&args[3], r#"{"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^8"}}"#),
+        Some("--yes") => package(&args[3], r#"{"scripts": {"dev": "next dev"}, "dependencies": {"next": "16"}}"#),
+        _ => {}
     }
 }
 

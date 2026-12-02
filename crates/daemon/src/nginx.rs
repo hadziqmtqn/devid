@@ -332,7 +332,11 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
                 None => (String::new(), "@devid_down", String::new()),
                 Some(_) => {
                     let own = |p: &Path| quotable(p).expect("Devid's own paths are quotable");
-                    let sock = own(Path::new(&format!("http://unix:{}", paths.wake_socket().display())));
+                    // The daemon's wake socket, or on Windows its port (D-066).
+                    let sock = match cfg!(windows) {
+                        true => format!("http://127.0.0.1:{}", crate::ondemand::wake_port()),
+                        false => own(Path::new(&format!("http://unix:{}", paths.wake_socket().display()))),
+                    };
                     (
                         format!("        access_log {} devid_last;\n", own(&paths.last_request(&site.name))),
                         "@devid_wake",
@@ -585,7 +589,6 @@ mod tests {
         assert!(!conf.contains("devid_wake") && !conf.contains("log_format"), "nothing on demand unless set");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: on-demand sites' wake port on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -616,7 +619,11 @@ mod tests {
             "a request the dev server took is not sent again: {wake}"
         );
         for line in [
-            "proxy_pass \"http://unix:/h/.devid/run/wake.sock\";",
+            if cfg!(windows) {
+                "proxy_pass http://127.0.0.1:9080;"
+            } else {
+                "proxy_pass \"http://unix:/h/.devid/run/wake.sock\";"
+            },
             "proxy_pass_request_body off;",
             "proxy_set_header X-Devid-Site devid-site;",
             "proxy_intercept_errors on;",

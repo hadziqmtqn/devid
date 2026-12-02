@@ -2,8 +2,9 @@
 //! starts the command the owner marked for it, and the command stops again once the site has been
 //! idle for its `idle_stop` minutes.
 //!
-//! The web server asks over `run/wake.sock` (see `site_body` in `nginx`, `caddy` and `apache`): one
-//! HTTP/1.x request per connection, naming the site in `X-Devid-Site`. The daemon starts the
+//! The web server asks over `run/wake.sock`, or on Windows on `127.0.0.1:9080` (`wake_port`), since
+//! nginx there has no Unix sockets (see `site_body` in `nginx`, `caddy` and `apache`): one HTTP/1.x
+//! request per connection, naming the site in `X-Devid-Site`. The daemon starts the
 //! command and waits until its port accepts. A page load still starting after 5 s gets a page that
 //! reloads itself; any other request waits up to 60 s. The daemon never answers 502, which nginx
 //! and Caddy give when they cannot reach the wake socket, as when the daemon is not running.
@@ -23,7 +24,6 @@ use crate::{
     paths::Paths,
     ports,
     sites::Site,
-    sys::Stream,
 };
 use serde_json::Value;
 use std::{
@@ -138,9 +138,17 @@ fn redirect_target(target: &str) -> String {
     if safe { target.to_string() } else { "/".to_string() }
 }
 
+/// Where the web server asks on Windows (D-066): `127.0.0.1:9080` (`ports::own_port`).
+pub fn wake_port() -> u16 {
+    ports::own_port(80)
+}
+
+/// How long the daemon waits for each part of a wake request.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Read one wake request from the web server, its body read and dropped; None for anything else.
-pub fn read_request(stream: &mut Stream) -> io::Result<Option<WakeRequest>> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+/// The caller sets `READ_TIMEOUT` on the stream.
+pub fn read_request(stream: &mut impl Read) -> io::Result<Option<WakeRequest>> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     let end = loop {
@@ -518,11 +526,13 @@ mod tests {
     }
 
     /// Send `raw` as the web server would and read it as the daemon does; then send "NEXT", which
-    /// must be all that is left: the request was read to its end, and no further. Over a socket
-    /// pair, which Windows gets with the named pipe (W3b).
-    #[cfg(unix)]
+    /// must be all that is left: the request was read to its end, and no further. Over TCP, as
+    /// Windows' web server sends it (and the same reader takes a Unix socket elsewhere).
     fn read_raw(raw: &[u8]) -> (Option<WakeRequest>, Vec<u8>) {
-        let (mut server, mut daemon) = Stream::pair().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut server = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut daemon, _) = listener.accept().unwrap();
+        daemon.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
         let (done, read) = std::sync::mpsc::channel::<()>();
         let raw = raw.to_vec();
         let writer = thread::spawn(move || {
@@ -538,7 +548,6 @@ mod tests {
         (req, rest)
     }
 
-    #[cfg(unix)]
     #[test]
     fn bodies_are_read_and_dropped() {
         let head = "GET / HTTP/1.1\r\nX-Devid-Site: shop\r\nX-Devid-Request: POST /f HTTP/1.1\r\n";

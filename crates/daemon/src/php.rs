@@ -75,12 +75,9 @@ pub fn fastcgi(paths: &Paths, version: &str) -> FastCgi {
     }
 }
 
-/// The pool's port on Windows: 9083 for PHP 8.3, up to 9086 for 8.6. Ports are the whole
-/// computer's, unlike php-fpm's sockets in each Devid home, so tests that run daemons side by side
-/// give each one a base of its own in `DEVID_PHP_PORT_BASE`.
+/// The pool's port on Windows: 9083 for PHP 8.3, up to 9086 for 8.6 (`ports::own_port`).
 pub fn port(version: &str) -> u16 {
-    let base = std::env::var("DEVID_PHP_PORT_BASE").ok().and_then(|b| b.parse().ok()).unwrap_or(9000);
-    base + tag(version).parse::<u16>().unwrap_or(0)
+    crate::ports::own_port(tag(version).parse::<u16>().unwrap_or(0))
 }
 
 pub fn etc(paths: &Paths, version: &str) -> PathBuf {

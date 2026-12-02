@@ -202,7 +202,11 @@ fn proxy(site: &Site, tabs: usize) -> String {
 ///   client gets an empty 502.
 fn on_demand(paths: &Paths, site: &Site, message: &str) -> Option<String> {
     let requests = quote(&paths.last_request(&site.name))?;
-    let wake = quote(Path::new(&format!("unix/{}", paths.wake_socket().display())))?;
+    // The daemon's wake socket, or on Windows its port (D-066).
+    let wake = match cfg!(windows) {
+        true => format!("127.0.0.1:{}", crate::ondemand::wake_port()),
+        false => quote(Path::new(&format!("unix/{}", paths.wake_socket().display())))?,
+    };
     Some(format!(
         "\tlog {{\n\
          \t\toutput file {requests} {{\n\
@@ -359,7 +363,6 @@ mod tests {
         assert!(block.find(rules).unwrap() < block.find("php_fastcgi").unwrap(), "before php_fastcgi");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: on-demand sites' wake port on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -379,7 +382,11 @@ mod tests {
             "https, http and the local port"
         );
         assert_eq!(conf.matches("@devid_refused vars_regexp {http.error.message} \"^dial \"").count(), 6);
-        assert_eq!(conf.matches("reverse_proxy \"unix//h/.devid/run/wake.sock\" {").count(), 6);
+        let wake = match cfg!(windows) {
+            true => "reverse_proxy 127.0.0.1:9080 {",
+            false => "reverse_proxy \"unix//h/.devid/run/wake.sock\" {",
+        };
+        assert_eq!(conf.matches(wake).count(), 6, "{conf}");
         assert_eq!(conf.matches("respond \"Nothing answers on localhost:3000").count(), 2, "erd as before");
 
         let block = &conf[conf.find("https://devid-site.test:8443, https://*.devid-site.test:8443 {").unwrap()..];

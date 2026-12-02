@@ -1,5 +1,6 @@
 # Devid on Windows end to end, as far as Phase 17 W3c goes (D-066): PHP answers through nginx and
-# through Caddy. The daemon runs in a test home with no setup (W3d brings setup, DNS and the CA's
+# through Caddy, and an on-demand site's first request wakes its dev server through the daemon's
+# wake port (with the runner's own Node). The daemon runs in a test home with no setup (W3d brings setup, DNS and the CA's
 # trust), on its default ports 8088 and 8443, so curl names the sites with --resolve. PHP is the
 # PHP project's own 8.5 build, checked against its releases.json; nginx is nginx.org's Windows zip
 # and Caddy its own release. They come from upstream until a runtime release carries Windows builds.
@@ -48,6 +49,12 @@ function Page([string]$site, [string]$path = '/', [string]$scheme = 'http') {
 # The page, or '' while nothing answers yet.
 function TryPage([string]$site, [string]$path = '/', [string]$scheme = 'http') {
     try { Page $site $path $scheme } catch { '' }
+}
+
+# Whether something accepts on 127.0.0.1:$port.
+function Listening([int]$port) {
+    $client = New-Object Net.Sockets.TcpClient
+    try { $client.Connect('127.0.0.1', $port); $true } catch { $false } finally { $client.Dispose() }
 }
 
 function Download([string]$url, [string]$name) {
@@ -131,6 +138,19 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     WaitFor 'shop.test' { (Page 'shop.test') -eq 'shop cgi-fcgi' }
     Write-Host 'ok: nginx reloaded with the new site'
 
+    Step 'a dev server on demand, through the wake port'
+    $app = Join-Path $work 'sites\app'
+    New-Item -ItemType Directory -Force $app | Out-Null
+    Set-Content (Join-Path $app 'server.js') "require('http').createServer((q, s) => s.end('node on demand')).listen(process.env.PORT, '127.0.0.1');"
+    Set-Content (Join-Path $app 'package.json') '{"name": "app", "scripts": {"dev": "node server.js"}}'
+    Devid link app --path $app | Write-Host
+    Devid app set app --preset node --upstream 3456 | Write-Host
+    Devid cmd add app dev -- node server.js | Write-Host
+    Devid cmd on-demand app dev | Write-Host
+    $page = Page 'app.test'
+    if ($page -ne 'node on demand') { Fail "app.test's first request through nginx: $page" }
+    Write-Host "ok: the first request woke the site's dev server through 127.0.0.1:9080"
+
     Step 'Caddy'
     Devid server install caddy --from $caddy | Write-Host
     Devid server use caddy | Write-Host
@@ -144,6 +164,11 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     }
     if ((Page 'shop.test' '/' 'https') -ne 'shop cgi-fcgi') { Fail 'shop.test through Caddy' }
     Write-Host 'ok: PHP answers through Caddy'
+    Devid cmd stop app dev | Write-Host
+    WaitFor 'the dev server to stop' { -not (Listening 3456) }
+    $page = Page 'app.test'
+    if ($page -ne 'node on demand') { Fail "app.test's first request through Caddy: $page" }
+    Write-Host 'ok: Caddy woke it too'
 
     Step 'the daemon stops, and everything with it'
     Devid daemon stop | Write-Host

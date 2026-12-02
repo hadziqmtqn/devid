@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -329,8 +329,10 @@ fn on_demand_running(state: &State, sites: &[Site]) -> bool {
     sites.iter().any(|s| s.on_demand.as_ref().is_some_and(|c| state.commands.running_group(&s.name, c).is_some()))
 }
 
-/// Bind the wake socket and serve it, once; it stays until the daemon stops. A thread blocked in
-/// `accept` costs nothing while no request needs it.
+/// Bind the wake endpoint and serve it, once; it stays until the daemon stops. A thread blocked in
+/// `accept` costs nothing while no request needs it. On Unix it is `run/wake.sock`. On Windows it is
+/// a port on 127.0.0.1 (`ondemand::wake_port`, D-066), whose address goes in that file instead, as
+/// the sign that it listens.
 fn listen_wake(state: &Arc<State>) {
     let mut listening = state.on_demand.listening.lock().unwrap();
     if *listening {
@@ -339,15 +341,28 @@ fn listen_wake(state: &Arc<State>) {
     let path = state.paths.wake_socket();
     // A crashed daemon's socket; the main socket already proved no other daemon runs.
     let _ = fs::remove_file(&path);
-    let listener = match Listener::bind(&path) {
+    #[cfg(unix)]
+    let (bound, place) = (
+        Listener::bind(&path).inspect(|_| {
+            // Only the owner (and the web server, which runs as the owner) may wake a site.
+            let _ = sys::set_mode(&path, 0o600);
+        }),
+        path.display().to_string(),
+    );
+    #[cfg(windows)]
+    let (bound, place) = {
+        let place = format!("127.0.0.1:{}", ondemand::wake_port());
+        let bound =
+            std::net::TcpListener::bind(place.as_str()).and_then(|l| fs::write(&path, format!("{place}\n")).map(|_| l));
+        (bound, place)
+    };
+    let listener = match bound {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("devid: could not listen on {}: {e}; on-demand sites cannot wake", path.display());
+            eprintln!("devid: could not listen on {place}: {e}; on-demand sites cannot wake");
             return;
         }
     };
-    // Only the owner (and the web server, which runs as the owner) may wake a site.
-    let _ = sys::set_mode(&path, 0o600);
     *listening = true;
     let state = Arc::clone(state);
     std::thread::spawn(move || {
@@ -355,7 +370,10 @@ fn listen_wake(state: &Arc<State>) {
             match stream {
                 Ok(stream) => {
                     let state = Arc::clone(&state);
-                    std::thread::spawn(move || serve_wake(stream, &state));
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(ondemand::READ_TIMEOUT));
+                        serve_wake(stream, &state)
+                    });
                 }
                 Err(e) => eprintln!("devid: wake accept failed: {e}"),
             }
@@ -365,7 +383,7 @@ fn listen_wake(state: &Arc<State>) {
 
 /// One wake request from the web server: start the site's on-demand command and answer when its
 /// dev server accepts (see `ondemand::wake`).
-fn serve_wake(mut stream: Stream, state: &Arc<State>) {
+fn serve_wake(mut stream: impl Read + Write, state: &Arc<State>) {
     let Ok(Some(req)) = ondemand::read_request(&mut stream) else { return };
     let config = state.config.lock().unwrap().clone();
     let found = on_demand_sites(&config).into_iter().find(|s| s.name == req.site).and_then(|s| {
