@@ -832,6 +832,7 @@ name = "devid-daemon"
 version = "0.24.0"
 dependencies = [
  "libc",
+ "pem",
  "rcgen",
  "ring",
  "serde",

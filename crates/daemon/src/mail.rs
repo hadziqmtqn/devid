@@ -536,8 +536,8 @@ mod tests {
     fn php_mail_ini_follows_the_setting() {
         let paths = temp_paths("ini");
         for v in ["8.4", "8.5"] {
-            fs::create_dir_all(php::fpm_bin(&paths, v).parent().unwrap()).unwrap();
-            fs::write(php::fpm_bin(&paths, v), "").unwrap();
+            fs::create_dir_all(php::server_bin(&paths, v).parent().unwrap()).unwrap();
+            fs::write(php::server_bin(&paths, v), "").unwrap();
         }
         let installed = php::installed(&paths);
         assert_eq!(installed.len(), 2, "both fake PHP versions count as installed: {installed:?}");

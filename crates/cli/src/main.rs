@@ -592,6 +592,9 @@ enum DaemonAction {
     Run,
     /// Ask the running daemon to stop
     Stop,
+    /// Windows: hold PHP <version>'s port and start php-cgi on demand. The daemon runs it.
+    #[command(hide = true)]
+    PhpPool { version: String },
 }
 
 fn main() -> ExitCode {
@@ -635,6 +638,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
     match command {
         Command::Daemon { action: DaemonAction::Run } => server::run(paths.clone()).map_err(|e| e.to_string()),
         Command::Daemon { action: DaemonAction::Stop } => send(Request::Stop).map(|_| println!("daemon stopped")),
+        Command::Daemon { action: DaemonAction::PhpPool { version } } => devid_daemon::phpcgi::run(paths, &version),
         Command::Status { json } => send(Request::Status).map(|v| print_status(&v, json)),
         Command::Php { action: PhpAction::List } => send(Request::PhpList).map(|v| print_php(&v["php"])),
         Command::Php { action: PhpAction::Install { version, from } } => {
@@ -1540,9 +1544,10 @@ fn print_app(s: &serde_json::Value) {
 fn serving(s: &serde_json::Value) -> String {
     let path = s["path"].as_str().unwrap_or("");
     let docroot = s["docroot"].as_str().unwrap_or("");
-    let root = match docroot.strip_prefix(path).map(|r| r.trim_start_matches('/')) {
+    // The folder inside the project, written with `/` as in `--root`, Windows included.
+    let root = match docroot.strip_prefix(path).map(|r| r.trim_start_matches(['/', '\\'])) {
         Some("") | None => String::new(),
-        Some(r) => format!(" {r}/"),
+        Some(r) => format!(" {}/", r.replace('\\', "/")),
     };
     match s["mode"].as_str() {
         Some("static") => format!("static{root}{}", if s["spa"] == true { " (SPA)" } else { "" }),

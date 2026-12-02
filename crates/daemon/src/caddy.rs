@@ -121,7 +121,11 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
     Some(match site.mode {
         Mode::Php => {
             let root = quote(&site.docroot)?;
-            let sock = quote(Path::new(&format!("unix/{}", php::socket(paths, &site.php).display())))?;
+            // php-fpm's socket, or on Windows the PHP pool's port (D-066).
+            let sock = match php::fastcgi(paths, &site.php) {
+                php::FastCgi::Socket(path) => quote(Path::new(&format!("unix/{}", path.display())))?,
+                php::FastCgi::Port(port) => format!("127.0.0.1:{port}"),
+            };
             // D-065: a WordPress network in subfolders, with WordPress's nginx rules written for
             // Caddy (S1): /<site>/wp-… and /<site>/….php are the main site's files.
             let network = match site.wp_subdir {
@@ -241,8 +245,9 @@ pub fn write_checked(paths: &Paths, text: &str) -> io::Result<bool> {
     fs::create_dir_all(paths.log_dir())?;
     let candidate = conf.with_extension("new");
     fs::write(&candidate, text)?;
-    let out =
-        Command::new(bin(paths)).args(["validate", "--adapter", "caddyfile", "--config"]).arg(&candidate).output()?;
+    let mut check = Command::new(bin(paths));
+    crate::sys::no_console(&mut check);
+    let out = check.args(["validate", "--adapter", "caddyfile", "--config"]).arg(&candidate).output()?;
     if !out.status.success() {
         let _ = fs::remove_file(&candidate);
         let detail = String::from_utf8_lossy(&out.stderr);
@@ -295,7 +300,6 @@ mod tests {
         }
     }
 
-    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -315,13 +319,17 @@ mod tests {
             "Caddy rejects http and https addresses sharing a tls block"
         );
         assert!(conf.contains("tls \"/h/.devid/certs/blog.test.crt\" \"/h/.devid/certs/blog.test.key\""));
-        assert!(conf.contains("php_fastcgi \"unix//h/.devid/run/php84.sock\""));
+        // php-fpm's socket, or on Windows the PHP pool's port (D-066).
+        let php = match cfg!(windows) {
+            true => "php_fastcgi 127.0.0.1:9084\n",
+            false => "php_fastcgi \"unix//h/.devid/run/php84.sock\"\n",
+        };
+        assert!(conf.contains(php), "{conf}");
         assert!(conf.matches("bind 127.0.0.1").count() == 3, "default + blog (https, http), all local only");
         assert!(conf.contains("# skipped evil"), "placeholder injection is skipped");
         assert!(!conf.contains("{env.HOME}"));
     }
 
-    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_static_and_proxy() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -339,7 +347,6 @@ mod tests {
         assert!(!conf.contains("devid_refused") && !conf.contains("requests-"), "no on-demand");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -352,7 +359,7 @@ mod tests {
         assert!(block.find(rules).unwrap() < block.find("php_fastcgi").unwrap(), "before php_fastcgi");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
+    #[cfg_attr(windows, ignore = "W3c: on-demand sites' wake port on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -411,7 +418,6 @@ mod tests {
         assert_eq!(conf.matches("keepalive off").count(), 12, "on demand only: 2 sites x 3 blocks x 2 proxies");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: Caddy's config on Windows")]
     #[test]
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };

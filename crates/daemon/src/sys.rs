@@ -660,6 +660,126 @@ pub fn os_string_from_bytes(bytes: Vec<u8>) -> OsString {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
+/// The system's trusted roots in DER, for the CA bundle PHP reads (D-008). Windows keeps them in its
+/// Root store, not in a file; Unix has a bundle file (`ca::write_cacert`).
+#[cfg(windows)]
+pub fn root_certificates() -> io::Result<Vec<Vec<u8>>> {
+    win32::root_certificates()
+}
+
+#[cfg(unix)]
+pub fn root_certificates() -> io::Result<Vec<Vec<u8>>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// A PHP version's FastCGI port on Windows, which its pool holds (`phpcgi`, D-066): php-cgi gets the
+/// listening socket as its standard input and accepts on it.
+#[cfg(windows)]
+pub struct FastCgiPort(std::net::TcpListener);
+
+#[cfg(windows)]
+pub use win32::Process;
+
+#[cfg(windows)]
+impl FastCgiPort {
+    pub fn bind(port: u16) -> io::Result<Self> {
+        std::net::TcpListener::bind(("127.0.0.1", port)).map(Self)
+    }
+
+    pub fn port(&self) -> io::Result<u16> {
+        Ok(self.0.local_addr()?.port())
+    }
+
+    fn socket(&self) -> usize {
+        use std::os::windows::io::AsRawSocket;
+        self.0.as_raw_socket() as usize
+    }
+
+    /// Whether a connection waits to be accepted, waiting up to `timeout` for one.
+    pub fn connection_waits(&self, timeout: std::time::Duration) -> io::Result<bool> {
+        win32::connection_waits(self.socket(), timeout)
+    }
+
+    /// Starts `program args` on this port, with `env` as its whole environment and no console.
+    pub fn start(&self, program: &Path, args: &[OsString], env: &[(OsString, OsString)]) -> io::Result<Process> {
+        win32::start_on_socket(
+            &nul_terminated(program.as_os_str()),
+            command_line(program, args),
+            &environment_block(env),
+            self.socket(),
+        )
+    }
+}
+
+/// How many connections to 127.0.0.1:`port` are established, accepted or waiting to be.
+#[cfg(windows)]
+pub fn established_on(port: u16) -> io::Result<usize> {
+    Ok(win32::tcp_table()?.iter().filter(|e| e.established && e.local_port == port).count())
+}
+
+#[cfg(windows)]
+fn nul_terminated(text: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.encode_wide().chain(Some(0)).collect()
+}
+
+/// `program` and `args` as one command line that the C runtime splits back into the same words,
+/// ending with a NUL.
+#[cfg(windows)]
+fn command_line(program: &Path, args: &[OsString]) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let (space, tab, quote, backslash) = (u16::from(b' '), u16::from(b'\t'), u16::from(b'"'), u16::from(b'\\'));
+    let mut line = Vec::new();
+    for (i, word) in std::iter::once(program.as_os_str()).chain(args.iter().map(|a| a.as_os_str())).enumerate() {
+        if i > 0 {
+            line.push(space);
+        }
+        let units: Vec<u16> = word.encode_wide().collect();
+        if !units.is_empty() && !units.iter().any(|u| [space, tab, quote].contains(u)) {
+            line.extend(units);
+            continue;
+        }
+        line.push(quote);
+        let mut backslashes = 0;
+        for unit in units {
+            if unit == backslash {
+                backslashes += 1;
+            } else {
+                if unit == quote {
+                    line.extend(std::iter::repeat_n(backslash, backslashes + 1));
+                }
+                backslashes = 0;
+            }
+            line.push(unit);
+        }
+        line.extend(std::iter::repeat_n(backslash, backslashes));
+        line.push(quote);
+    }
+    line.push(0);
+    line
+}
+
+/// An environment block for CreateProcess: `NAME=value` strings sorted by name, as Windows keeps
+/// them, each ending with a NUL, and one more NUL.
+#[cfg(windows)]
+fn environment_block(env: &[(OsString, OsString)]) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut sorted: Vec<&(OsString, OsString)> = env.iter().collect();
+    sorted.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in sorted {
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -668,6 +788,44 @@ mod tests {
         thread::sleep,
         time::{Duration, Instant},
     };
+
+    /// A connection that waits is seen without being accepted, and counts as established on its
+    /// port in the TCP table: how the PHP pool knows to start php-cgi and that php-cgi is busy.
+    #[test]
+    fn a_waiting_connection_is_seen_and_counted() {
+        let fcgi = FastCgiPort::bind(0).unwrap();
+        let port = fcgi.port().unwrap();
+        assert!(!fcgi.connection_waits(Duration::ZERO).unwrap());
+        assert_eq!(established_on(port).unwrap(), 0);
+        let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(fcgi.connection_waits(Duration::from_secs(2)).unwrap());
+        wait_until("the connection in the TCP table", || established_on(port).unwrap() == 1);
+    }
+
+    /// CreateProcess takes the listening socket as the only handle to inherit.
+    #[test]
+    fn a_program_starts_on_the_port() {
+        let fcgi = FastCgiPort::bind(0).unwrap();
+        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let args: Vec<OsString> = ["/d", "/c", "exit 3"].map(OsString::from).to_vec();
+        let process = fcgi.start(&system32("cmd.exe"), &args, &env).unwrap();
+        wait_until("cmd's exit", || process.exit_code().is_some());
+        assert_eq!(process.exit_code(), Some(3));
+    }
+
+    /// A word with a space or a quote is quoted, with the backslashes before a quote doubled.
+    #[test]
+    fn a_command_line_splits_back_into_its_words() {
+        let line = command_line(Path::new(r"C:\PHP 8.5\php-cgi.exe"), &["-c".into(), r#"a "b"\"#.into(), "".into()]);
+        assert_eq!(String::from_utf16_lossy(&line[..line.len() - 1]), r#""C:\PHP 8.5\php-cgi.exe" -c "a \"b\"\\" """#);
+        let block = environment_block(&[("b".into(), "2".into()), ("A".into(), "1".into())]);
+        assert_eq!(String::from_utf16_lossy(&block), "A=1\0b=2\0\0");
+    }
+
+    #[test]
+    fn the_root_store_has_certificates() {
+        assert!(!root_certificates().unwrap().is_empty());
+    }
 
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);

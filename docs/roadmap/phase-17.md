@@ -295,7 +295,7 @@ W3 is the largest milestone, so it lands as five pull requests. Each one keeps C
 |---|---|---|
 | W3a | **The build:** the daemon and the CLI compile on Windows. The calls that differ between Unix and Windows move behind `sys`, with a Unix and a Windows side: signals, how a child starts, the daemon's socket, file modes and links, the account's home and login shell, and curl. `platform/windows.rs` holds the platform functions, which the steps below fill. | CI's `windows` job passes clippy and the unit tests. The integration tests stay Unix-only, since their stand-ins are shell scripts. |
 | W3b | **The daemon runs:** the named pipe; child processes in a job object, started with `DETACHED_PROCESS`; each server's own stop command; `cmd /c` for user commands; the logon task. The integration tests' stand-ins become programs that run on Windows too. Three pull requests: the daemon's side first (the pipe, its job, Ctrl+C), then the processes (each server's stop command, user commands in jobs of their own, the logon task), then the integration tests' stand-ins. | `devid daemon run` answers the CLI on a runner, and the integration tests run on Windows. |
-| W3c | **PHP and the web servers:** the php-cgi pool (way (a)); nginx's and Caddy's configs with forward slashes (the paths' slashes came with W3b's tests); the wake port; on-demand's TCP table. | A site's PHP answers through nginx and through Caddy on a runner. |
+| W3c | **PHP and the web servers:** the php-cgi pool (way (a)); nginx's and Caddy's configs with forward slashes (the paths' slashes came with W3b's tests); the wake port; on-demand's TCP table. Three pull requests: PHP and the web servers first, then catalog extensions and new projects, then on-demand dev servers. | A site's PHP answers through nginx and through Caddy on a runner. |
 | W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. | `devid setup` and `devid uninstall` work on a runner. |
 | W3e | **End to end:** `scripts/windows-e2e.ps1` in CI, which W4 extends. | W3's "Done when" (see "Milestones"). |
 
@@ -362,6 +362,37 @@ The third pull request brings the integration tests to Windows:
   - **Site addresses:** with no redirect on Windows, they drop their port only when the web server listens on 80 and 443 itself. Before, `redirect_installed` was always true there.
   - **The TUI's `~`** is the user's home on Windows too.
   - **Unit tests:** the database and Mailpit spec tests, and the TUI's `~` tests, which W3a had marked for W3b, now run on Windows.
+
+### W3c's PHP (2026-12-01)
+
+The first of W3c's pull requests: PHP answers through nginx and through Caddy on Windows.
+
+- **The build:** the PHP project's folder, as it is, in `php\<version>\`, with Devid's `modules\php_xdebug.dll` and `php_pcov.dll`. `devid php install --from` takes such a folder, as a release's archive will hold one (W2's `windows-runtime.py`).
+- **Extensions:** `conf.d\devid-windows.ini`, which Devid owns, sets `extension_dir` and turns on each of Devid's extensions that the build has as a DLL. php.ini stays the owner's, and its paths are quoted with forward slashes.
+- **The pool** (`daemon::phpcgi`) is way (a) from W1:
+  - **Where it runs:** the supervisor runs it as `devid daemon php-pool <version>`, a process of Devid's own binary, where php-fpm runs elsewhere.
+  - **What it does:** it holds `127.0.0.1:9083` to `:9086`. When a connection waits, it starts php-cgi with the listening socket as its standard input. It starts more while every one is busy, up to 4, and ends them all after 10 s with no connection.
+  - **Busy:** the established connections on the port, from the TCP table.
+  - **Ending:** a kill-on-close job ends its php-cgi with it.
+- **The web servers:**
+  - nginx and Caddy reach PHP on `127.0.0.1:<port>`.
+  - nginx reloads with `nginx -s reload`.
+  - Their config checks start with no console.
+  - The configs' unit tests run on Windows, apart from on-demand sites, whose wake port is W3c's third part.
+- **PHP's CA bundle:** the Root store's certificates plus the Devid CA. Windows fetches some public roots only when a check first needs them, so a root it has never fetched is missing from the bundle. W3d's `devid doctor` may need to say so.
+- **Tests:**
+  - **Integration:** `php` and `sites` run on Windows. The stand-ins are `php.exe` and a `php-cgi.exe` that accepts on the socket it is given, and a new test checks the pool's on-demand start, growth and idle stop.
+  - **Two tests stay Unix-only:** a stop during php-fpm's startup, and SIGTERM.
+  - **Test ports:** each test daemon gets a port base of its own (`DEVID_PHP_PORT_BASE`), and a short idle time (`DEVID_PHP_IDLE`) where a test needs one.
+- **CI's `windows-e2e` job:** the real thing on a runner, with no setup (W3d) and PHP, nginx and Caddy from upstream.
+  - PHP 8.5 answers through nginx over HTTP and HTTPS, with Devid's extensions, and makes an HTTPS request with the CA bundle.
+  - 4 requests at once take several php-cgi, which stop when idle.
+  - A new site is served after `nginx -s reload`.
+  - PHP answers through Caddy too.
+  - Nothing is left running after the daemon stops.
+- **Next in W3c:**
+  - catalog extensions and `devid new` (the `ext` and `new` tests);
+  - on-demand dev servers: the wake port and the TCP table.
 
 ## Sources (2026-11-30)
 

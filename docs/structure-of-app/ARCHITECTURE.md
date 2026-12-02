@@ -141,6 +141,7 @@ browser → foo.test
   → /etc/resolver/test → Devid DNS resolver → 127.0.0.1
   → :443 (LaunchDaemon from helper) → active web server (Caddy | nginx | Apache)
   → php-fpm socket for the site's PHP version (pm = ondemand)
+     (Windows: 127.0.0.1:<port> of Devid's PHP pool, which starts php-cgi on demand)
 ```
 
 There is exactly one active web server globally.
@@ -154,6 +155,18 @@ There is exactly one active web server globally.
 - **Xdebug and pcov:** shipped as separate `.so` files per version. They are off by default. Enabling one drops an ini into the scan dir and restarts that version's php-fpm.
 - **OPcache:** on. JIT is off (`opcache.jit = disable` with `opcache.jit_buffer_size = 0`; a bare `off` parses as an empty boolean), so no JIT entitlement is needed under the hardened runtime.
 - **Shims:** `php` and `composer` live in `~/.devid/bin`. A shim resolves the version from the current directory: an isolated site's version if the directory belongs to one, otherwise the global default. `php8.3`, `php8.4` and `php8.5` beside them always run that version (D-053).
+- **Windows (D-066, Phase 17 W3c):** no php-fpm there, so Devid runs php-cgi itself.
+  - **The build:** the PHP project's own NTS x64 build, as it is, in `php\<version>\`: `php.exe` and `php-cgi.exe` beside `php8.dll`, the libraries they load and `ext\`. Devid's `modules\php_xdebug.dll` and `php_pcov.dll` sit beside them (`php::cli_bin`, `server_bin`, `module`).
+  - **Extensions:** most of Devid's are DLLs there. `etc\conf.d\devid-windows.ini`, which Devid owns, sets `extension_dir` and turns on each of Devid's extensions that the build has as a DLL, so php.ini stays the owner's. Ini paths on Windows are quoted with forward slashes.
+  - **The pool** (`daemon::phpcgi`): for each wanted version the supervisor runs `devid daemon php-pool <version>`, Devid's own binary, as it runs php-fpm elsewhere.
+    - It holds `127.0.0.1:<port>`: 9083 for PHP 8.3, up to 9086 for 8.6 (`php::port`). Tests give each daemon a base of its own in `DEVID_PHP_PORT_BASE`, since ports, unlike sockets, are the whole computer's.
+    - It runs no php-cgi until a connection waits. Then it starts php-cgi with the listening socket as its standard input and no standard output or error, the way php-cgi's own parent starts its children, and php-cgi accepts on it (W1's way (a)).
+    - While more connections are established on the port than php-cgi run, it starts another, up to 4. Once the port has had none for 10 s, it ends them all, as `pm = ondemand` with `pm.max_children = 4` and `pm.process_idle_timeout = 10s`.
+    - "Established" comes from the TCP table: the pool never accepts, so each connection is a php-cgi's or waits for one.
+    - php-cgi gets no `PHP_FCGI_CHILDREN` and no request limit. One that exits within 2 s of its start is logged with its exit code, and the next start waits 1 s.
+    - The pool sits in a kill-on-close job of its own, so its php-cgi end with it. It writes `run\php<tag>.sock` once it listens, as the sign the supervisor waits for, and logs to `log\php<tag>-cgi.log`.
+  - **The web server** reaches it on `127.0.0.1:<port>` (`php::fastcgi`), since nginx for Windows has no Unix sockets. nginx reloads with `nginx -s reload` there (`webserver::Reload::Command`), and the config checks start with no console.
+  - **TLS:** `cacert.pem` is the Root store's certificates plus the Devid CA (`ca::write_cacert`). Windows fetches some public roots only when a check first needs them, so a root it has never fetched is not in the bundle.
 
 ## Client rule (D-012)
 

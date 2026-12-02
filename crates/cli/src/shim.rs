@@ -47,7 +47,7 @@ pub fn resolve(paths: &Paths, cwd: &Path) -> Result<(String, PathBuf), String> {
 }
 
 fn php_bin(paths: &Paths, version: &str) -> Result<PathBuf, String> {
-    let bin = php::dir(paths, version).join("bin/php");
+    let bin = php::cli_bin(paths, version);
     if !bin.is_file() {
         return Err(format!("PHP {version} is not installed; run `devid php install {version}`"));
     }

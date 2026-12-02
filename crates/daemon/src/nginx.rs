@@ -252,7 +252,11 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
     Some(match site.mode {
         Mode::Php => {
             let root = quotable(&site.docroot)?;
-            let sock = quotable(Path::new(&format!("unix:{}", php::socket(paths, &site.php).display())))?;
+            // php-fpm's socket, or on Windows the PHP pool's port (D-066).
+            let sock = match php::fastcgi(paths, &site.php) {
+                php::FastCgi::Socket(path) => quotable(Path::new(&format!("unix:{}", path.display())))?,
+                php::FastCgi::Port(port) => format!("127.0.0.1:{port}"),
+            };
             // D-065: a WordPress network in subfolders, with WordPress's nginx rules: /<site>/wp-…
             // and /<site>/….php are the main site's files. The redirect is relative, so the port
             // stays (S1).
@@ -393,13 +397,20 @@ pub fn write_checked(paths: &Paths, text: &str) -> io::Result<bool> {
     let dir = conf.parent().expect("conf has a parent");
     fs::create_dir_all(dir)?;
     fs::create_dir_all(prefix(paths).join("tmp"))?;
+    // nginx.org's Windows build has the uwsgi and scgi modules, which Devid's own builds leave out,
+    // and makes their temp folders under `<prefix>/temp`, which must exist (D-066).
+    if cfg!(windows) {
+        fs::create_dir_all(prefix(paths).join("temp"))?;
+    }
     fs::create_dir_all(paths.log_dir())?;
     fs::write(dir.join("mime.types"), MIME_TYPES)?;
     fs::write(dir.join("fastcgi_params"), FASTCGI_PARAMS)?;
 
     let candidate = dir.join("nginx.conf.new");
     fs::write(&candidate, text)?;
-    let out = Command::new(bin(paths))
+    let mut check = Command::new(bin(paths));
+    crate::sys::no_console(&mut check);
+    let out = check
         .arg("-t")
         .arg("-e")
         .arg(error_log(paths))
@@ -416,20 +427,28 @@ pub fn write_checked(paths: &Paths, text: &str) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The arguments that run nginx with Devid's config.
+fn config_args(paths: &Paths) -> Vec<OsString> {
+    vec!["-e".into(), error_log(paths).into(), "-p".into(), prefix(paths).into(), "-c".into(), conf(paths).into()]
+}
+
+/// `nginx -s <signal>` for the running nginx: on Windows (D-066), a stop or a reload, which `-s` sends
+/// it through a named event, after reading its pid from the config's pid file.
+pub fn control(paths: &Paths, signal: &str) -> Vec<OsString> {
+    [config_args(paths), vec!["-s".into(), signal.into()]].concat()
+}
+
 pub fn spec(paths: &Paths) -> Spec {
-    let config: Vec<OsString> =
-        vec!["-e".into(), error_log(paths).into(), "-p".into(), prefix(paths).into(), "-c".into(), conf(paths).into()];
     Spec {
         program: bin(paths),
-        args: [config.clone(), vec!["-g".into(), "daemon off;".into()]].concat(),
+        args: [config_args(paths), vec!["-g".into(), "daemon off;".into()]].concat(),
         env: Vec::new(),
         pid_file: pid_file(paths),
         write_pid: false,
         comm: "nginx",
         stop_signal: crate::sys::SIGQUIT,
-        // Windows (D-066): the running nginx's graceful quit, which `-s` sends it through a named
-        // event, after reading its pid from the config's pid file.
-        stop_command: Some(StopCommand::Program(bin(paths), [config, vec!["-s".into(), "quit".into()]].concat())),
+        // Windows (D-066): the running nginx's graceful quit.
+        stop_command: Some(StopCommand::Program(bin(paths), control(paths, "quit"))),
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,
@@ -441,6 +460,16 @@ pub fn spec(paths: &Paths) -> Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// php-fpm's socket, or on Windows the PHP pool's port (D-066).
+    fn fastcgi_pass(tag: &str) -> &'static str {
+        match (cfg!(windows), tag) {
+            (true, "84") => "fastcgi_pass 127.0.0.1:9084;",
+            (true, _) => "fastcgi_pass 127.0.0.1:9085;",
+            (false, "84") => "fastcgi_pass \"unix:/h/.devid/run/php84.sock\";",
+            (false, _) => "fastcgi_pass \"unix:/h/.devid/run/php85.sock\";",
+        }
+    }
 
     fn site(name: &str, docroot: &str, php: &str) -> Site {
         Site {
@@ -467,7 +496,6 @@ mod tests {
         assert_eq!(quotable(Path::new("/x/y")).as_deref(), Some(r#""/x/y""#));
     }
 
-    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -484,7 +512,7 @@ mod tests {
         // D-065: one level of subdomains, by an expression (a wildcard name matches every depth).
         assert!(conf.contains(r"server_name blog.test ~^[a-z0-9-]+\.blog\.test$;"), "{conf}");
         assert!(conf.contains("root \"/p/blog/public\";"));
-        assert!(conf.contains("fastcgi_pass \"unix:/h/.devid/run/php84.sock\";"));
+        assert!(conf.contains(fastcgi_pass("84")), "{conf}");
         assert!(conf.contains("client_body_temp_path \"/h/.devid/nginx/tmp/body\";"));
         assert!(conf.contains("fastcgi_buffer_size 32k;"));
         assert!(conf.contains("# skipped evil"), "unsafe path is skipped, not injected");
@@ -493,7 +521,6 @@ mod tests {
         assert!(!conf.contains("proxy_pass"), "PHP sites are served as before");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_static_and_proxy() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -558,7 +585,7 @@ mod tests {
         assert!(!conf.contains("devid_wake") && !conf.contains("log_format"), "nothing on demand unless set");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
+    #[cfg_attr(windows, ignore = "W3c: on-demand sites' wake port on Windows")]
     #[test]
     fn render_on_demand() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -609,7 +636,6 @@ mod tests {
         assert!(!erd.contains("access_log") && !erd.contains("@devid_wake"), "only on-demand sites: {erd}");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -622,7 +648,6 @@ mod tests {
         assert!(net.find(rules).unwrap() < net.find("location / {").unwrap(), "before the locations");
     }
 
-    #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
     #[test]
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
@@ -631,7 +656,7 @@ mod tests {
         let local = &conf[conf.find("# saas on its local port").expect("a local-port block")..];
         let local = &local[..local.find("\n    }").unwrap()];
         assert!(local.contains("listen 127.0.0.1:8000 default_server;"), "{local}");
-        assert!(local.contains("fastcgi_pass \"unix:/h/.devid/run/php85.sock\";"), "same body as the .test block");
+        assert!(local.contains(fastcgi_pass("85")), "same body as the .test block");
         assert!(!local.contains("ssl"), "plain HTTP: the tunnel's edge does TLS");
         assert!(local.contains("server_name saas.test;"), "no subdomains on the local port (D-065)");
         assert_eq!(conf.matches("listen 127.0.0.1:8000").count(), 1);
