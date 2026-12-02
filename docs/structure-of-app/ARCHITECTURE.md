@@ -48,7 +48,7 @@ Implemented in M5:
   - Questions are bounds-checked, compression pointers in a question are rejected, and responses are never answered (no reflection).
 - `daemon::helper` (macOS-only, D-013) is the only code that runs as root, via `sudo devid helper apply …`, with every value passed explicitly and validated:
   - the TLD is a DNS label;
-  - the target ports are at least 1024;
+  - the target ports are at least 1024 (not on Windows, which has no privileged ports and no redirect);
   - the CA path is a regular file ending in `ca/devid-ca.crt`.
 - `devid helper install` (and `uninstall`, `status`, `--dry-run`) does the following, and uninstall reverses it:
   - `/etc/resolver/<tld>` → `nameserver 127.0.0.1` / `port <dns_port>`. A foreign file (Valet's) is backed up once to `<file>.devid-backup` and restored on uninstall.
@@ -56,6 +56,12 @@ Implemented in M5:
   - Another app can switch pf off on loopback (`skip on lo0`), and the rules then stop matching. An anchor reload does not undo that, so `helper install` also runs `pfctl -O -f /etc/pf.conf`, but only when `lo0` is skipped (D-047).
   - The Devid CA is trusted for SSL only in the System keychain; it is name-constrained to `.<tld>`.
   - The DNS cache is flushed.
+- **On Windows (D-066, Phase 17 W3d),** the step runs as an administrator after UAC's prompt (`sys::run_elevated`, `ShellExecuteEx` with `runas`), or at once where the user already is one, as on CI's runner:
+  - **What it does:** an NRPT rule, commented `Devid`, sends `.<tld>` and every name under it to `127.0.0.1` (`Add-DnsClientNrptRule`, then `Clear-DnsClientCache`); the Devid CA goes into the machine's Root store (`certutil -addstore Root`), after any earlier one. Uninstall removes the rule and the CA by their marks. Nothing else needs an administrator: Windows has no privileged ports, so the web server listens on `127.0.0.1:80/443` and the DNS on `127.0.0.1:53` as the user. These are the defaults there (`config.rs`), and a rule names no port.
+  - **Its output:** the elevated process has no console of the user's, so it reports each line through a pipe in the run folder that it gets on its command line (`--report`), with the plan. UAC starts it with the user's own environment, not the caller's, so `DEVID_HOME` would not reach it.
+  - **Status** reads the rules from the registry (`DnsPolicyConfig` under `Dnscache\Parameters`) and the CA from the machine's Root store, which needs no administrator. `devid doctor` also reads a domain's Group Policy rules, which replace the local ones once there are any, and names whatever other program holds the web server's or the DNS's port (`ports::describe`; pid 4 is HTTP.sys, as IIS uses it).
+  - **Port 80 or 443 taken:** setup moves the web server to 8088 or 8443 first (`platform::free_web_ports`), so HTTPS stays on 443 when only 80 is taken, and says how to set it back.
+  - **The CRL:** each Windows leaf names `http://127.0.0.1:9081/devid-ca.crl`, which the daemon serves (`ca::serve_crl`): an empty CRL, signed at each request and good for 7 days. Schannel, and so curl.exe, refuses a leaf whose revocation it cannot check.
 - Once the pf rules are in place, `devid sites` shows URLs without a port (`standard_ports` in status).
 - `standard_ports_ok` in status (D-047) says whether port 80 really reaches the running web server. The check asks for an unknown host and expects "No Devid site for this host.", the catch-all reply of all three web servers. `doctor`, `devid status`, the TUI and the app show a failed check with its fix, and `setup` runs its sudo step for it.
 

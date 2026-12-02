@@ -1,8 +1,10 @@
-//! The one-time root setup (D-002, D-013). Run through `sudo devid helper apply …`; every other
-//! part of Devid runs as the owner. This file holds what both systems share: the plan, its
-//! validation, and `apply`. Which files and commands each system needs is in platform/: on macOS
-//! /etc/resolver, a pf anchor and the System keychain; on Linux systemd-resolved (turned on where it
-//! is off, D-059), an nftables table and the system CA store (D-057). `uninstall` reverses each.
+//! The one-time root setup (D-002, D-013). Run through `sudo devid helper apply …`, or on Windows
+//! as an administrator after UAC's prompt; every other part of Devid runs as the owner. This file
+//! holds what every system shares: the plan, its validation, and `apply`. Which files and commands
+//! each system needs is in platform/: on macOS /etc/resolver, a pf anchor and the System keychain;
+//! on Linux systemd-resolved (turned on where it is off, D-059), an nftables table and the system CA
+//! store (D-057); on Windows an NRPT rule and the machine's Root store (D-066). `uninstall`
+//! reverses each.
 //! The CA is name-constrained to `.<tld>` (see ca.rs), so trusting it cannot vouch for any real
 //! domain.
 
@@ -76,7 +78,9 @@ pub fn validate(plan: &Plan) -> io::Result<()> {
     }
     for (name, port) in [("dns", plan.dns_port), ("http", plan.http_port), ("https", plan.https_port)] {
         // Targets must be unprivileged: the point is that nginx and the daemon never need root.
-        if port < 1024 {
+        // Windows has no privileged ports and no redirect, so its servers listen on 53, 80 and 443
+        // themselves, as the user (D-066).
+        if cfg!(unix) && port < 1024 {
             return Err(err(format!("{name} port {port} must be 1024 or higher")));
         }
     }
@@ -163,7 +167,7 @@ pub fn apply(actions: &[Action], mut log: impl FnMut(&str)) -> io::Result<()> {
                 }
             }
             Action::Run { program, args, ok_to_fail } => {
-                let status = Command::new(program).args(args).status()?;
+                let status = run(program, args, &mut log)?;
                 if !status.success() && !ok_to_fail {
                     return Err(err(format!("`{}` failed ({status})", action.describe())));
                 }
@@ -171,6 +175,21 @@ pub fn apply(actions: &[Action], mut log: impl FnMut(&str)) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Runs a step's command. Its output goes to the terminal, where sudo runs it. On Windows the
+/// elevated process has no console of the user's, so the output goes through `log` (D-066).
+fn run(program: &str, args: &[String], log: &mut impl FnMut(&str)) -> io::Result<std::process::ExitStatus> {
+    if cfg!(unix) {
+        return Command::new(program).args(args).status();
+    }
+    let out = Command::new(program).args(args).output()?;
+    for line in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
+        if !line.trim().is_empty() {
+            log(&format!("  {}", line.trim_end()));
+        }
+    }
+    Ok(out.status)
 }
 
 /// Read-only checks of the root step, usable without root.
@@ -200,7 +219,8 @@ mod tests {
         let ok = plan(&dir);
         assert!(validate(&ok).is_ok());
         assert!(validate(&Plan { tld: "te st".into(), ..ok.clone() }).is_err());
-        assert!(validate(&Plan { http_port: 80, ..ok.clone() }).is_err(), "targets must be unprivileged");
+        let low = validate(&Plan { http_port: 80, ..ok.clone() });
+        assert_eq!(low.is_err(), cfg!(unix), "targets must be unprivileged, where there are such ports");
         assert!(validate(&Plan { ca_cert: "/etc/passwd".into(), ..ok.clone() }).is_err());
         // A symlink needs Developer Mode on Windows; the elevated step there takes no links (W3d).
         #[cfg(unix)]

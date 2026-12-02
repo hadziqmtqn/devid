@@ -1,16 +1,20 @@
-//! Windows 11 x64 (D-066). W3a puts the interface in place; W3's later steps fill it
-//! (docs/roadmap/phase-17.md), each marked on its function:
-//! - W3b: the logon task that starts the daemon (done);
+//! Windows 11 x64 (D-066). W3a put the interface in place; W3's later steps fill it
+//! (docs/roadmap/phase-17.md):
+//! - W3b: the logon task that starts the daemon;
 //! - W3c: on-demand's open-connection check;
-//! - W3d: the elevated step (an NRPT rule for `.test`, the CA in the machine's Root store), PATH in
-//!   the registry, and `devid doctor`'s checks;
+//! - W3d: PATH in the registry; the elevated step, run after UAC's prompt: an NRPT rule that sends
+//!   `.test` to Devid's DNS on 127.0.0.1:53, and the CA in the machine's Root store; the web server
+//!   on 80 and 443 itself, and `devid doctor`'s checks of the rule and of whatever holds those ports;
 //! - W5: the desktop app and Open in Terminal.
 
 use super::Check;
 use crate::{
+    ca,
+    config::Config,
     helper::{Action, Plan},
     install,
     paths::{self, Paths},
+    ports,
     protocol::{self, Request},
 };
 use std::{
@@ -23,12 +27,18 @@ use std::{
 };
 
 pub const NAME: &str = "Windows";
+/// Who makes the system setup's changes, and what asks for that: `sudo`, or on Windows UAC's prompt
+/// (D-066).
+pub const ADMIN: &str = "an administrator";
+pub const ELEVATE_WITH: &str = "UAC";
+/// What the system setup sets up, as setup and uninstall name it.
+pub const SYSTEM_SETUP: &str = "system setup (.test DNS, CA trust)";
 /// `explorer.exe <url>` opens it in the default browser.
 pub const OPEN_COMMAND: &str = "explorer";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
-/// redirect to lose.
-pub const REDIRECT_FIX: &str = "ports 80 and 443 do not reach the web server; run `devid doctor`";
+/// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
+pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
 pub const SERVICE: &str = "logon task Devid";
 /// The desktop app comes to Windows in W5.
 pub const DESKTOP_APP: bool = false;
@@ -41,19 +51,212 @@ pub fn arch_key() -> &'static str {
     "windows-x86_64"
 }
 
-/// W3d.
-pub fn install_actions(_plan: &Plan) -> Vec<Action> {
-    Vec::new()
+/// The comment on Devid's NRPT rule, by which setup replaces it and uninstall removes it.
+pub const NRPT_COMMENT: &str = "Devid";
+
+/// Windows PowerShell, which every Windows 11 has, for the NRPT cmdlets.
+fn powershell() -> PathBuf {
+    system32(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
-/// W3d.
+/// A step that runs `script` in Windows PowerShell and fails at the script's first error.
+fn powershell_step(script: &str) -> Action {
+    let args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"];
+    Action::Run {
+        program: powershell().display().to_string(),
+        args: args
+            .iter()
+            .map(|a| a.to_string())
+            .chain([format!("$ErrorActionPreference = 'Stop'; {script}")])
+            .collect(),
+        ok_to_fail: false,
+    }
+}
+
+/// Removes every NRPT rule with Devid's comment.
+fn remove_nrpt_rules() -> String {
+    format!(
+        "Get-DnsClientNrptRule | Where-Object Comment -eq '{NRPT_COMMENT}' | \
+         ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force }}"
+    )
+}
+
+/// Replaces Devid's NRPT rule with one that sends `.<tld>` and every name under it, and nothing
+/// else, to Devid's DNS on 127.0.0.1 (a rule takes no port, so the DNS listens on 53), then empties
+/// the DNS cache, which may hold a failed lookup. The TLD is a valid site name (`helper::validate`),
+/// so it needs no quoting beyond the script's own.
+pub fn nrpt_install_script(tld: &str) -> String {
+    format!(
+        "{}; Add-DnsClientNrptRule -Namespace '.{tld}' -NameServers '127.0.0.1' -Comment '{NRPT_COMMENT}'; \
+         Clear-DnsClientCache",
+        remove_nrpt_rules()
+    )
+}
+
+/// Removes the Devid CA from the machine's Root store, by its name (`ca::CA_NAME`): an earlier one
+/// before setup adds the current one, or the current one at uninstall.
+fn remove_ca_script() -> String {
+    format!(
+        "Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object {{ $_.Subject -like '*CN={}*' }} | Remove-Item",
+        ca::CA_NAME
+    )
+}
+
+/// The elevated step (D-066): the CA in the machine's Root store, which Chrome, Edge, Firefox and
+/// curl.exe trust, and the NRPT rule for `.<tld>`. Nothing else needs an administrator: the web
+/// server and the DNS listen on 80, 443 and 53 as the user.
+pub fn install_actions(plan: &Plan) -> Vec<Action> {
+    vec![
+        powershell_step(&remove_ca_script()),
+        Action::Run {
+            program: system32("certutil.exe").display().to_string(),
+            args: vec!["-addstore".into(), "Root".into(), plan.ca_cert.display().to_string()],
+            ok_to_fail: false,
+        },
+        powershell_step(&nrpt_install_script(&plan.tld)),
+    ]
+}
+
+/// What `install_actions` did, undone: Devid's NRPT rule and its CA go.
 pub fn uninstall_actions(_plan: &Plan) -> Vec<Action> {
+    vec![
+        powershell_step(&format!("{}; Clear-DnsClientCache", remove_nrpt_rules())),
+        powershell_step(&remove_ca_script()),
+    ]
+}
+
+/// Whether the elevated step's parts are in place: Devid's NRPT rule among the machine's local
+/// rules, and the CA in the machine's Root store. Both are read from where Windows keeps them,
+/// which needs no administrator.
+pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
+    let rule = nrpt_rules()
+        .is_ok_and(|(local, _)| local.iter().any(|(names, servers)| sends_to_devid(names, servers, &plan.tld)));
+    let trusted = ca_der(&plan.ca_cert).is_some_and(|der| crate::sys::in_machine_root(&der).unwrap_or(false));
+    vec![("NRPT rule", rule), ("CA trusted", trusted)]
+}
+
+/// The CA certificate at `path` in DER, as the Root store keeps it.
+fn ca_der(path: &Path) -> Option<Vec<u8>> {
+    pem::parse(fs::read(path).ok()?).ok().map(|p| p.into_contents())
+}
+
+/// An NRPT rule as namespaces and DNS servers.
+type Rule = (Vec<String>, Vec<String>);
+
+/// The machine's local NRPT rules and those of a domain's Group Policy.
+#[cfg(windows)]
+fn nrpt_rules() -> io::Result<(Vec<Rule>, Vec<Rule>)> {
+    let pairs = |rules: Vec<crate::sys::NrptRule>| -> Vec<Rule> {
+        rules.into_iter().map(|r| (r.namespaces, r.servers)).collect()
+    };
+    let (local, policy) = crate::sys::nrpt_rules()?;
+    Ok((pairs(local), pairs(policy)))
+}
+
+/// The registry's NRPT rules exist only on Windows; this copy keeps the module building elsewhere.
+#[cfg(not(windows))]
+fn nrpt_rules() -> io::Result<(Vec<Rule>, Vec<Rule>)> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Whether a rule sends `.<tld>` to Devid's DNS. Namespaces ignore case, as DNS names do.
+fn sends_to_devid(namespaces: &[String], servers: &[String], tld: &str) -> bool {
+    let ours = format!(".{tld}");
+    namespaces.iter().any(|n| n.eq_ignore_ascii_case(&ours)) && servers.iter().any(|s| s == "127.0.0.1")
+}
+
+/// The doctor's NRPT check: the rules in effect send `.<tld>` to Devid's DNS. A domain's Group
+/// Policy rules, once there are any, replace the machine's local ones, Devid's included.
+fn nrpt_check(local: &[Rule], policy: &[Rule], tld: &str) -> Check {
+    let effective = if policy.is_empty() { local } else { policy };
+    let ok = effective.iter().any(|(names, servers)| sends_to_devid(names, servers, tld));
+    let from = if policy.is_empty() { "" } else { ", from your domain's Group Policy" };
+    let fix = if !policy.is_empty() && local.iter().any(|(names, servers)| sends_to_devid(names, servers, tld)) {
+        format!(
+            "your domain's Group Policy sets NRPT rules, which replace Devid's; ask its administrator for a rule that \
+             sends .{tld} to 127.0.0.1"
+        )
+    } else {
+        "run `devid helper install`".to_string()
+    };
+    (ok, format!("Windows sends .{tld} lookups to Devid's DNS (the NRPT rules in effect{from})"), fix)
+}
+
+/// Whether a process that holds one of Devid's ports is Devid's own: a program in its home (the
+/// installed devid, nginx, Caddy), or this very program, as in a test home.
+fn devid_process(paths: &Paths, program: Option<&Path>) -> bool {
+    let Some(program) = program else { return false };
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let current = std::env::current_exe().ok();
+    lower(program).starts_with(&lower(&paths.home)) || current.is_some_and(|c| lower(&c) == lower(program))
+}
+
+/// Each of the web server's and the DNS's ports with the processes of other programs that hold it,
+/// as `describe` names them: whatever keeps Devid from it.
+fn ports_taken(
+    paths: &Paths,
+    config: &Config,
+    holders: impl Fn(u16, bool) -> Vec<(u32, Option<PathBuf>)>,
+) -> Vec<(u16, &'static str, Vec<String>)> {
+    [(config.http_port, false, "HTTP"), (config.https_port, false, "HTTPS"), (config.dns_port, true, "DNS")]
+        .into_iter()
+        .map(|(port, udp, what)| {
+            let others = holders(port, udp)
+                .into_iter()
+                .filter(|(_, program)| !devid_process(paths, program.as_deref()))
+                .map(|(pid, program)| ports::describe(pid, program.as_deref()))
+                .collect();
+            (port, what, others)
+        })
+        .collect()
+}
+
+/// Who holds a port, from the TCP and UDP tables.
+#[cfg(windows)]
+fn holders(port: u16, udp: bool) -> Vec<(u32, Option<PathBuf>)> {
+    crate::sys::port_holders(port, udp)
+}
+
+#[cfg(not(windows))]
+fn holders(_port: u16, _udp: bool) -> Vec<(u32, Option<PathBuf>)> {
     Vec::new()
 }
 
-/// W3d.
-pub fn system_status(_plan: &Plan) -> Vec<(&'static str, bool)> {
-    Vec::new()
+/// What `free_web_ports` does: a web port of 80 or 443 that another program holds moves to Devid's
+/// port elsewhere, 8088 or 8443, so the web server can start (D-066). HTTP.sys holds 80 wherever
+/// IIS or another of Windows' own services listens through it. Each move, with who holds the port.
+fn ports_to_move(taken: &[(u16, &'static str, Vec<String>)]) -> Vec<(u16, u16, String)> {
+    taken
+        .iter()
+        .filter(|(_, _, others)| !others.is_empty())
+        .filter_map(|(port, _, others)| match port {
+            80 => Some((80, 8088, others.join(", "))),
+            443 => Some((443, 8443, others.join(", "))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Before setup starts the daemon: moves the web server off port 80 or 443 while another program
+/// holds it, so that Devid still serves, with HTTPS on 443 when only 80 is taken. What moved, for
+/// setup to say.
+pub fn free_web_ports(paths: &Paths) -> Option<String> {
+    let mut config = Config::load_or_create(&paths.config()).ok()?;
+    let moves = ports_to_move(&ports_taken(paths, &config, holders));
+    if moves.is_empty() {
+        return None;
+    }
+    let mut said = Vec::new();
+    for (from, to, who) in moves {
+        if from == 80 {
+            config.http_port = to;
+        } else {
+            config.https_port = to;
+        }
+        said.push(format!("port {from} is held by {who}, so the web server listens on {to}"));
+    }
+    config.save(&paths.config()).ok()?;
+    Some(format!("{}; once it is free, set it back in {}", said.join("; "), paths.config().display()))
 }
 
 /// Whether ports 80 and 443 reach the web server. There is no redirect on Windows: the web server
@@ -63,9 +266,9 @@ pub fn redirect_installed(plan: &Plan) -> bool {
     plan.http_port == 80 && plan.https_port == 443
 }
 
-/// Setup stops here until W3 is done.
+/// PowerShell's NRPT cmdlets and certutil come with every Windows 11.
 pub fn prerequisites() -> Result<(), String> {
-    Err("Devid does not run on Windows yet (Phase 17)".into())
+    Ok(())
 }
 
 /// Windows keeps the user's PATH in the registry (D-066), which Devid lists where it lists startup
@@ -245,9 +448,41 @@ pub fn browser_untrust() -> Option<Result<String, String>> {
     None
 }
 
-/// W3d: the effective NRPT policy, and what holds ports 53, 80 and 443.
-pub fn os_checks(_paths: &Paths) -> Vec<Check> {
-    Vec::new()
+/// The NRPT rules in effect, Devid's DNS on 53, and whatever else holds the web server's or the
+/// DNS's port.
+pub fn os_checks(paths: &Paths) -> Vec<Check> {
+    let config = Config::load_or_create(&paths.config()).unwrap_or_default();
+    let mut checks = Vec::new();
+    match nrpt_rules() {
+        Ok((local, policy)) => checks.push(nrpt_check(&local, &policy, &config.tld)),
+        Err(e) => checks.push((false, "Windows' NRPT rules can be read".into(), e.to_string())),
+    }
+    checks.push((
+        config.dns_port == 53,
+        format!("Devid's DNS is on port 53, where the NRPT rule sends .{} (now {})", config.tld, config.dns_port),
+        format!("set dns_port = 53 in {}, then `devid daemon restart`", paths.config().display()),
+    ));
+    for (port, what, others) in ports_taken(paths, &config, holders) {
+        let fix = match port {
+            80 => format!(
+                "stop it, or set http_port = 8088 in {} and `devid daemon restart` (HTTPS stays on 443)",
+                paths.config().display()
+            ),
+            443 => {
+                format!("stop it, or set https_port = 8443 in {} and `devid daemon restart`", paths.config().display())
+            }
+            _ => "stop it, or change the port in ~/.devid/config.toml".to_string(),
+        };
+        checks.push((
+            others.is_empty(),
+            match others.is_empty() {
+                true => format!("port {port} ({what}) is free for Devid"),
+                false => format!("port {port} ({what}) is free for Devid: {} holds it", others.join(", ")),
+            },
+            fix,
+        ));
+    }
+    checks
 }
 
 /// W5: Windows Terminal, else PowerShell.
@@ -311,6 +546,98 @@ mod tests {
         assert!(!redirect_installed(&plan(80, 18443)));
     }
 
+    fn plan(tld: &str, ca: &Path) -> Plan {
+        Plan { tld: tld.into(), dns_port: 53, http_port: 80, https_port: 443, ca_cert: ca.to_path_buf() }
+    }
+
+    /// The elevated step replaces Devid's earlier CA and rule with the current ones, for `.test` only,
+    /// and uninstall removes both. Each PowerShell step stops at its first error.
+    #[test]
+    fn the_elevated_step_adds_the_ca_and_the_rule_and_uninstall_removes_them() {
+        let ca = Path::new(r"C:\Users\Ana O'Neil\.devid\ca\devid-ca.crt");
+        let install = install_actions(&plan("test", ca));
+        let scripts = |actions: &[Action]| -> Vec<String> {
+            actions
+                .iter()
+                .filter_map(|a| match a {
+                    Action::Run { program, args, .. } if program.ends_with("powershell.exe") => args.last().cloned(),
+                    _ => None,
+                })
+                .collect()
+        };
+        let ps = scripts(&install);
+        assert_eq!(ps.len(), 2);
+        assert!(ps.iter().all(|s| s.starts_with("$ErrorActionPreference = 'Stop'; ")), "{ps:?}");
+        assert!(ps[0].contains("Cert:\\LocalMachine\\Root") && ps[0].contains("'*CN=Devid Local CA*'"), "{}", ps[0]);
+        match &install[1] {
+            Action::Run { program, args, ok_to_fail: false } => {
+                assert!(program.replace('/', "\\").ends_with(r"System32\certutil.exe"), "{program}");
+                assert_eq!(
+                    args,
+                    &["-addstore", "Root", r"C:\Users\Ana O'Neil\.devid\ca\devid-ca.crt"],
+                    "the path as one word"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let rule = &ps[1];
+        let (removed, added) =
+            (rule.find("Remove-DnsClientNrptRule").unwrap(), rule.find("Add-DnsClientNrptRule").unwrap());
+        assert!(removed < added, "Devid's earlier rule goes first: {rule}");
+        assert!(rule.contains("Where-Object Comment -eq 'Devid'"));
+        assert!(rule.contains("-Namespace '.test' -NameServers '127.0.0.1' -Comment 'Devid'"), "{rule}");
+        assert!(rule.ends_with("Clear-DnsClientCache"), "a failed lookup may be cached");
+
+        let undo = scripts(&uninstall_actions(&plan("test", ca)));
+        assert_eq!(undo.len(), 2);
+        assert!(undo[0].contains("Remove-DnsClientNrptRule") && !undo[0].contains("Add-"), "{}", undo[0]);
+        assert!(undo[1].contains("'*CN=Devid Local CA*'") && undo[1].ends_with("Remove-Item"));
+    }
+
+    /// The doctor reads the rules in effect: the machine's own, unless a domain's Group Policy sets
+    /// any, which then replace them, Devid's included.
+    #[test]
+    fn the_rules_in_effect_send_the_tld_to_devid() {
+        let rule = |namespace: &str, server: &str| (vec![namespace.to_string()], vec![server.to_string()]);
+        let ours = rule(".test", "127.0.0.1");
+        assert!(nrpt_check(std::slice::from_ref(&ours), &[], "test").0);
+        assert!(nrpt_check(&[rule(".TEST", "127.0.0.1")], &[], "test").0, "names ignore case");
+        assert!(!nrpt_check(&[rule(".test", "10.0.0.1")], &[], "test").0, "another DNS server");
+        assert!(!nrpt_check(&[rule(".shop.test", "127.0.0.1")], &[], "test").0, "a narrower rule");
+        let missing = nrpt_check(&[], &[], "test");
+        assert!(!missing.0 && missing.2 == "run `devid helper install`");
+
+        let replaced = nrpt_check(std::slice::from_ref(&ours), &[rule(".corp.example", "10.0.0.1")], "test");
+        assert!(!replaced.0, "Group Policy's rules replace the local ones");
+        assert!(replaced.1.contains("Group Policy") && replaced.2.contains("administrator"), "{replaced:?}");
+        assert!(nrpt_check(&[], &[ours], "test").0, "a policy that itself sends .test to 127.0.0.1");
+    }
+
+    /// Setup moves the web server off 80 or 443 while another program holds it, never off a port that
+    /// Devid's own server holds, and never the DNS's.
+    #[test]
+    fn a_web_port_that_another_program_holds_moves() {
+        let paths = Paths { home: PathBuf::from("C:/Users/Me/.devid") };
+        let config = Config { http_port: 80, https_port: 443, dns_port: 53, ..Config::default() };
+        let svchost = || Some(PathBuf::from("C:/Windows/System32/svchost.exe"));
+        let taken = |http: Vec<(u32, Option<PathBuf>)>| {
+            let https = vec![(9120, Some(PathBuf::from("c:/users/me/.DEVID/nginx/nginx.exe")))];
+            ports_taken(&paths, &config, move |port, udp| match (port, udp) {
+                (80, false) => http.clone(),
+                (443, false) => https.clone(),
+                (53, true) => vec![(2208, svchost())],
+                _ => Vec::new(),
+            })
+        };
+        let system = ports::describe(4, None);
+        let held = taken(vec![(4, None)]);
+        assert_eq!(held[0], (80, "HTTP", vec![system.clone()]));
+        assert_eq!(held[1], (443, "HTTPS", vec![]), "Devid's own nginx, whatever the case of its path");
+        assert_eq!(held[2], (53, "DNS", vec!["svchost.exe (pid 2208)".to_string()]));
+        assert_eq!(ports_to_move(&held), [(80, 8088, system)], "the DNS stays on 53, which the NRPT rule needs");
+        assert_eq!(ports_to_move(&taken(Vec::new())), []);
+    }
+
     /// Task Scheduler takes the task as written: its schema is strict, so this registers it under a
     /// test name, reads it back and removes it.
     #[cfg(windows)]
@@ -335,5 +662,55 @@ mod tests {
         queried.unwrap();
         deleted.unwrap();
         assert!(schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(&name)]).is_err(), "removed");
+    }
+
+    /// The tables name the process that listens on a TCP port or holds a UDP one: this one.
+    #[cfg(windows)]
+    #[test]
+    fn the_tables_name_who_holds_a_port() {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let me = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        for (port, is_udp) in [(tcp.local_addr().unwrap().port(), false), (udp.local_addr().unwrap().port(), true)] {
+            let held = holders(port, is_udp);
+            assert!(
+                held.iter().any(|(pid, program)| *pid == me && program.as_deref() == Some(exe.as_path())),
+                "{held:?}"
+            );
+        }
+        assert!(ports::holder(tcp.local_addr().unwrap().port()).unwrap().ends_with(&format!("(pid {me})")));
+    }
+
+    /// The elevated step for real, on CI's runner, which is an administrator without a prompt: the CA
+    /// and the rule are in place after install, as the Root store and the registry say, a second
+    /// install replaces rather than adds, and uninstall takes both away. Never elsewhere: it changes
+    /// the machine.
+    #[cfg(windows)]
+    #[test]
+    fn the_elevated_step_on_a_runner() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() || !crate::sys::is_root() {
+            eprintln!("skipped: only on CI's runner, as an administrator");
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("devid-elevated-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let paths = Paths { home: home.clone() };
+        ca::ensure_ca(&paths, "devid-it").unwrap();
+        let plan = plan("devid-it", &ca::ca_cert(&paths));
+        crate::helper::validate(&plan).unwrap();
+        let ours = |rules: &[Rule]| rules.iter().filter(|(names, _)| names.iter().any(|n| n == ".devid-it")).count();
+        assert_eq!(system_status(&plan), [("NRPT rule", false), ("CA trusted", false)]);
+        for _ in 0..2 {
+            crate::helper::apply(&install_actions(&plan), |line| eprintln!("{line}")).unwrap();
+            assert_eq!(system_status(&plan), [("NRPT rule", true), ("CA trusted", true)]);
+            let (local, _) = nrpt_rules().unwrap();
+            assert_eq!(ours(&local), 1, "{local:?}");
+            assert!(local.iter().any(|(names, servers)| names == &[".devid-it"] && servers == &["127.0.0.1"]));
+        }
+        crate::helper::apply(&uninstall_actions(&plan), |line| eprintln!("{line}")).unwrap();
+        assert_eq!(system_status(&plan), [("NRPT rule", false), ("CA trusted", false)]);
+        assert_eq!(ours(&nrpt_rules().unwrap().0), 0);
+        fs::remove_dir_all(&home).unwrap();
     }
 }

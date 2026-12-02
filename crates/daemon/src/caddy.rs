@@ -309,7 +309,7 @@ mod tests {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
         let conf = render(
             &paths,
-            &Config::default(),
+            &Config::high_ports(),
             &[site("blog", "/p/blog/public", "8.4"), site("evil", "/p/{env.HOME}", "8.5")],
         );
         assert!(conf.contains("admin off") && conf.contains("auto_https off"));
@@ -340,7 +340,7 @@ mod tests {
         let spa = Site { mode: Mode::Static, spa: true, ..site("app", "/p/app/dist", "8.4") };
         let dev = Site { mode: Mode::Proxy, upstream: 5173, ..site("erd", "/p/erd", "8.4") };
         let raw = Site { mode: Mode::Proxy, upstream: 3000, pass_host: true, ..site("raw", "/p/raw", "8.4") };
-        let conf = render(&paths, &Config::default(), &[spa, dev, raw]);
+        let conf = render(&paths, &Config::high_ports(), &[spa, dev, raw]);
         assert!(conf.contains("root * \"/p/app/dist\"") && conf.contains("try_files {path} {path}.html /index.html"));
         assert!(!conf.contains("php_fastcgi"));
         assert!(conf.contains("header_regexp Origin \"^https?://([a-z0-9-]+[.])?erd[.]test(:[0-9]+)?$\""));
@@ -355,7 +355,7 @@ mod tests {
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
         let net = Site { wp_subdir: true, preset: "wordpress", ..site("net", "/p/net", "8.5") };
-        let conf = render(&paths, &Config::default(), &[net, site("blog", "/p/blog", "8.5")]);
+        let conf = render(&paths, &Config::high_ports(), &[net, site("blog", "/p/blog", "8.5")]);
         let rules = "\t@wpms {\n\t\tnot file\n\t\tpath_regexp wpms ^/[^/]+(/wp-.*|/.*\\.php)$\n\t}\n\trewrite @wpms {re.wpms.1}\n";
         assert_eq!(conf.matches(rules).count(), 2, "the network's HTTPS and HTTP blocks (D-065)");
         assert_eq!(conf.matches("redir @wpms_admin {path}/ 301").count(), 2);
@@ -375,7 +375,7 @@ mod tests {
         };
         let raw = Site { pass_host: true, name: "raw".into(), host: "raw.test".into(), ..dev.clone() };
         let other = Site { mode: Mode::Proxy, upstream: 3000, ..site("erd", "/p/erd", "8.5") };
-        let conf = render(&paths, &Config::default(), &[dev, raw, other]);
+        let conf = render(&paths, &Config::high_ports(), &[dev, raw, other]);
         assert_eq!(
             conf.matches("\toutput file \"/h/.devid/run/requests-devid-site\" {").count(),
             3,
@@ -429,7 +429,7 @@ mod tests {
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
         let saas = Site { port: Some(8000), ..site("saas", "/p/saas/public", "8.5") };
-        let conf = render(&paths, &Config::default(), &[saas]);
+        let conf = render(&paths, &Config::high_ports(), &[saas]);
         assert!(conf.contains("trusted_proxies static 127.0.0.1/8 ::1"));
         assert!(
             conf.contains("# saas on its local port\nhttp://:8000 {\n\tbind 127.0.0.1\n\troot * \"/p/saas/public\"")

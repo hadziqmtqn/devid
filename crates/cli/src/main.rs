@@ -535,7 +535,7 @@ enum HelperAction {
     },
     /// Show which system pieces are in place
     Status,
-    /// Internal: runs as root via sudo
+    /// Internal: runs as root via sudo, or on Windows as an administrator after UAC's prompt
     #[command(hide = true)]
     Apply {
         mode: String,
@@ -549,6 +549,10 @@ enum HelperAction {
         https_port: u16,
         #[arg(long)]
         ca: PathBuf,
+        /// Windows: the pipe that `devid helper` reads, since the elevated process has no console of
+        /// its own to print to
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
 }
 
@@ -2034,7 +2038,7 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
                 devid_daemon::platform::prerequisites()?;
             }
             let actions = if install { h::install_actions(&plan) } else { h::uninstall_actions(&plan) };
-            println!("devid helper will (as root):");
+            println!("devid helper will (as {}):", devid_daemon::platform::ADMIN);
             for a in &actions {
                 println!("  - {}", a.describe());
             }
@@ -2042,34 +2046,80 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
                 println!("dry run: nothing changed");
                 return Ok(());
             }
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let status = std::process::Command::new("sudo")
-                .arg(exe)
-                .args(["helper", "apply", if install { "install" } else { "uninstall" }])
-                .args(["--tld", &plan.tld])
-                .args(["--dns-port", &plan.dns_port.to_string()])
-                .args(["--http-port", &plan.http_port.to_string()])
-                .args(["--https-port", &plan.https_port.to_string()])
-                .arg("--ca")
-                .arg(&plan.ca_cert)
-                .status()
-                .map_err(|e| format!("could not run sudo: {e}"))?;
-            if status.success() { Ok(()) } else { Err(format!("helper failed ({status})")) }
-        }
-        HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca } => {
-            if !devid_daemon::sys::is_root() {
-                return Err("`helper apply` must run as root; use `devid helper install`".into());
+            let mut args: Vec<std::ffi::OsString> = ["helper", "apply", if install { "install" } else { "uninstall" }]
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            for (flag, value) in [
+                ("--tld", plan.tld.clone()),
+                ("--dns-port", plan.dns_port.to_string()),
+                ("--http-port", plan.http_port.to_string()),
+                ("--https-port", plan.https_port.to_string()),
+            ] {
+                args.extend([flag.into(), value.into()]);
             }
+            args.extend(["--ca".into(), plan.ca_cert.clone().into_os_string()]);
+            elevate(paths, args)
+        }
+        HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca, report } => {
+            if !devid_daemon::sys::is_root() {
+                return Err(format!(
+                    "`helper apply` must run as {}; use `devid helper install`",
+                    devid_daemon::platform::ADMIN
+                ));
+            }
+            let mut out = devid_daemon::sys::report_to(report.as_deref()).map_err(|e| e.to_string())?;
             let plan = Plan { tld, dns_port, http_port, https_port, ca_cert: ca };
-            h::validate(&plan).map_err(|e| e.to_string())?;
-            let actions = match mode.as_str() {
-                "install" => h::install_actions(&plan),
-                "uninstall" => h::uninstall_actions(&plan),
-                other => return Err(format!("unknown helper mode {other:?}")),
+            let applied = h::validate(&plan).map_err(|e| e.to_string()).and_then(|()| {
+                let actions = match mode.as_str() {
+                    "install" => h::install_actions(&plan),
+                    "uninstall" => h::uninstall_actions(&plan),
+                    other => return Err(format!("unknown helper mode {other:?}")),
+                };
+                h::apply(&actions, |step| {
+                    let _ = writeln!(out, "  {step}");
+                })
+                .map_err(|e| e.to_string())
+            });
+            // Through a report, the error goes there too: this process has no console to show it.
+            let _ = match &applied {
+                Ok(()) => writeln!(out, "helper {mode} done"),
+                Err(e) if report.is_some() => writeln!(out, "devid: {e}"),
+                Err(_) => Ok(()),
             };
-            h::apply(&actions, |step| println!("  {step}")).map_err(|e| e.to_string())?;
-            println!("helper {mode} done");
-            Ok(())
+            applied
         }
     }
+}
+
+/// Runs `devid <args>` with the rights of the system setup: through sudo.
+#[cfg(unix)]
+fn elevate(_paths: &Paths, args: Vec<std::ffi::OsString>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let status = std::process::Command::new("sudo")
+        .arg(exe)
+        .args(args)
+        .status()
+        .map_err(|e| format!("could not run sudo: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("helper failed ({status})")) }
+}
+
+/// Runs `devid <args>` with the rights of the system setup: as an administrator after UAC's
+/// prompt (D-066), or at once in this console when this process already is one. The elevated
+/// process reports through a pipe in the run folder, which it gets on its command line, as it gets
+/// the plan: UAC starts it with the user's own environment, not this process's.
+#[cfg(windows)]
+fn elevate(paths: &Paths, mut args: Vec<std::ffi::OsString>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if devid_daemon::sys::is_root() {
+        let status = std::process::Command::new(exe).args(args).status().map_err(|e| e.to_string())?;
+        return if status.success() { Ok(()) } else { Err(format!("helper failed ({status})")) };
+    }
+    std::fs::create_dir_all(paths.run_dir()).map_err(|e| e.to_string())?;
+    let report = paths.run_dir().join("helper.sock");
+    args.extend(["--report".into(), report.clone().into_os_string()]);
+    println!("  (Windows asks whether Devid may make these changes)");
+    let code = devid_daemon::sys::run_elevated(&exe, &args, &report, |line| println!("{line}"))
+        .map_err(|e| format!("the system setup did not run: {e}"))?;
+    if code == 0 { Ok(()) } else { Err(format!("helper failed (exit code {code})")) }
 }
