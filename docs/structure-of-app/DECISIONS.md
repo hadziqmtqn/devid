@@ -1486,4 +1486,5 @@ See ARCHITECTURE, "PHP runtime".
   - It passed on the Ubuntu and Arch VMs: `devid mcp agents`, the 13 and 23 tools over stdio, tool calls, and `add` and `remove` with a stand-in `claude`; each uninstall left the VM as it was.
   - The owner's try of the AI Agents page worked; the one change asked for, the agents' official logos, went in before 0.24.0 (#188).
   - Codex, Cursor, VS Code and Claude Desktop were not tried with Devid: the first three are not installed on the M1, and Claude Desktop's config is the owner's to change. 0.24.0 ships Phase 18 (`phase-18.md`, "M6: 0.24.0-rc.1").
+- **Released (2026-12-01):** 0.24.0, release run 46672222172, is GitHub's Latest, and `devid-latest` carries it. The owner's M1 runs it. The guide's `/docs/mcp` went live on 2026-12-02, after the owner redeployed a push Vercel had missed (`phase-18.md`, "0.24.0").
 - **Status:** accepted on 2026-12-01; M1 to M5 done on 2026-12-01; M6 done and released in 0.24.0 on 2026-12-01.
