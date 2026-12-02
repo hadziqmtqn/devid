@@ -148,8 +148,13 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     # Quoted: PowerShell takes a bare -- as the end of its own parameters and drops it.
     Devid cmd add app dev '--' node server.js | Write-Host
     Devid cmd on-demand app dev | Write-Host
-    $page = Page 'app.test'
-    if ($page -ne 'node on demand') { Fail "app.test's first request through nginx: $page" }
+    # Each of those commands reloads nginx; until the last reload is done, an old worker answers
+    # "No Devid site". The first request that reaches app.test wakes its dev server.
+    WaitFor 'app.test in nginx' {
+        $script:page = TryPage 'app.test'
+        $script:page -notmatch '^(No Devid site.*)?$'
+    } 60
+    if ($script:page -ne 'node on demand') { Fail "app.test's first request through nginx: $($script:page)" }
     Write-Host "ok: the first request woke the site's dev server through 127.0.0.1:9080"
 
     Step 'Caddy'
