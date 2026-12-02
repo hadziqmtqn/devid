@@ -141,9 +141,11 @@ impl Default for Config {
             server: "nginx".into(),
             // D-062: 8.6 becomes the default once Xdebug 3.6.0 is stable and the catalog builds for it.
             default_php: "8.5".into(),
-            http_port: 8088,
-            https_port: 8443,
-            dns_port: 53535,
+            // Windows has no redirect to them, so its web server listens on 80 and 443 itself, and an
+            // NRPT rule names a DNS server without a port, so Devid's DNS listens on 53 (D-066).
+            http_port: if cfg!(windows) { 80 } else { 8088 },
+            https_port: if cfg!(windows) { 443 } else { 8443 },
+            dns_port: if cfg!(windows) { 53 } else { 53535 },
             parked: Vec::new(),
             links: BTreeMap::new(),
             isolated: BTreeMap::new(),
@@ -158,6 +160,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The defaults with the ports of macOS and Linux on every system, for tests that read the web
+    /// server's ports in what they render; Windows' defaults are 80, 443 and 53 (D-066).
+    #[cfg(test)]
+    pub fn high_ports() -> Self {
+        Self { http_port: 8088, https_port: 8443, dns_port: 53535, ..Self::default() }
+    }
+
     /// Load the config, writing the defaults first if the file does not exist yet.
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
         match fs::read_to_string(path) {

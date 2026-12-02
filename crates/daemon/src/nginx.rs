@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn render_sites() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
-        let config = Config::default();
+        let config = Config::high_ports();
         let conf = render(
             &paths,
             &config,
@@ -532,7 +532,7 @@ mod tests {
         let plain = Site { mode: Mode::Static, ..site("lp", "/p/lp", "8.4") };
         let dev = Site { mode: Mode::Proxy, upstream: 5173, ..site("erd-pro", "/p/erd", "8.4") };
         let raw = Site { mode: Mode::Proxy, upstream: 3000, pass_host: true, ..site("raw", "/p/raw", "8.4") };
-        let conf = render(&paths, &Config::default(), &[spa, plain, dev, raw]);
+        let conf = render(&paths, &Config::high_ports(), &[spa, plain, dev, raw]);
 
         assert!(conf.contains("root \"/p/app/dist\";") && conf.contains("try_files $uri $uri.html $uri/ /index.html;"));
         assert!(conf.contains("try_files $uri $uri.html $uri/ =404;"), "no SPA fallback unless asked");
@@ -600,7 +600,7 @@ mod tests {
             ..site("devid-site", "/p/site", "8.5")
         };
         let other = Site { mode: Mode::Proxy, upstream: 3000, ..site("erd", "/p/erd", "8.5") };
-        let conf = render(&paths, &Config::default(), &[dev, other]);
+        let conf = render(&paths, &Config::high_ports(), &[dev, other]);
         assert_eq!(conf.matches("log_format devid_last '$msec';").count(), 1);
         assert_eq!(
             conf.matches("access_log \"/h/.devid/run/requests-devid-site\" devid_last;").count(),
@@ -647,7 +647,7 @@ mod tests {
     fn render_wordpress_network_in_subfolders() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
         let net = Site { wp_subdir: true, preset: "wordpress", ..site("net", "/p/net", "8.5") };
-        let conf = render(&paths, &Config::default(), &[net, site("blog", "/p/blog", "8.5")]);
+        let conf = render(&paths, &Config::high_ports(), &[net, site("blog", "/p/blog", "8.5")]);
         let rules = "        if (!-e $request_filename) {\n            rewrite /wp-admin$ $uri/ permanent;\n            \
                      rewrite ^(/[^/]+)?(/wp-.*) $2 last;\n            rewrite ^(/[^/]+)?(/.*\\.php) $2 last;\n        }\n";
         assert_eq!(conf.matches(rules).count(), 1, "the network only (D-065): {conf}");
@@ -659,7 +659,7 @@ mod tests {
     fn render_local_port() {
         let paths = Paths { home: PathBuf::from("/h/.devid") };
         let saas = Site { port: Some(8000), ..site("saas", "/p/saas/public", "8.5") };
-        let conf = render(&paths, &Config::default(), &[saas, site("blog", "/p/blog/public", "8.4")]);
+        let conf = render(&paths, &Config::high_ports(), &[saas, site("blog", "/p/blog/public", "8.4")]);
         let local = &conf[conf.find("# saas on its local port").expect("a local-port block")..];
         let local = &local[..local.find("\n    }").unwrap()];
         assert!(local.contains("listen 127.0.0.1:8000 default_server;"), "{local}");
@@ -670,7 +670,7 @@ mod tests {
 
         // A proxy site on a local port: one retry group, used by both of its server blocks.
         let dev = Site { mode: Mode::Proxy, upstream: 3000, port: Some(8001), ..site("dev", "/p/dev", "8.4") };
-        let conf = render(&paths, &Config::default(), &[dev]);
+        let conf = render(&paths, &Config::high_ports(), &[dev]);
         assert_eq!(conf.matches("upstream devid_again_dev {").count(), 1);
         assert_eq!(conf.matches("proxy_pass http://devid_again_dev;").count(), 2);
     }

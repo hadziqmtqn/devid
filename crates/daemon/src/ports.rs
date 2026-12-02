@@ -17,12 +17,31 @@ pub fn in_use(port: u16) -> bool {
 }
 
 /// "php (pid 38571)" for the program listening on `port`, from lsof; None if lsof cannot tell.
+#[cfg(unix)]
 pub fn holder(port: u16) -> Option<String> {
     let out = Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
     let command = text.lines().find_map(|l| l.strip_prefix('c')).unwrap_or("?");
     Some(format!("{command} (pid {pid})"))
+}
+
+/// "nginx.exe (pid 4120)" for the program listening on `port`, from the TCP table (D-066).
+#[cfg(windows)]
+pub fn holder(port: u16) -> Option<String> {
+    crate::sys::port_holders(port, false).first().map(|(pid, program)| describe(*pid, program.as_deref()))
+}
+
+/// A process that holds a port, as setup and `devid doctor` name it. On Windows, pid 4 is the
+/// System process: HTTP.sys, which IIS and other Windows services listen through (D-066).
+pub fn describe(pid: u32, program: Option<&std::path::Path>) -> String {
+    match program.and_then(|p| p.file_name()) {
+        Some(name) => format!("{} (pid {pid})", name.to_string_lossy()),
+        None if cfg!(windows) && pid == 4 => {
+            "System (pid 4: HTTP.sys, which IIS and other Windows services use)".into()
+        }
+        None => format!("pid {pid}"),
+    }
 }
 
 /// Devid's own ports on Windows (D-066), where a Unix socket serves elsewhere: on-demand's wake

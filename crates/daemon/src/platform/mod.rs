@@ -19,10 +19,10 @@ use macos as os;
 use windows as os;
 
 pub use os::{
-    COPY_COMMANDS, DESKTOP_APP, DEVID_ASSET, NAME, OPEN_COMMAND, REDIRECT_FIX, SERVICE, arch_key, browser_trust,
-    browser_trust_needed, browser_untrust, established, install_actions, load_service, os_checks, prerequisites,
-    rc_files_for, redirect_installed, remove_service, service_loaded, service_path, stop_service, system_status,
-    terminal_command, unavailable_server, uninstall_actions,
+    ADMIN, COPY_COMMANDS, DESKTOP_APP, DEVID_ASSET, ELEVATE_WITH, NAME, OPEN_COMMAND, REDIRECT_FIX, SERVICE,
+    SYSTEM_SETUP, arch_key, browser_trust, browser_trust_needed, browser_untrust, established, free_web_ports,
+    install_actions, load_service, os_checks, prerequisites, rc_files_for, redirect_installed, remove_service,
+    service_loaded, service_path, stop_service, system_status, terminal_command, unavailable_server, uninstall_actions,
 };
 
 /// Seconds the login service gives the daemon to stop: a database may take a minute to stop

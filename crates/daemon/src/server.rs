@@ -329,6 +329,27 @@ fn on_demand_running(state: &State, sites: &[Site]) -> bool {
     sites.iter().any(|s| s.on_demand.as_ref().is_some_and(|c| state.commands.running_group(&s.name, c).is_some()))
 }
 
+/// Serves the CA's CRL on 127.0.0.1 (`ca::crl_port`), which each Windows leaf names (D-066):
+/// Windows' revocation check fetches it before it trusts a site, and keeps it for a week. One thread
+/// waits in `accept` and answers each request in turn.
+#[cfg(windows)]
+fn listen_crl(paths: &Paths) {
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", ca::crl_port())) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("devid: could not serve the CRL on 127.0.0.1:{}: {e}; curl.exe may refuse sites", ca::crl_port());
+            return;
+        }
+    };
+    let paths = paths.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(ondemand::READ_TIMEOUT));
+            ca::serve_crl(stream, &paths);
+        }
+    });
+}
+
 /// Bind the wake endpoint and serve it, once; it stays until the daemon stops. A thread blocked in
 /// `accept` costs nothing while no request needs it. On Unix it is `run/wake.sock`. On Windows it is
 /// a port on 127.0.0.1 (`ondemand::wake_port`, D-066), whose address goes in that file instead, as
@@ -496,6 +517,8 @@ pub fn run(paths: Paths) -> io::Result<()> {
             format!("failed: {e}")
         }
     };
+    #[cfg(windows)]
+    listen_crl(&paths);
     let commands = Commands::new(paths.clone());
     let state = Arc::new(State {
         dns,

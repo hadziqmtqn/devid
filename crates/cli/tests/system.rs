@@ -1,7 +1,7 @@
 //! M5 without root: the daemon's DNS responder over real UDP, and the helper's dry run and
-//! root guard. The root-only `helper apply` itself is verified manually (it changes the system).
-// Unix only until Phase 17 W3d, which brings the elevated step (NRPT, the CA) to Windows.
-#![cfg(unix)]
+//! root guard. The root-only `helper apply` itself is verified manually (it changes the system),
+//! and on Windows by CI: its runner is an administrator, where the platform's own test and
+//! `windows-e2e` run the elevated step for real (Phase 17 W3d).
 
 mod common;
 
@@ -66,9 +66,19 @@ fn dns_and_helper_without_root() {
     assert!(out.status.success(), "{}", stderr(&out));
     let plan = String::from_utf8_lossy(&out.stdout);
     // Each system's own parts (platform/): macOS's resolver file, pf and keychain; Linux's
-    // systemd-resolved drop-in, nftables unit and CA store (D-057).
+    // systemd-resolved drop-in, nftables unit and CA store (D-057); Windows' NRPT rule and the
+    // machine's Root store (D-066).
     let (install, uninstall): (&[&str], &str) = if cfg!(target_os = "macos") {
         (&["/etc/resolver/test", "pfctl", "add-trusted-cert"], "remove-trusted-cert")
+    } else if cfg!(windows) {
+        (
+            &[
+                "as an administrator",
+                "certutil.exe -addstore Root",
+                "Add-DnsClientNrptRule -Namespace '.test' -NameServers '127.0.0.1' -Comment 'Devid'",
+            ],
+            "Remove-DnsClientNrptRule",
+        )
     } else {
         (
             &["/etc/systemd/resolved.conf.d/devid.conf", "devid-ports.service", "update-ca-certificates"],
@@ -81,10 +91,20 @@ fn dns_and_helper_without_root() {
     let out = devid(&home, &["helper", "uninstall", "--dry-run"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains(uninstall));
 
-    // The root step refuses to run without root.
+    // The root step refuses to run without root. CI's Windows runner is an administrator, where it
+    // would change the machine.
+    #[cfg(unix)]
+    refuses_without_root(&home);
+
+    daemon.stop();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+fn refuses_without_root(home: &std::path::Path) {
     let ca = home.join("ca/devid-ca.crt");
     let out = devid(
-        &home,
+        home,
         &[
             "helper",
             "apply",
@@ -103,7 +123,4 @@ fn dns_and_helper_without_root() {
     );
     assert!(!out.status.success());
     assert!(stderr(&out).contains("must run as root"));
-
-    daemon.stop();
-    fs::remove_dir_all(&root).unwrap();
 }

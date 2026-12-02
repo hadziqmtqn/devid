@@ -367,7 +367,7 @@ mod tests {
             ..Site::default()
         };
         let evil = Site { name: "evil".into(), host: "evil.test".into(), docroot: "/p/\"x".into(), ..blog.clone() };
-        let conf = render(&paths, &Config::default(), &[blog, evil]);
+        let conf = render(&paths, &Config::high_ports(), &[blog, evil]);
         assert!(conf.contains("Listen 127.0.0.1:8088\n") && conf.contains("Listen 127.0.0.1:8443 https\n"));
         // One serving process, and room for old ones that finish open connections after a reload.
         assert!(conf.contains("StartServers 1\nServerLimit 16\nThreadsPerChild 25\nMaxRequestWorkers 25\n"));
@@ -396,7 +396,7 @@ mod tests {
         let base = Site { name: "app".into(), host: "app.test".into(), path: "/p/app".into(), ..Site::default() };
         let spa = Site { mode: Mode::Static, spa: true, docroot: "/p/app/dist".into(), ..base.clone() };
         let dev = Site { name: "erd".into(), host: "erd.test".into(), mode: Mode::Proxy, upstream: 5173, ..base };
-        let conf = render(&paths, &Config::default(), &[spa, dev]);
+        let conf = render(&paths, &Config::high_ports(), &[spa, dev]);
         assert!(conf.contains("DocumentRoot \"/p/app/dist\"") && conf.contains("FallbackResource /index.html"));
         assert!(!conf.contains("SetHandler"));
         assert!(conf.contains("LoadModule proxy_http_module libexec/apache2/mod_proxy_http.so"));
@@ -429,7 +429,7 @@ mod tests {
             ..base.clone()
         };
         let other = Site { name: "erd".into(), host: "erd.test".into(), mode: Mode::Proxy, upstream: 3000, ..base };
-        let conf = render(&paths, &Config::default(), &[dev, other]);
+        let conf = render(&paths, &Config::high_ports(), &[dev, other]);
         assert_eq!(conf.matches("CustomLog \"/h/.devid/run/requests-devid-site\" \"%{msec}t\"").count(), 3);
         assert_eq!(conf.matches("ErrorDocument 503 /.devid-wake\n").count(), 3, "https, http and the local port");
         assert_eq!(conf.matches("ErrorDocument 502 \"Nothing answers on localhost:4321").count(), 3);
@@ -473,7 +473,7 @@ mod tests {
             port: Some(8001),
             ..base
         };
-        let conf = render(&paths, &Config::default(), &[saas, dev]);
+        let conf = render(&paths, &Config::high_ports(), &[saas, dev]);
         assert!(conf.contains("# saas on its local port\nListen 127.0.0.1:8000\n<VirtualHost 127.0.0.1:8000>\n"));
         let local = &conf[conf.find("<VirtualHost 127.0.0.1:8001>").unwrap()..];
         assert!(local.contains("RequestHeader setifempty X-Forwarded-Proto \"http\""), "a tunnel's scheme is kept");

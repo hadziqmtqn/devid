@@ -1,6 +1,7 @@
 //! Windows' own API behind `sys` (D-066, Phase 17 W3b and W3c): the daemon's named pipe, the job
 //! objects that hold its children and each user command, process checks, the user's environment,
-//! Ctrl+C, php-cgi on a listening socket, the TCP table, the Root store and the user's PATH. It uses windows-sys and
+//! Ctrl+C, php-cgi on a listening socket, the TCP and UDP tables, the Root stores, the user's PATH,
+//! and W3d's elevated step: UAC and the NRPT rules in the registry. It uses windows-sys and
 //! std's portable parts only, so it also type-checks on macOS and Linux, where windows-sys declares
 //! the calls without linking them.
 
@@ -14,29 +15,36 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+use windows_sys::Win32::UI::{
+    Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+    WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, WM_SETTINGCHANGE},
 };
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-            ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-            INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
+            ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED,
+            ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
+            HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, SetHandleInformation,
+            WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         NetworkManagement::IpHelper::{
-            GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
-            TCP_TABLE_OWNER_PID_ALL,
+            GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
+            MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+            UDP_TABLE_OWNER_PID,
         },
         Networking::WinSock::{AF_INET, AF_INET6, POLLRDNORM, WSAPOLLFD, WSAPoll},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
             },
-            Cryptography::{CertCloseStore, CertEnumCertificatesInStore, CertOpenSystemStoreW},
+            Cryptography::{
+                CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
+                CERT_SYSTEM_STORE_LOCAL_MACHINE, CertCloseStore, CertEnumCertificatesInStore, CertOpenStore,
+                CertOpenSystemStoreW, HCERTSTORE,
+            },
             EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE,
-            TOKEN_QUERY, TOKEN_USER, TokenUser,
+            TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -64,8 +72,9 @@ use windows_sys::{
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Registry::{
-                HKEY_CURRENT_USER, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-                RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, RRF_NOEXPAND,
+                RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
+                RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
             },
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
@@ -889,6 +898,7 @@ pub fn connection_waits(socket: usize, timeout: Duration) -> io::Result<bool> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TcpEntry {
     pub established: bool,
+    pub listening: bool,
     pub local_port: u16,
     pub remote_port: u16,
     pub pid: u32,
@@ -911,14 +921,35 @@ fn tcp_rows(family: u16) -> io::Result<Vec<TcpEntry>> {
         AF_INET => (size_of::<MIB_TCPROW_OWNER_PID>() / 4, 0, 2, 4, 5),
         _ => (size_of::<MIB_TCP6ROW_OWNER_PID>() / 4, 12, 5, 11, 13),
     };
+    let rows = owner_table(row, |table, size| {
+        // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
+        unsafe { GetExtendedTcpTable(table, size, 0, family as u32, TCP_TABLE_OWNER_PID_ALL, 0) }
+    })?;
+    Ok(rows
+        .chunks_exact(row)
+        .map(|r| TcpEntry {
+            established: r[state] == MIB_TCP_STATE_ESTAB as u32,
+            listening: r[state] == MIB_TCP_STATE_LISTEN as u32,
+            local_port: table_port(r[local]),
+            remote_port: table_port(r[remote]),
+            pid: r[pid],
+        })
+        .collect())
+}
+
+/// A port as the tables keep it: in network order, in the low 16 bits.
+fn table_port(raw: u32) -> u16 {
+    u16::from_be((raw & 0xffff) as u16)
+}
+
+/// The rows of a table that `read` fills, as GetExtendedTcpTable and GetExtendedUdpTable do: a
+/// count, then rows of `row` u32s each.
+fn owner_table(row: usize, mut read: impl FnMut(*mut c_void, &mut u32) -> u32) -> io::Result<Vec<u32>> {
     let mut size = 0u32;
     loop {
         // u32 units: the table is a count followed by its rows.
         let mut table = vec![0u32; (size as usize).div_ceil(4).max(1)];
-        // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
-        let code = unsafe {
-            GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, family as u32, TCP_TABLE_OWNER_PID_ALL, 0)
-        };
+        let code = read(table.as_mut_ptr().cast(), &mut size);
         if code == ERROR_INSUFFICIENT_BUFFER {
             continue;
         }
@@ -927,19 +958,30 @@ fn tcp_rows(family: u16) -> io::Result<Vec<TcpEntry>> {
         }
         let count = table[0] as usize;
         if 1 + count * row > table.len() {
-            return Err(io::Error::other("the TCP table is shorter than its count"));
+            return Err(io::Error::other("the table is shorter than its count"));
         }
-        let port = |raw: u32| u16::from_be((raw & 0xffff) as u16);
-        return Ok(table[1..1 + count * row]
-            .chunks_exact(row)
-            .map(|r| TcpEntry {
-                established: r[state] == MIB_TCP_STATE_ESTAB as u32,
-                local_port: port(r[local]),
-                remote_port: port(r[remote]),
-                pid: r[pid],
-            })
-            .collect());
+        table.truncate(1 + count * row);
+        table.remove(0);
+        return Ok(table);
     }
+}
+
+/// The processes with a UDP socket on local port `port`, IPv4 or IPv6: what holds a DNS port.
+pub fn udp_owners(port: u16) -> io::Result<Vec<u32>> {
+    let mut pids = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        // (u32s in a row, then the local port's and pid's places in it)
+        let (row, local, pid) = match family {
+            AF_INET => (size_of::<MIB_UDPROW_OWNER_PID>() / 4, 1, 2),
+            _ => (size_of::<MIB_UDP6ROW_OWNER_PID>() / 4, 5, 6),
+        };
+        let rows = owner_table(row, |table, size| {
+            // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
+            unsafe { GetExtendedUdpTable(table, size, 0, family as u32, UDP_TABLE_OWNER_PID, 0) }
+        })?;
+        pids.extend(rows.chunks_exact(row).filter(|r| table_port(r[local]) == port).map(|r| r[pid]));
+    }
+    Ok(pids)
 }
 
 /// The certificates of the Root store, in DER: the user's and, through it, the machine's.
@@ -950,6 +992,24 @@ pub fn root_certificates() -> io::Result<Vec<Vec<u8>>> {
     if store.is_null() {
         return Err(last_error());
     }
+    Ok(store_certificates(store))
+}
+
+/// Whether the machine's own Root store holds `der`, where the elevated step puts the Devid CA
+/// (D-066). It opens the store read-only, which needs no administrator.
+pub fn machine_root_has(der: &[u8]) -> io::Result<bool> {
+    let name = wide("ROOT");
+    let flags = CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG;
+    // SAFETY: the system store provider takes the store's NUL-terminated name.
+    let store = unsafe { CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, flags, name.as_ptr().cast()) };
+    if store.is_null() {
+        return Err(last_error());
+    }
+    Ok(store_certificates(store).iter().any(|cert| cert == der))
+}
+
+/// Every certificate in `store`, in DER. The store is closed after.
+fn store_certificates(store: HCERTSTORE) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     let mut cert = null_mut();
     loop {
@@ -967,7 +1027,134 @@ pub fn root_certificates() -> io::Result<Vec<Vec<u8>>> {
     }
     // SAFETY: the store is open and nothing from it is used after.
     unsafe { CertCloseStore(store, 0) };
-    Ok(found)
+    found
+}
+
+/// Whether this process runs elevated: with an administrator's full token, as after UAC's prompt,
+/// or as any administrator where UAC is off, as on GitHub's runners.
+pub fn is_elevated() -> bool {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let token = Handle(token);
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: `elevation` is the structure this class writes, of the size given.
+    let read = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    read != 0 && elevation.TokenIsElevated != 0
+}
+
+/// Starts `program` with `parameters`, one NUL-terminated command line without the program, as an
+/// administrator through UAC's prompt, with no window, and waits for it to end: its exit code. A
+/// declined prompt is `PermissionDenied`.
+pub fn run_as_admin(program: &[u16], parameters: &[u16]) -> io::Result<u32> {
+    let verb = wide("runas");
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: program.as_ptr(),
+        lpParameters: parameters.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    // SAFETY: the strings end with NULs and outlive the call; the process handle is owned below.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: GetLastError has no preconditions.
+        return Err(match unsafe { GetLastError() } {
+            ERROR_CANCELLED => io::Error::new(io::ErrorKind::PermissionDenied, "the administrator prompt was declined"),
+            code => os_error(code),
+        });
+    }
+    if info.hProcess.is_null() {
+        return Err(io::Error::other("UAC started no process"));
+    }
+    let process = Handle(info.hProcess);
+    // SAFETY: the handle is open.
+    unsafe { WaitForSingleObject(process.0, INFINITE) };
+    let mut code = 0u32;
+    // SAFETY: the handle is open.
+    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+        return Err(last_error());
+    }
+    Ok(code)
+}
+
+/// One NRPT rule as the registry keeps it: the namespaces it covers (`.test`), its DNS servers, and
+/// its comment, by which Devid knows its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NrptRule {
+    pub namespaces: Vec<String>,
+    pub servers: Vec<String>,
+    pub comment: String,
+}
+
+/// Where `Add-DnsClientNrptRule` keeps the local rules, under HKEY_LOCAL_MACHINE.
+pub const LOCAL_NRPT: &str = r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
+/// Where a domain's Group Policy puts its rules, which replace the local ones once there are any.
+pub const POLICY_NRPT: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig";
+
+/// A registry key this process opened, closed when dropped.
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: the key is open and nothing else closes it.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// The NRPT rules under `HKEY_LOCAL_MACHINE\<path>` (`LOCAL_NRPT` or `POLICY_NRPT`), one subkey each.
+/// Any user may read them.
+pub fn nrpt_rules(path: &str) -> io::Result<Vec<NrptRule>> {
+    let mut key = null_mut();
+    // SAFETY: the path ends with a NUL; `key` is owned below.
+    match unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide(path).as_ptr(), 0, KEY_READ, &mut key) } {
+        0 => {}
+        ERROR_FILE_NOT_FOUND => return Ok(Vec::new()),
+        code => return Err(os_error(code)),
+    }
+    let key = Key(key);
+    let mut rules = Vec::new();
+    for index in 0.. {
+        // A key's name has at most 255 units.
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` units; the call sets `len` to those it wrote.
+        let code = unsafe {
+            RegEnumKeyExW(key.0, index, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut())
+        };
+        match code {
+            0 => {}
+            ERROR_NO_MORE_ITEMS => break,
+            code => return Err(os_error(code)),
+        }
+        let rule: Vec<u16> = name[..len as usize].iter().copied().chain(Some(0)).collect();
+        let text = |value: &str| -> io::Result<Vec<String>> {
+            let data = registry_value(key.0, &rule, value, RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+            Ok(data.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect())
+        };
+        rules.push(NrptRule {
+            namespaces: text("Name")?,
+            servers: text("GenericDNSServers")?
+                .iter()
+                .flat_map(|s| s.split(';').map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            comment: text("Comment")?.join(" "),
+        });
+    }
+    Ok(rules)
 }
 
 struct Stop {
@@ -1012,14 +1199,19 @@ pub fn wait_stop_event() -> u32 {
 /// A value of `HKEY_CURRENT_USER\Environment` as stored, its `%VAR%`s unexpanded; None if there is
 /// none. Windows builds a new process's PATH from the machine's `Path` and then this one.
 pub fn user_environment_value(name: &str) -> io::Result<Option<Vec<u16>>> {
-    let (key, value) = (wide("Environment"), wide(name));
     let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    registry_value(HKEY_CURRENT_USER, &wide("Environment"), name, flags)
+}
+
+/// Value `name` of `key\<subkey>` as stored, of the types `flags` allows; None if there is none. Its
+/// trailing NULs are dropped; a REG_MULTI_SZ keeps the NULs between its strings.
+fn registry_value(key: HKEY, subkey: &[u16], name: &str, flags: u32) -> io::Result<Option<Vec<u16>>> {
+    let value = wide(name);
     loop {
         let mut size = 0u32;
-        // SAFETY: no buffer: the call reports the size.
-        let code = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), flags, null_mut(), null_mut(), &mut size)
-        };
+        // SAFETY: no buffer: the call reports the size; the strings end with NULs.
+        let code =
+            unsafe { RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), flags, null_mut(), null_mut(), &mut size) };
         if code == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -1030,15 +1222,7 @@ pub fn user_environment_value(name: &str) -> io::Result<Option<Vec<u16>>> {
         let mut bytes = size;
         // SAFETY: `data` holds `bytes` bytes.
         let code = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                key.as_ptr(),
-                value.as_ptr(),
-                flags,
-                null_mut(),
-                data.as_mut_ptr().cast(),
-                &mut bytes,
-            )
+            RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), flags, null_mut(), data.as_mut_ptr().cast(), &mut bytes)
         };
         if code == ERROR_MORE_DATA {
             // It grew in between.

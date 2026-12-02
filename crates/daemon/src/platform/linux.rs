@@ -22,6 +22,12 @@ use std::{
 };
 
 pub const NAME: &str = "Linux";
+/// Who makes the system setup's changes, and what asks for that: `sudo`, or on Windows UAC's prompt
+/// (D-066).
+pub const ADMIN: &str = "root";
+pub const ELEVATE_WITH: &str = "sudo";
+/// What the system setup sets up, as setup and uninstall name it.
+pub const SYSTEM_SETUP: &str = "system setup (.test DNS, ports 80/443, CA trust)";
 pub const OPEN_COMMAND: &str = "xdg-open";
 /// Wayland's, then X11's clipboard tools; the first that runs wins.
 pub const COPY_COMMANDS: &[&[&str]] =
@@ -290,6 +296,12 @@ pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
 /// Whether the redirect for these ports is installed, so URLs need no port.
 pub fn redirect_installed(plan: &Plan) -> bool {
     fs::read_to_string(NFT_FILE).is_ok_and(|c| c == nft_rules(plan))
+}
+
+/// The redirect reaches the web server on its own ports, so another program on 80 or 443 does not
+/// keep it from starting; Windows moves it (D-066).
+pub fn free_web_ports(_paths: &Paths) -> Option<String> {
+    None
 }
 
 /// What the root step needs, checked before `sudo`: the tools, and a resolver it can use.

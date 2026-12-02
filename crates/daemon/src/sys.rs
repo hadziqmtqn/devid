@@ -1,6 +1,7 @@
 //! The calls into the OS that differ between Unix and Windows outside `platform/` (D-066): signals
 //! and processes, how a child starts, the daemon's socket, file modes and links, the account's
-//! home, login shell and environment, and curl. Each has a Unix side and a Windows side.
+//! home, login shell and environment, curl, and the elevated step's checks. Each has a Unix side and
+//! a Windows side.
 //!
 //! Phase 17 brings Windows in steps (docs/roadmap/phase-17.md). From W3b the daemon runs there: its
 //! API is a named pipe, a job object holds its children, each user command has a job of its own,
@@ -610,10 +611,91 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-/// W3d: the elevated step checks for an elevated token.
+/// Whether this process may make the elevated step's changes: on Windows, an elevated token (D-066).
 #[cfg(windows)]
 pub fn is_root() -> bool {
-    false
+    win32::is_elevated()
+}
+
+/// Runs `program args` as an administrator after UAC's prompt (D-066), as `sudo` runs the root step
+/// elsewhere, and waits for it: its exit code. The elevated process has no console of this one's,
+/// so it reports through a pipe at `report` (`report_to`), and `print` gets each line as it comes.
+#[cfg(windows)]
+pub fn run_elevated(program: &Path, args: &[OsString], report: &Path, mut print: impl FnMut(&str)) -> io::Result<u32> {
+    use io::BufRead;
+    let listener = Listener::bind(report)?;
+    let (file, parameters) = (nul_terminated(program.as_os_str()), quoted_words(args.iter().map(|a| a.as_os_str())));
+    let report_path = report.to_path_buf();
+    let elevated = std::thread::spawn(move || {
+        let parameters: Vec<u16> = parameters.into_iter().chain(Some(0)).collect();
+        let code = win32::run_as_admin(&file, &parameters);
+        // Whether or not it reported, a connection of this side's own ends the wait below.
+        let _ = Stream::connect(&report_path);
+        code
+    });
+    if let Ok(stream) = listener.accept() {
+        for line in io::BufReader::new(stream).lines() {
+            match line {
+                Ok(line) => print(&line),
+                Err(_) => break,
+            }
+        }
+    }
+    drop(listener);
+    let _ = fs::remove_file(report);
+    elevated.join().map_err(|_| io::Error::other("the elevated step's thread panicked"))?
+}
+
+/// Where the elevated step reports: the pipe at `report` that `run_elevated` holds, or standard
+/// output when it runs in this process's own console.
+pub fn report_to(report: Option<&Path>) -> io::Result<Box<dyn io::Write>> {
+    match report {
+        Some(path) => Ok(Box::new(Stream::connect(path)?)),
+        None => Ok(Box::new(io::stdout())),
+    }
+}
+
+/// Whether the machine's Root store holds the certificate `der` (D-066). Elsewhere the platform
+/// asks its own tools.
+#[cfg(windows)]
+pub fn in_machine_root(der: &[u8]) -> io::Result<bool> {
+    win32::machine_root_has(der)
+}
+
+#[cfg(unix)]
+pub fn in_machine_root(_der: &[u8]) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// The processes listening on TCP port `port` (`udp`: with a UDP socket on it) and each one's
+/// program, where this user may read it: what holds a port that Devid needs on Windows (D-066).
+/// Elsewhere `ports::holder` asks lsof.
+#[cfg(windows)]
+pub fn port_holders(port: u16, udp: bool) -> Vec<(u32, Option<PathBuf>)> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut pids: Vec<u32> = if udp {
+        win32::udp_owners(port).unwrap_or_default()
+    } else {
+        win32::tcp_table()
+            .map(|t| t.iter().filter(|e| e.listening && e.local_port == port).map(|e| e.pid).collect())
+            .unwrap_or_default()
+    };
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter()
+        .map(|pid| (pid, win32::program_path(pid).map(|p| PathBuf::from(OsString::from_wide(&p)))))
+        .collect()
+}
+
+/// An NRPT rule (D-066): the namespaces it covers, its DNS servers and its comment.
+#[cfg(windows)]
+pub use win32::NrptRule;
+
+/// The machine's local NRPT rules, which `Add-DnsClientNrptRule` writes, and those of a domain's
+/// Group Policy, which replace them once there are any.
+#[cfg(windows)]
+pub fn nrpt_rules() -> io::Result<(Vec<NrptRule>, Vec<NrptRule>)> {
+    Ok((win32::nrpt_rules(win32::LOCAL_NRPT)?, win32::nrpt_rules(win32::POLICY_NRPT)?))
 }
 
 /// The system's curl, by its full path so that no other curl on PATH stands in for it.
@@ -769,10 +851,19 @@ fn nul_terminated(text: &std::ffi::OsStr) -> Vec<u16> {
 /// ending with a NUL.
 #[cfg(windows)]
 fn command_line(program: &Path, args: &[OsString]) -> Vec<u16> {
+    let mut line = quoted_words(std::iter::once(program.as_os_str()).chain(args.iter().map(|a| a.as_os_str())));
+    line.push(0);
+    line
+}
+
+/// `words` joined by spaces, each quoted where the C runtime needs it to split them back, with no
+/// NUL at the end.
+#[cfg(windows)]
+fn quoted_words<'a>(words: impl Iterator<Item = &'a std::ffi::OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let (space, tab, quote, backslash) = (u16::from(b' '), u16::from(b'\t'), u16::from(b'"'), u16::from(b'\\'));
     let mut line = Vec::new();
-    for (i, word) in std::iter::once(program.as_os_str()).chain(args.iter().map(|a| a.as_os_str())).enumerate() {
+    for (i, word) in words.enumerate() {
         if i > 0 {
             line.push(space);
         }
@@ -797,7 +888,6 @@ fn command_line(program: &Path, args: &[OsString]) -> Vec<u16> {
         line.extend(std::iter::repeat_n(backslash, backslashes));
         line.push(quote);
     }
-    line.push(0);
     line
 }
 
@@ -830,6 +920,38 @@ mod tests {
         thread::sleep,
         time::{Duration, Instant},
     };
+
+    /// `run_elevated` for real on CI's runner, where an administrator's `runas` shows no prompt: the
+    /// elevated program, PowerShell here, connects to the report pipe, its lines come through in
+    /// order, and its exit code comes back. Never elsewhere: on a PC it would ask through UAC.
+    #[test]
+    fn the_elevated_step_reports_through_its_pipe() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() || !is_root() {
+            eprintln!("skipped: only on CI's runner, as an administrator");
+            return;
+        }
+        let report = std::env::temp_dir().join(format!("devid-report-{}.sock", std::process::id()));
+        let pipe = win32::pipe_name(&report).trim_start_matches(r"\\.\pipe\").to_string();
+        let script = format!(
+            "$p = New-Object IO.Pipes.NamedPipeClientStream('.', '{pipe}', [IO.Pipes.PipeDirection]::Out); \
+             $p.Connect(10000); $w = New-Object IO.StreamWriter($p); \
+             $w.WriteLine('  step one'); $w.WriteLine('helper install done'); $w.Flush(); $p.Dispose(); exit 3"
+        );
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let args: Vec<OsString> = ["-NoProfile", "-NonInteractive", "-Command", &script].map(OsString::from).to_vec();
+        let mut lines = Vec::new();
+        let code = run_elevated(&powershell, &args, &report, |line| lines.push(line.to_string())).unwrap();
+        assert_eq!(code, 3);
+        assert_eq!(lines, ["  step one", "helper install done"]);
+        assert!(!report.exists(), "the pipe's marker goes");
+
+        // A program that never reports ends the wait too.
+        let quiet: Vec<OsString> = ["-NoProfile", "-Command", "exit 0"].map(OsString::from).to_vec();
+        let mut none = Vec::new();
+        assert_eq!(run_elevated(&powershell, &quiet, &report, |line| none.push(line.to_string())).unwrap(), 0);
+        assert!(none.is_empty());
+    }
 
     /// A connection that waits is seen without being accepted, and counts as established on its
     /// port in the TCP table: how the PHP pool knows to start php-cgi and that php-cgi is busy.

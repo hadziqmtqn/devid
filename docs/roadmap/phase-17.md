@@ -448,6 +448,37 @@ The first of W3d's pull requests: what setup does on Windows without admin right
   - **Unit tests:** the PATH edit (on every system) and the shims as hard links, on Windows too.
 - **Next in W3d:** the elevated step under UAC (the NRPT rule, the CA in the machine's Root store with its CRL), Windows' own ports (53, 80 and 443) and the doctor's Windows checks; `system` waits for it.
 
+### W3d's elevated step (2026-12-02)
+
+The second of W3d's pull requests: the part of setup that needs an administrator, Windows' own ports, and the doctor's Windows checks.
+
+- **UAC** (`sys::run_elevated`): `devid helper install` and `uninstall` start `devid helper apply` as an administrator through `ShellExecuteEx` with `runas`, with no window, and wait for it. Where the user already is one, as on CI's runner, it runs at once in the same console.
+  - **Its output:** the elevated process has no console of the user's, so it reports through a pipe in the run folder (`--report`), which only the user can open. The caller prints each line as it comes, the step's command output and its error included.
+  - **Its values** come on its command line, as with sudo: UAC starts it with the user's own environment, not the caller's.
+  - A declined prompt is an error that says so.
+- **The steps** (`platform::windows`):
+  - **The CA:** an earlier Devid CA leaves the machine's Root store (PowerShell, by its name), and `certutil -addstore Root` adds the current one.
+  - **The NRPT rule:** Devid's earlier rule goes (by its comment, `Devid`), `Add-DnsClientNrptRule -Namespace .<tld> -NameServers 127.0.0.1` adds the new one, and `Clear-DnsClientCache` empties the cache.
+  - **Uninstall** removes the rule and the CA by the same marks.
+- **Status, without admin rights:** the rule from the registry (`DnsPolicyConfig` under `Dnscache\Parameters`), the CA from the machine's Root store, opened read-only. Setup skips the step when both are in place.
+- **Windows' ports:**
+  - **The defaults** there are 80, 443 and 53 (`config.rs`). The web server listens on them itself, as the user, and an NRPT rule names no port.
+  - **A port another program holds:** before setup starts the daemon, a web port of 80 or 443 that another program holds moves to 8088 or 8443 (`platform::free_web_ports`), so HTTPS stays on 443 when only HTTP.sys holds 80. Setup names the holder and says how to set the port back.
+  - **Who holds a port** comes from the TCP and UDP tables (`sys::port_holders`), and `ports::holder` uses them on Windows. Pid 4 is named as HTTP.sys, which IIS and Windows' other services listen through.
+- **The CRL:** each Windows leaf names `http://127.0.0.1:9081/devid-ca.crl` (`ca::crl_url`), and the daemon serves it there (`ca::serve_crl`). It is empty, signed at each request, and good for 7 days, which Windows caches. So Windows' own curl.exe accepts Devid's sites with its default revocation check, as browsers do.
+- **The doctor on Windows** (`os_checks`):
+  - **The NRPT rules in effect** send `.<tld>` to 127.0.0.1: a domain's Group Policy rules, once there are any, replace the local ones, and the fix then says to ask its administrator;
+  - **Devid's DNS** is on 53;
+  - **The web server's and the DNS's ports** are free for Devid, or held by its own programs; otherwise the check names who holds each.
+- **Not done, and why:**
+  - **`::1` when `127.0.0.1:53` is taken:** the doctor names the holder of 53 instead. No runner or user has shown a holder on loopback yet; W1 found ICS on its own address only.
+  - **DNS over TCP:** Devid's answers are always far under 512 bytes, so no client falls back to TCP.
+- **Tests:**
+  - **Unit tests:** the steps and their order, the rules in effect with and without Group Policy, the port moves, and the CRL with a leaf that names it, which openssl verifies.
+  - **On CI's runner only,** as an administrator: the steps for real, with a TLD of the test's own, twice, then uninstall, checking the registry and the Root store each time; and `run_elevated` with PowerShell reporting through the pipe. The tables name the process that holds a TCP or UDP port.
+  - **`system` on Windows:** the DNS over UDP and the dry runs. The check that `helper apply` refuses to run without root stays Unix-only: the runner is an administrator.
+  - **`windows-e2e`:** with its DNS on 53, `devid helper install`; `blog.test` and `acme.blog.test` resolve through the rule while `github.com` keeps its route; Windows' own curl.exe reaches `https://blog.test:8443/` by name with no `-k`; the doctor's checks pass; `devid helper uninstall` leaves no rule, no CA and no `.test` name.
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule

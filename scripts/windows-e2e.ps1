@@ -1,9 +1,13 @@
-# Devid on Windows end to end, as far as Phase 17 W3c goes (D-066): PHP answers through nginx and
+# Devid on Windows end to end, as far as Phase 17 W3d goes (D-066): PHP answers through nginx and
 # through Caddy, and an on-demand site's first request wakes its dev server through the daemon's
-# wake port (with the runner's own Node). The daemon runs in a test home with no setup (W3d brings setup, DNS and the CA's
-# trust), on its default ports 8088 and 8443, so curl names the sites with --resolve. PHP is the
-# PHP project's own 8.5 build, checked against its releases.json; nginx is nginx.org's Windows zip
-# and Caddy its own release. They come from upstream until a runtime release carries Windows builds.
+# wake port (with the runner's own Node). The daemon runs in a test home, its web server on 8088 and
+# 8443 (HTTP.sys holds port 80 on the runner), and its DNS on 53, where the NRPT rule sends .test.
+# Until the elevated step runs, curl names the sites with --resolve and skips the certificate check.
+# Then `devid helper install` adds the rule and the CA (the runner is an administrator, so there is
+# no UAC prompt), curl.exe reaches a site by name with Schannel's checks, the CRL included, and
+# `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
+# its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
+# upstream until a runtime release carries Windows builds.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -100,6 +104,8 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Set-Content (Join-Path $work 'sites\shop\public\index.php') '<?php echo "shop ", PHP_SAPI;'
 
     Step 'the daemon'
+    New-Item -ItemType Directory -Force $env:DEVID_HOME | Out-Null
+    Set-Content (Join-Path $env:DEVID_HOME 'config.toml') "http_port = 8088`nhttps_port = 8443`ndns_port = 53`n"
     $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $work 'daemon.out') -RedirectStandardError (Join-Path $work 'daemon.err')
     WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
@@ -137,6 +143,35 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Devid link shop --path (Join-Path $work 'sites\shop') | Write-Host
     WaitFor 'shop.test' { (Page 'shop.test') -eq 'shop cgi-fcgi' }
     Write-Host 'ok: nginx reloaded with the new site'
+
+    Step 'the elevated step: the NRPT rule and the CA'
+    Devid helper install | Write-Host
+    $status = (& $Devid helper status) -join "`n"
+    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted') { Fail "helper status: $status" }
+    foreach ($name in 'blog.test', 'acme.blog.test') {
+        $answer = Resolve-DnsName -Name $name -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress
+        if (@($answer).IPAddress -ne '127.0.0.1') { Fail "$name through the NRPT rule: $($answer | Out-String)" }
+    }
+    $other = Resolve-DnsName -Name 'github.com' -Type A | Where-Object IPAddress | Select-Object -First 1
+    if (-not $other -or $other.IPAddress -like '127.*') { Fail "github.com kept its own route: $($other | Out-String)" }
+    # Windows' own curl.exe, not Git's: no -k and no --ssl-no-revoke, so Schannel checks the chain to
+    # the machine's Root store and asks the daemon's CRL on 127.0.0.1:9081, which the leaf names.
+    $schannel = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $page = (& $schannel -s -S -m 30 'https://blog.test:8443/' 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $page -notmatch '^devid e2e: PHP 8\.5') { Fail "https://blog.test:8443/ by name: $page" }
+    $doctor = (& $Devid doctor 2>&1) -join "`n"
+    if ($doctor -notmatch 'ok\s+Windows sends \.test lookups to Devid''s DNS') { Fail "doctor's NRPT check: $doctor" }
+    if ($doctor -notmatch 'ok\s+port 53 \(DNS\) is free for Devid') { Fail "doctor's port 53 check: $doctor" }
+    Write-Host 'ok: .test resolves through the NRPT rule, and curl.exe trusts the site with its CRL'
+
+    Step 'the elevated step undone'
+    Devid helper uninstall | Write-Host
+    if (Get-DnsClientNrptRule | Where-Object Comment -eq 'Devid') { Fail 'the NRPT rule is still there' }
+    if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*CN=Devid Local CA*') { Fail 'the CA is still trusted' }
+    if (Resolve-DnsName -Name 'blog.test' -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress) {
+        Fail 'blog.test still resolves'
+    }
+    Write-Host 'ok: the rule and the CA are gone'
 
     Step 'a dev server on demand, through the wake port'
     $app = Join-Path $work 'sites\app'

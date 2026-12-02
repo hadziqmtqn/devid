@@ -96,6 +96,11 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
                 .map_err(|e| e.to_string())
         },
     )?;
+    // Windows (D-066): the web server listens on 80 and 443 itself, so it moves off one that another
+    // program holds before the daemon starts it.
+    if !dry_run && let Some(moved) = platform::free_web_ports(paths) {
+        println!("  !!  {moved}");
+    }
     step(dry_run, &format!("run the daemon as a {} (now and at every login)", platform::SERVICE), || {
         // D-040: the running commands start again in the new daemon. An older daemon does not know
         // the request, and none may run; either way there is nothing to note.
@@ -123,13 +128,13 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
         println!("  !!  ports 80/443 do not reach the web server: {REDIRECT_FIX}");
     }
     if !dry_run && !ports_down && h::status(&plan).iter().all(|(_, ok)| *ok) {
-        println!("  ok  system setup (.test DNS, ports 80/443, CA trust) already in place");
+        println!("  ok  {} already in place", platform::SYSTEM_SETUP);
     } else if pick.no_sudo && !dry_run {
         // Everything else still installs; the caller finishes this step in Terminal.
         println!("  !!  {NEEDS_PASSWORD}");
         needs_password = true;
     } else {
-        println!("  {} system setup (.test DNS, ports 80/443, CA trust) via sudo:", if dry_run { "-" } else { ".." });
+        println!("  {} {} via {}:", if dry_run { "-" } else { ".." }, platform::SYSTEM_SETUP, platform::ELEVATE_WITH);
         helper(HelperAction::Install { dry_run }, paths)?;
     }
     trust_in_browsers(paths, dry_run);
@@ -432,7 +437,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
     println!("devid uninstall{}:", if dry_run { " (dry run, nothing changes)" } else { "" });
     let plan = helper_plan(paths)?;
     if dry_run || h::status(&plan).iter().any(|(_, ok)| *ok) {
-        println!("  {} undo system setup via sudo:", if dry_run { "-" } else { ".." });
+        println!("  {} undo system setup via {}:", if dry_run { "-" } else { ".." }, platform::ELEVATE_WITH);
         helper(HelperAction::Uninstall { dry_run }, paths)?;
     }
     if platform::browser_trust_needed() {
