@@ -1,12 +1,11 @@
 //! D-053: Devid's commands on PATH for new terminals. The app's Add to PATH goes through the
 //! daemon's `shell_path`; `devid path` does the same without it. Both write only to the HOME the
-//! test gives them.
-// Unix only until Phase 17 W3d, which puts Devid's bin on PATH in the registry.
-#![cfg(unix)]
+//! test gives them, or on Windows (D-066) to a registry value of the test's own.
 mod common;
 use common::*;
 use std::fs;
 
+#[cfg(unix)]
 #[test]
 fn add_to_path_from_the_daemon_and_the_cli() {
     let root = temp_root("devid-terminal-it");
@@ -59,6 +58,7 @@ fn add_to_path_from_the_daemon_and_the_cli() {
 /// shells, the desktop session's among them, never read ~/.profile. `devid path on` writes
 /// ~/.bash_profile and ~/.bashrc, and `devid path off` also cleans the ~/.profile line 0.19 left.
 #[cfg(not(target_os = "macos"))]
+#[cfg(unix)]
 #[test]
 fn bash_with_a_bash_profile_gets_its_line_there() {
     let root = temp_root("devid-bash-profile-it");
@@ -109,6 +109,7 @@ fn bash_with_a_bash_profile_gets_its_line_there() {
 
 /// fish as the login shell (D-059): `devid path on` makes Devid's own file in fish's conf.d, on
 /// every OS, and `devid path off` deletes it. DEVID_LOGIN_SHELL stands in for the user database.
+#[cfg(unix)]
 #[test]
 fn fish_gets_a_conf_d_file_of_its_own() {
     let root = temp_root("devid-fish-it");
@@ -157,5 +158,48 @@ fn fish_gets_a_conf_d_file_of_its_own() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!conf.exists(), "Devid's own file goes");
     assert!(out_text(&cli(&["path"])).contains("devid path on"));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Windows keeps the user's PATH in the registry (D-066). The app's button and `devid path` put
+/// Devid's bin first in it, once, and take it out again. The test uses a value of its own, not the
+/// real `Path`.
+#[cfg(windows)]
+#[test]
+fn add_to_path_in_the_registry() {
+    let root = temp_root("devid-terminal-registry-it");
+    let home = root.join("home");
+    let value = format!("DevidTestPath{}", std::process::id());
+    let env = [("DEVID_PATH_VALUE", value.as_str())];
+    let daemon = start_daemon_env(&home, &env);
+    let cli =
+        |args: &[&str]| std::process::Command::new(BIN).args(args).env("DEVID_HOME", &home).envs(env).output().unwrap();
+    let read = || {
+        let path = devid_daemon::sys::user_environment_value(&value).unwrap().unwrap_or_default();
+        path.to_string_lossy().into_owned()
+    };
+    let bin = home.join("bin").display().to_string();
+    devid_daemon::sys::set_user_environment_value(&value, std::ffi::OsStr::new(r"C:\Tools;%USERPROFILE%\x")).unwrap();
+
+    let t = &json(&home, &["status", "--json"])["terminal"];
+    assert_eq!(t["on"], false, "{t}");
+    assert_eq!(t["files"][0]["file"], r"HKCU\Environment\Path", "{t}");
+    let reply = request_json(&home, r#"{"cmd":"shell_path","enabled":true}"#);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["terminal"]["on"], true, "{reply}");
+    assert_eq!(reply["changed"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(read(), format!(r"{bin};C:\Tools;%USERPROFILE%\x"), "first, the rest as it was");
+    let again = request_json(&home, r#"{"cmd":"shell_path","enabled":true}"#);
+    assert!(again["changed"].as_array().unwrap().is_empty(), "idempotent: {again}");
+
+    let out = cli(&["path", "off"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(read(), r"C:\Tools;%USERPROFILE%\x");
+    assert_eq!(json(&home, &["status", "--json"])["terminal"]["on"], false);
+    assert!(cli(&["path", "on"]).status.success());
+    assert_eq!(json(&home, &["status", "--json"])["terminal"]["on"], true);
+
+    daemon.stop();
+    devid_daemon::sys::remove_user_environment_value(&value).unwrap();
     fs::remove_dir_all(&root).unwrap();
 }

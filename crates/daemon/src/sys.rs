@@ -660,6 +660,37 @@ pub fn os_string_from_bytes(bytes: Vec<u8>) -> OsString {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
+/// A value of the user's environment in the registry, as stored (Windows, D-066): where PATH lives
+/// there, where Unix keeps it in startup files.
+#[cfg(windows)]
+pub fn user_environment_value(name: &str) -> io::Result<Option<OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    Ok(win32::user_environment_value(name)?.map(|v| OsString::from_wide(&v)))
+}
+
+#[cfg(unix)]
+pub fn user_environment_value(_name: &str) -> io::Result<Option<OsString>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Deletes a value of the user's environment in the registry (tests use values of their own).
+#[cfg(windows)]
+pub fn remove_user_environment_value(name: &str) -> io::Result<()> {
+    win32::remove_user_environment_value(name)
+}
+
+/// Writes a value of the user's environment in the registry and tells running programs.
+#[cfg(windows)]
+pub fn set_user_environment_value(name: &str, value: &std::ffi::OsStr) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    win32::set_user_environment_value(name, &value.encode_wide().collect::<Vec<u16>>())
+}
+
+#[cfg(unix)]
+pub fn set_user_environment_value(_name: &str, _value: &std::ffi::OsStr) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// The system's trusted roots in DER, for the CA bundle PHP reads (D-008). Windows keeps them in its
 /// Root store, not in a file; Unix has a bundle file (`ca::write_cacert`).
 #[cfg(windows)]

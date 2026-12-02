@@ -3,6 +3,7 @@
 //! LaunchAgent or a systemd user unit) is in platform/, the root step in helper.rs.
 
 use crate::{
+    helper,
     paths::{Paths, user_home},
     sys,
 };
@@ -18,6 +19,9 @@ use std::{
 pub const SHIMS: [&str; 10] =
     ["php", "composer", "php8.3", "php8.4", "php8.5", "php8.6", "nginx", "caddy", "mailpit", "wp"];
 const RC_MARKER: &str = "# added by devid";
+/// Windows keeps the user's PATH in the registry, not in startup files (D-066). Devid lists this
+/// value where it lists startup files elsewhere: in setup, `devid path`, the doctor and the app.
+pub const REGISTRY_PATH: &str = r"HKCU\Environment\Path";
 const COMPOSER_URL: &str = "https://getcomposer.org/download/latest-stable/composer.phar";
 /// WP-CLI's newest release, a page that redirects to its tag; the phar and the phar's `.sha512` are
 /// assets of that release. Not GitHub's REST API: without a token it allows 60 requests an hour per
@@ -145,6 +149,9 @@ pub fn rc_files() -> Vec<PathBuf> {
 /// fish gets a file of Devid's own in conf.d on every OS, which fish reads in every shell,
 /// interactive or not (D-059); bash and zsh get the OS's files (`platform::rc_files_for`).
 pub fn rc_files_for(shell: &str, home: &Path) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return crate::platform::rc_files_for(shell, home);
+    }
     if shell.ends_with("fish") {
         vec![home.join(".config/fish/conf.d/devid.fish")]
     } else {
@@ -169,6 +176,9 @@ pub fn rc_line(paths: &Paths, rc: &Path) -> String {
 /// them all, so a login shell changed since setup, or a ~/.bash_profile that took over from
 /// ~/.profile (as 0.19 wrote it on Arch, Phase 13 A1.6), leaves no line behind.
 pub fn all_rc_files(home: &Path) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return vec![PathBuf::from(REGISTRY_PATH)];
+    }
     let mut files: Vec<PathBuf> =
         ["/bin/bash", "/bin/zsh", "/usr/bin/fish"].iter().flat_map(|shell| rc_files_for(shell, home)).collect();
     // bash's two login files, whichever one rc_files_for picks now.
@@ -178,8 +188,12 @@ pub fn all_rc_files(home: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Whether `rc` has this install's exact PATH line.
+/// Whether `rc` has this install's exact PATH line; on Windows, whether the user's PATH in the
+/// registry has Devid's bin first.
 pub fn rc_has_line(paths: &Paths, rc: &Path) -> bool {
+    if rc == Path::new(REGISTRY_PATH) {
+        return registry_path().is_ok_and(|path| path_with(&path, &bin_dir(paths).display().to_string(), true) == path);
+    }
     let line = rc_line(paths, rc);
     fs::read_to_string(rc).is_ok_and(|t| t.lines().any(|l| l == line))
 }
@@ -193,6 +207,15 @@ pub fn commands() -> Vec<&'static str> {
 /// (D-053). A terminal that is already open keeps its PATH until a new one opens. Returns the
 /// files that changed.
 pub fn set_on_path(paths: &Paths, on: bool) -> io::Result<Vec<PathBuf>> {
+    if cfg!(windows) {
+        let path = registry_path()?;
+        let new = path_with(&path, &bin_dir(paths).display().to_string(), on);
+        if new == path {
+            return Ok(Vec::new());
+        }
+        sys::set_user_environment_value(&path_value(), std::ffi::OsStr::new(&new))?;
+        return Ok(vec![PathBuf::from(REGISTRY_PATH)]);
+    }
     let mut changed = Vec::new();
     let files = if on { rc_files() } else { all_rc_files(&user_home()) };
     for rc in files {
@@ -202,6 +225,31 @@ pub fn set_on_path(paths: &Paths, on: bool) -> io::Result<Vec<PathBuf>> {
         }
     }
     Ok(changed)
+}
+
+/// The registry value that holds the user's PATH on Windows: `Path`, or in tests a value of their
+/// own (`DEVID_PATH_VALUE`), so that a test never changes the PATH of whoever runs it.
+fn path_value() -> String {
+    std::env::var("DEVID_PATH_VALUE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "Path".into())
+}
+
+/// The user's PATH in the registry, `%VAR%`s unexpanded; empty when it has none.
+fn registry_path() -> io::Result<String> {
+    match sys::user_environment_value(&path_value())? {
+        Some(path) => path.into_string().map_err(|_| err("the user's PATH holds text Devid cannot edit")),
+        None => Ok(String::new()),
+    }
+}
+
+/// `path`, a `;`-separated PATH, with `dir` first, or without it. Entries compare without case and
+/// without a trailing `\`, as Windows reads them; empty entries go.
+fn path_with(path: &str, dir: &str, on: bool) -> String {
+    let key = |e: &str| e.trim_end_matches('\\').to_lowercase();
+    let rest = path.split(';').filter(|e| !e.is_empty() && key(e) != key(dir));
+    match on {
+        true => std::iter::once(dir).chain(rest).collect::<Vec<_>>().join(";"),
+        false => rest.collect::<Vec<_>>().join(";"),
+    }
 }
 
 /// Append the PATH line once. Appending puts Devid's bin in front of earlier PATH entries, so its
@@ -245,21 +293,64 @@ pub fn remove_rc_line(rc: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// A command's file in `~/.devid/bin`: `php`, or `php.exe` on Windows (D-066).
+pub fn command_file(paths: &Paths, name: &str) -> PathBuf {
+    bin_dir(paths).join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Moves `path` out of the way so that a new file can take its name. Windows cannot delete or
+/// overwrite a program while it runs, but it can rename it: the running one becomes
+/// `<name>.old`, or `<name>.old-<n>` while an older one still runs, and a later install deletes
+/// those once nothing runs them.
+fn move_aside(path: &Path) -> io::Result<()> {
+    if !helper::present(path) {
+        return Ok(());
+    }
+    if cfg!(unix) {
+        return fs::remove_file(path);
+    }
+    for n in 0..100 {
+        let aside = PathBuf::from(match n {
+            0 => format!("{}.old", path.display()),
+            _ => format!("{}.old-{n}", path.display()),
+        });
+        if helper::present(&aside) && fs::remove_file(&aside).is_err() {
+            continue;
+        }
+        return fs::rename(path, aside);
+    }
+    Err(err(format!("{} is in use, and so are its 100 earlier copies", path.display())))
+}
+
+/// Deletes what `move_aside` left in `~/.devid/bin`, as far as nothing runs it any more.
+fn clean_aside(paths: &Paths) {
+    for entry in fs::read_dir(bin_dir(paths)).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".old") || name.rsplit_once(".old-").is_some_and(|(_, n)| n.parse::<u32>().is_ok()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Copy the running binary to `~/.devid/bin/devid` (unless it already runs from there) and point
 /// the shims at it.
 pub fn install_binary(paths: &Paths) -> io::Result<()> {
     let target = installed_bin(paths);
     fs::create_dir_all(bin_dir(paths))?;
+    clean_aside(paths);
     let current = std::env::current_exe()?;
     if fs::canonicalize(&current).ok() != fs::canonicalize(&target).ok() {
         let tmp = target.with_extension("new");
         fs::copy(&current, &tmp)?;
         sys::set_mode(&tmp, 0o755)?;
+        if cfg!(windows) {
+            move_aside(&target)?;
+        }
         fs::rename(tmp, &target)?;
     }
     for shim in SHIMS {
-        let link = bin_dir(paths).join(shim);
-        let _ = fs::remove_file(&link);
+        let link = command_file(paths, shim);
+        move_aside(&link)?;
         // A hard link, not a symlink: PHP resolves symlinks for PHP_BINARY, and child processes
         // (`artisan serve`, parallel tests) must come back through the shim, not run `devid`.
         fs::hard_link(&target, &link)?;
@@ -270,6 +361,8 @@ pub fn install_binary(paths: &Paths) -> io::Result<()> {
             link_clients(paths, engine, true);
         }
     }
+    // What stepped aside and does not run goes now; a running one goes at a later install.
+    clean_aside(paths);
     Ok(())
 }
 
@@ -279,8 +372,8 @@ pub fn install_binary(paths: &Paths) -> io::Result<()> {
 pub fn link_clients(paths: &Paths, engine: crate::db::Engine, on: bool) {
     let target = installed_bin(paths);
     for name in crate::db::clients(engine) {
-        let link = bin_dir(paths).join(name);
-        let _ = fs::remove_file(&link);
+        let link = command_file(paths, name);
+        let _ = move_aside(&link);
         if on && target.is_file() {
             let _ = fs::hard_link(&target, &link);
         }
@@ -289,7 +382,7 @@ pub fn link_clients(paths: &Paths, engine: crate::db::Engine, on: bool) {
 
 /// The database clients `~/.devid/bin` holds now.
 pub fn linked_clients(paths: &Paths) -> Vec<&'static str> {
-    crate::db::CLIENTS.into_iter().filter(|c| bin_dir(paths).join(c).exists()).collect()
+    crate::db::CLIENTS.into_iter().filter(|c| command_file(paths, c).exists()).collect()
 }
 
 /// Download composer.phar with its published SHA-256, if missing.
@@ -391,20 +484,33 @@ mod tests {
         assert_eq!(tag("https://github.com/wp-cli/wp-cli/releases/tag/v2.12.0/../../x"), None, "only a version");
     }
 
-    #[cfg(unix)]
+    /// The shims are hard links to the installed devid: `php`, or `php.exe` on Windows (D-066),
+    /// where the files an install replaces step aside and go once nothing runs them.
     #[test]
     fn shims_are_hard_links_to_the_installed_binary() {
-        use std::os::unix::fs::MetadataExt;
         let paths = Paths { home: std::env::temp_dir().join(format!("devid-shim-test-{}", std::process::id())) };
         for _ in 0..2 {
             install_binary(&paths).unwrap(); // twice: re-linking an existing install works
-            let ino = fs::metadata(installed_bin(&paths)).unwrap().ino();
+            let installed = fs::metadata(installed_bin(&paths)).unwrap();
             for shim in SHIMS {
-                let link = bin_dir(&paths).join(shim);
-                assert!(!fs::symlink_metadata(&link).unwrap().is_symlink(), "{shim} is not a symlink");
-                assert_eq!(fs::metadata(&link).unwrap().ino(), ino, "{shim} is the installed devid");
+                let link = fs::symlink_metadata(command_file(&paths, shim)).unwrap();
+                assert!(!link.is_symlink(), "{shim} is not a symlink");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    assert_eq!(link.ino(), installed.ino(), "{shim} is the installed devid");
+                }
+                #[cfg(windows)]
+                assert_eq!(link.len(), installed.len(), "{shim} is the installed devid");
             }
         }
+        let left: Vec<String> = fs::read_dir(bin_dir(&paths))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".old"))
+            .collect();
+        assert!(left.is_empty(), "nothing runs them, so nothing is left aside: {left:?}");
         fs::remove_dir_all(&paths.home).unwrap();
     }
 
@@ -417,7 +523,22 @@ mod tests {
         assert!(commands().contains(&"mailpit"));
     }
 
-    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
+    /// Windows' PATH in the registry (D-066): Devid's bin goes first, once, whatever case or trailing
+    /// `\\` an earlier copy of it has, and comes out without touching the rest.
+    #[test]
+    fn the_registry_path_gets_devids_bin_first() {
+        let bin = r"C:\Users\me\.devid\bin";
+        let path = r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools;;c:\users\ME\.devid\bin\";
+        let on = path_with(path, bin, true);
+        assert_eq!(on, format!(r"{bin};%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools"));
+        assert_eq!(path_with(&on, bin, true), on, "already first: no change");
+        assert_eq!(path_with(&on, bin, false), r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools");
+        assert_eq!(path_with("", bin, true), bin, "a user with no PATH of their own");
+        assert_eq!(path_with("", bin, false), "");
+    }
+
+    /// Startup files are Unix's: Windows keeps PATH in the registry (`path_with`).
+    #[cfg(unix)]
     #[test]
     fn rc_line_is_added_once_and_removed_cleanly() {
         let dir = std::env::temp_dir().join(format!("devid-rc-test-{}", std::process::id()));
@@ -445,7 +566,8 @@ mod tests {
     }
 
     /// fish (D-059): Devid's own file in conf.d, on every OS, made with its folder and deleted again.
-    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
+    /// Startup files are Unix's: Windows keeps PATH in the registry (`path_with`).
+    #[cfg(unix)]
     #[test]
     fn fish_gets_its_own_conf_d_file() {
         let home = std::env::temp_dir().join(format!("devid-fish-test-{}", std::process::id()));
@@ -473,7 +595,8 @@ mod tests {
     }
 
     /// Taking Devid off PATH cleans every file it may have written, whatever the shell is now.
-    #[cfg_attr(windows, ignore = "W3d: PATH goes in the registry on Windows")]
+    /// Startup files are Unix's: Windows keeps PATH in the registry (`path_with`).
+    #[cfg(unix)]
     #[test]
     fn every_startup_file_devid_may_have_written() {
         let home = Path::new("/home/me");
