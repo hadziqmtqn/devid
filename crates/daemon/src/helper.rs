@@ -178,12 +178,15 @@ pub fn apply(actions: &[Action], mut log: impl FnMut(&str)) -> io::Result<()> {
 }
 
 /// Runs a step's command. Its output goes to the terminal, where sudo runs it. On Windows the
-/// elevated process has no console of the user's, so the output goes through `log` (D-066).
+/// elevated process has no console of the user's, so the output goes through `log` (D-066). There
+/// a step's Windows PowerShell must not get PowerShell 7's module path, which a `devid` started
+/// from pwsh passes on: 5.1 then loads none of its own modules, and has no `Cert:` drive. Without
+/// the variable it uses its own.
 fn run(program: &str, args: &[String], log: &mut impl FnMut(&str)) -> io::Result<std::process::ExitStatus> {
     if cfg!(unix) {
         return Command::new(program).args(args).status();
     }
-    let out = Command::new(program).args(args).output()?;
+    let out = Command::new(program).args(args).env_remove("PSModulePath").output()?;
     for line in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
         if !line.trim().is_empty() {
             log(&format!("  {}", line.trim_end()));

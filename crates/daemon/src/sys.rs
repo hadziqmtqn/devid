@@ -939,7 +939,8 @@ mod tests {
         );
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let args: Vec<OsString> = ["-NoProfile", "-NonInteractive", "-Command", &script].map(OsString::from).to_vec();
+        let args: Vec<OsString> =
+            ["-NoProfile", "-NonInteractive", "-Command", script.as_str()].map(OsString::from).to_vec();
         let mut lines = Vec::new();
         let code = run_elevated(&powershell, &args, &report, |line| lines.push(line.to_string())).unwrap();
         assert_eq!(code, 3);
