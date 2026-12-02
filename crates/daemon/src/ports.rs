@@ -2,7 +2,6 @@
 
 use std::{
     net::{SocketAddr, TcpStream},
-    process::Command,
     time::Duration,
 };
 
@@ -19,7 +18,10 @@ pub fn in_use(port: u16) -> bool {
 /// "php (pid 38571)" for the program listening on `port`, from lsof; None if lsof cannot tell.
 #[cfg(unix)]
 pub fn holder(port: u16) -> Option<String> {
-    let out = Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"]).output().ok()?;
+    let out = std::process::Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"])
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let pid = text.lines().find_map(|l| l.strip_prefix('p'))?;
     let command = text.lines().find_map(|l| l.strip_prefix('c')).unwrap_or("?");
