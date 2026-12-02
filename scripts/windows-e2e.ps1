@@ -145,7 +145,8 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Set-Content (Join-Path $app 'package.json') '{"name": "app", "scripts": {"dev": "node server.js"}}'
     Devid link app --path $app | Write-Host
     Devid app set app --preset node --upstream 3456 | Write-Host
-    Devid cmd add app dev -- node server.js | Write-Host
+    # Quoted: PowerShell takes a bare -- as the end of its own parameters and drops it.
+    Devid cmd add app dev '--' node server.js | Write-Host
     Devid cmd on-demand app dev | Write-Host
     $page = Page 'app.test'
     if ($page -ne 'node on demand') { Fail "app.test's first request through nginx: $page" }
