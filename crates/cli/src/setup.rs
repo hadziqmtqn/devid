@@ -304,7 +304,11 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
 
     let on_path = |name: &str| {
         std::env::var_os("PATH")
-            .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file()))
+            .and_then(|p| {
+                // `php.exe` on Windows; EXE_SUFFIX is empty elsewhere.
+                let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+                std::env::split_paths(&p).map(|d| d.join(&file)).find(|c| c.is_file())
+            })
             .map(|p| p.display().to_string())
     };
     let ours = |name: &str| on_path(name).is_some_and(|p| Path::new(&p).starts_with(install::bin_dir(paths)));

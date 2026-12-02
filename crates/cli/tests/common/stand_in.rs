@@ -99,6 +99,11 @@ fn run(role: &str) -> ! {
 /// `api`) and imagick's variable; anything else prints the major.minor version.
 fn php(args: &[String], setting: &dyn Fn(&str) -> String) {
     let all = args.join(" ");
+    // The shim test's PHP: its version, the ini folder it was given, and its arguments.
+    if setting("echo") == "1" {
+        println!("{} {} {all}", setting("version"), env::var("PHPRC").unwrap_or_default());
+        return;
+    }
     match args.first().map(String::as_str) {
         Some(first) if first.ends_with("composer.phar") => composer(&args[1..]),
         Some("artisan") => append(&home().join("calls"), &format!("artisan {}\n", args[1..].join(" "))),

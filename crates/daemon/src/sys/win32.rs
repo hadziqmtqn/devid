@@ -1,6 +1,6 @@
 //! Windows' own API behind `sys` (D-066, Phase 17 W3b and W3c): the daemon's named pipe, the job
 //! objects that hold its children and each user command, process checks, the user's environment,
-//! Ctrl+C, php-cgi on a listening socket, the TCP table and the Root store. It uses windows-sys and
+//! Ctrl+C, php-cgi on a listening socket, the TCP table, the Root store and the user's PATH. It uses windows-sys and
 //! std's portable parts only, so it also type-checks on macOS and Linux, where windows-sys declares
 //! the calls without linking them.
 
@@ -14,13 +14,16 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ,
-            GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
-            SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+            ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+            INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         NetworkManagement::IpHelper::{
             GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -59,6 +62,10 @@ use windows_sys::{
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+            },
+            Registry::{
+                HKEY_CURRENT_USER, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+                RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
             },
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
@@ -614,7 +621,9 @@ pub fn end_group(pid: u32) {
 
 /// Whether the job of user command `pid` still has a process.
 pub fn group_alive(pid: u32) -> bool {
-    let Some(job) = group_job(pid) else { return false };
+    let Some(job) = group_job(pid) else {
+        return false;
+    };
     let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     // SAFETY: `info` is the structure that this information class names, with its size.
     let read = unsafe {
@@ -633,7 +642,9 @@ pub fn group_alive(pid: u32) -> bool {
 /// the TCP table (W3c); empty for a command Devid does not run, or one with more than 256.
 pub fn group_processes(pid: u32) -> Vec<u32> {
     const MAX: usize = 256;
-    let Some(job) = group_job(pid) else { return Vec::new() };
+    let Some(job) = group_job(pid) else {
+        return Vec::new();
+    };
     let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
     let bytes = header + MAX * size_of::<usize>();
     let mut buf = vec![0usize; bytes.div_ceil(size_of::<usize>())];
@@ -996,6 +1007,99 @@ pub fn wait_stop_event() -> u32 {
         }
         stop = STOP.arrived.wait(stop).unwrap();
     }
+}
+
+/// A value of `HKEY_CURRENT_USER\Environment` as stored, its `%VAR%`s unexpanded; None if there is
+/// none. Windows builds a new process's PATH from the machine's `Path` and then this one.
+pub fn user_environment_value(name: &str) -> io::Result<Option<Vec<u16>>> {
+    let (key, value) = (wide("Environment"), wide(name));
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    loop {
+        let mut size = 0u32;
+        // SAFETY: no buffer: the call reports the size.
+        let code = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), flags, null_mut(), null_mut(), &mut size)
+        };
+        if code == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if code != 0 {
+            return Err(os_error(code));
+        }
+        let mut data = vec![0u16; (size as usize).div_ceil(2)];
+        let mut bytes = size;
+        // SAFETY: `data` holds `bytes` bytes.
+        let code = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                value.as_ptr(),
+                flags,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if code == ERROR_MORE_DATA {
+            // It grew in between.
+            continue;
+        }
+        if code != 0 {
+            return Err(os_error(code));
+        }
+        data.truncate(bytes as usize / 2);
+        while data.last() == Some(&0) {
+            data.pop();
+        }
+        return Ok(Some(data));
+    }
+}
+
+/// Deletes a value of `HKEY_CURRENT_USER\Environment`, if it is there.
+pub fn remove_user_environment_value(name: &str) -> io::Result<()> {
+    let (key, name) = (wide("Environment"), wide(name));
+    // SAFETY: both strings end with NULs.
+    match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => Ok(()),
+        code => Err(os_error(code)),
+    }
+}
+
+/// Writes `HKEY_CURRENT_USER\Environment\<name>` as REG_EXPAND_SZ, as Windows' own editor keeps
+/// PATH, then tells running programs that the environment changed, so that Explorer, and the
+/// terminals it starts from then on, read it again.
+pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
+    let (key, name) = (wide("Environment"), wide(name));
+    let data: Vec<u16> = value.iter().copied().chain(Some(0)).collect();
+    // SAFETY: the strings end with NULs, and `data` holds the size given.
+    let code = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_EXPAND_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    if code != 0 {
+        return Err(os_error(code));
+    }
+    let what = wide("Environment");
+    let mut result = 0usize;
+    // SAFETY: a broadcast with a NUL-terminated string; windows that hang are skipped after 5 s.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            what.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        )
+    };
+    Ok(())
 }
 
 #[cfg(test)]

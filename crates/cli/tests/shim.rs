@@ -1,13 +1,21 @@
 //! M6: `php`/`composer` shims pick the PHP version per folder; setup/uninstall dry runs change nothing.
-// Unix only until Phase 17 W3d, which makes the shims hard links named php.exe and the rest.
-#![cfg(unix)]
+//! On Windows (D-066) a shim is a copy of devid named `php.exe` (the tests' binary and their
+//! temporary folder may sit on different drives, where no hard link reaches).
 
 mod common;
 
 use common::*;
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
-/// Run the shim `name` (a symlink to devid) in `cwd`.
+/// devid under a shim's name in `bin`: a symlink, or on Windows a copy named `<name>.exe`.
+fn make_shim(bin: &Path, name: &str) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(BIN, bin.join(name)).unwrap();
+    #[cfg(windows)]
+    fs::copy(BIN, bin.join(format!("{name}.exe"))).unwrap();
+}
+
+/// Run the shim `name` (devid under that name) in `cwd`.
 fn shim(bin_dir: &Path, name: &str, home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
     Command::new(bin_dir.join(name)).args(args).current_dir(cwd).env("DEVID_HOME", home).output().unwrap()
 }
@@ -20,20 +28,17 @@ fn php_shim_follows_the_site_version() {
     for dir in ["projects/legacy/src", "projects/modern", "outside"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
-    // Fake php: prints its version and the ini dir it was given, so the test sees which one ran.
-    let fake = |v: &str| {
-        let dir = fake_build(&root, v);
-        fs::write(dir.join("php"), format!("#!/bin/sh\necho \"{v} $PHPRC $*\"\n")).unwrap();
-        dir
-    };
-    let (b84, b85) = (fake("8.4"), fake("8.5"));
     let daemon = start_daemon(&home);
-    // `php install` checks the version with `php -r`; the fake prints "<v> ..." so check via install of
-    // a plain fake first, then swap in the verbose fake.
-    for (v, dir) in [("8.4", &b84), ("8.5", &b85)] {
+    // `php install` checks the version with `php -r`, so a plain fake goes in first. Then a fake
+    // that prints its version, the ini dir it was given and its arguments takes its place, so the
+    // test sees which one ran.
+    for v in ["8.4", "8.5"] {
         let plain = fake_build(&root.join(format!("plain-{v}")), v);
         assert!(devid(&home, &["php", "install", v, "--from", plain.to_str().unwrap()]).status.success());
-        fs::copy(dir.join("php"), home.join(format!("php/{v}/bin/php"))).unwrap();
+        #[cfg(unix)]
+        fs::write(home.join(format!("php/{v}/bin/php")), format!("#!/bin/sh\necho \"{v} $PHPRC $*\"\n")).unwrap();
+        #[cfg(windows)]
+        stand_in(&home.join("php").join(v).join("php.exe"), "php", &[("version", v), ("echo", "1")]);
     }
     assert!(devid(&home, &["park", projects.to_str().unwrap()]).status.success());
     assert!(devid(&home, &["isolate", "8.4", "--site", "legacy"]).status.success());
@@ -42,14 +47,14 @@ fn php_shim_follows_the_site_version() {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for name in ["php", "composer"] {
-        symlink(BIN, bin.join(name)).unwrap();
+        make_shim(&bin, name);
     }
     let out = |cwd: &Path, args: &[&str]| {
         let o = shim(&bin, "php", &home, cwd, args);
         assert!(o.status.success(), "{}", stderr(&o));
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
-    let etc84 = home.join("php/8.4/etc").display().to_string();
+    let etc84 = home.join("php").join("8.4").join("etc").display().to_string();
     assert_eq!(
         out(&projects.join("legacy/src"), &["-v"]),
         format!("8.4 {etc84} -v"),
@@ -90,9 +95,13 @@ fn setup_and_uninstall_dry_runs_change_nothing() {
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     // Each system's own steps (platform/): a LaunchAgent, /etc/resolver and the keychain on macOS;
-    // a systemd user unit, systemd-resolved, the CA store and Chrome's database on Linux (D-057).
+    // a systemd user unit, systemd-resolved, the CA store and Chrome's database on Linux (D-057); a
+    // logon task and PATH in the registry on Windows (D-066), whose elevated step W3d's second part
+    // brings.
     let (service, setup_os, uninstall_os): (&str, &[&str], &[&str]) = if cfg!(target_os = "macos") {
         ("LaunchAgent", &["/etc/resolver/test"], &["remove-trusted-cert"])
+    } else if cfg!(windows) {
+        ("logon task", &[r"HKCU\Environment\Path"], &[r"HKCU\Environment\Path"])
     } else {
         (
             "systemd user unit",

@@ -296,7 +296,7 @@ W3 is the largest milestone, so it lands as five pull requests. Each one keeps C
 | W3a | **The build:** the daemon and the CLI compile on Windows. The calls that differ between Unix and Windows move behind `sys`, with a Unix and a Windows side: signals, how a child starts, the daemon's socket, file modes and links, the account's home and login shell, and curl. `platform/windows.rs` holds the platform functions, which the steps below fill. | CI's `windows` job passes clippy and the unit tests. The integration tests stay Unix-only, since their stand-ins are shell scripts. |
 | W3b | **The daemon runs:** the named pipe; child processes in a job object, started with `DETACHED_PROCESS`; each server's own stop command; `cmd /c` for user commands; the logon task. The integration tests' stand-ins become programs that run on Windows too. Three pull requests: the daemon's side first (the pipe, its job, Ctrl+C), then the processes (each server's stop command, user commands in jobs of their own, the logon task), then the integration tests' stand-ins. | `devid daemon run` answers the CLI on a runner, and the integration tests run on Windows. |
 | W3c | **PHP and the web servers:** the php-cgi pool (way (a)); nginx's and Caddy's configs with forward slashes (the paths' slashes came with W3b's tests); the wake port; on-demand's TCP table. Three pull requests: PHP and the web servers first, then catalog extensions and new projects, then on-demand dev servers. | A site's PHP answers through nginx and through Caddy on a runner. |
-| W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. | `devid setup` and `devid uninstall` work on a runner. |
+| W3d | **The elevated step and the user's side:** the NRPT rule; the CA in the machine's Root store, with its CRL; `devid helper` under UAC; PATH in the registry; the shims as hard links named `php.exe` and the rest; `devid doctor`'s checks. Two pull requests: the user's side first (PATH, the shims), then the elevated step (NRPT, the CA, UAC, Windows' ports, the doctor). | `devid setup` and `devid uninstall` work on a runner. |
 | W3e | **End to end:** `scripts/windows-e2e.ps1` in CI, which W4 extends. | W3's "Done when" (see "Milestones"). |
 
 From W3b's first pull request, the daemon runs on Windows and answers on its named pipe. Since the second, each server stops through its own command and each user command runs in a job of its own ("W3b's processes"). Since the third, the integration tests run on Windows too, except for those whose subject a later step brings ("W3b's tests"). Setup stops at `platform::prerequisites` until W3d. Nobody can run a Devid build on Windows before W4 makes one.
@@ -431,6 +431,22 @@ The third of W3c's pull requests: on-demand dev servers (D-054) on Windows, and 
   - **Still Unix-only:** the Laravel starter kit check in the PHP templates test, which has no fake Node, while the runner's real Node would run real npm.
   - **`windows-e2e`:** an on-demand site's first request wakes its dev server, the runner's own Node, through nginx. After a stop it wakes again through Caddy.
 - **W3c is done with this:** PHP answers through nginx and through Caddy on a runner, and so does an on-demand dev server.
+
+### W3d's user side (2026-12-02)
+
+The first of W3d's pull requests: what setup does on Windows without admin rights.
+
+- **PATH** (`install::set_on_path`): Devid's bin goes first in the user's `Path` in the registry (`HKCU\Environment`), kept `REG_EXPAND_SZ` with its `%VAR%`s as they are, and Devid then broadcasts `WM_SETTINGCHANGE`, so new terminals get it. Entries compare without case and without a trailing `\`, and `devid path off` and uninstall take it out without touching the rest.
+  - **Where it shows:** Devid lists `HKCU\Environment\Path` where it lists startup files elsewhere (`install::REGISTRY_PATH`). Setup, uninstall, `devid path`, the doctor and the app's Add to PATH need no Windows code of their own.
+  - **A limit:** Windows puts the machine's `Path` before the user's, so a PHP on the machine's `Path` still comes first; the doctor's "php on PATH is Devid's shim" check says so.
+- **The shims** (`install::install_binary`): hard links to `bin\devid.exe` named `php.exe`, `composer.exe`, `php8.5.exe` and the rest, the database clients too. The shim finds its name without `.exe`.
+  - **Replacing a running program:** Windows cannot delete or overwrite a program while it runs, but it can rename it. An install moves `devid.exe` and each shim aside (`<name>.old`, or `<name>.old-<n>` while an older one still runs) before it puts the new one in place, and deletes what is aside once nothing runs it. W4's self-update builds on this.
+- **The doctor** looks for `<name>.exe` on PATH on Windows.
+- **Tests:**
+  - **`shim` on Windows:** a copy of devid named `php.exe` picks the site's PHP. It is a copy because the tests' binary and their temporary folder may be on different drives, where no hard link reaches. Setup's and uninstall's dry runs name the logon task and the registry's PATH.
+  - **`terminal` on Windows:** a new test runs the app's button and `devid path` against a registry value of its own (`DEVID_PATH_VALUE`), never the real `Path`. The startup-file tests stay Unix's.
+  - **Unit tests:** the PATH edit (on every system) and the shims as hard links, on Windows too.
+- **Next in W3d:** the elevated step under UAC (the NRPT rule, the CA in the machine's Root store with its CRL), Windows' own ports (53, 80 and 443) and the doctor's Windows checks; `system` waits for it.
 
 ## Sources (2026-11-30)
 

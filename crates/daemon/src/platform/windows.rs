@@ -68,9 +68,10 @@ pub fn prerequisites() -> Result<(), String> {
     Err("Devid does not run on Windows yet (Phase 17)".into())
 }
 
-/// Devid's `bin` goes on PATH in the registry (W3d), not in a startup file.
+/// Windows keeps the user's PATH in the registry (D-066), which Devid lists where it lists startup
+/// files elsewhere (`install::REGISTRY_PATH`).
 pub fn rc_files_for(_shell: &str, _home: &Path) -> Vec<PathBuf> {
-    Vec::new()
+    vec![PathBuf::from(crate::install::REGISTRY_PATH)]
 }
 
 /// The logon task's path in Task Scheduler.

@@ -22,7 +22,7 @@ pem = "4"
 libc = "0.2"
 
 # Phase 17 (D-066): the named pipe, the job objects, the console's stop events, the user's
-# environment, php-cgi's socket, the TCP table and the Root store (sys/win32.rs). Already in the tree through crossterm.
+# environment, php-cgi's socket, the TCP table, the Root store and the user's PATH (sys/win32.rs). Already in the tree through crossterm.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -38,5 +38,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }

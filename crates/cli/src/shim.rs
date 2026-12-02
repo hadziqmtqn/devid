@@ -28,7 +28,9 @@ use std::{
 /// If invoked under a shim's name, run that and never return; otherwise None.
 pub fn dispatch() -> Option<ExitCode> {
     let argv0 = std::env::args_os().next()?;
-    let name = Path::new(&argv0).file_name()?.to_str()?.to_string();
+    let name = Path::new(&argv0).file_name()?.to_str()?;
+    // `php.exe` on Windows (D-066); EXE_SUFFIX is empty elsewhere.
+    let name = name.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(name).to_string();
     if !install::SHIMS.contains(&name.as_str()) && db::client_engine(&name).is_none() {
         return None;
     }
