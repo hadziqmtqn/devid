@@ -174,7 +174,10 @@ fn add_to_path_in_the_registry() {
     let daemon = start_daemon_env(&home, &env);
     let cli =
         |args: &[&str]| std::process::Command::new(BIN).args(args).env("DEVID_HOME", &home).envs(env).output().unwrap();
-    let read = || devid_daemon::sys::user_environment_value(&value).unwrap().unwrap_or_default();
+    let read = || {
+        let path = devid_daemon::sys::user_environment_value(&value).unwrap().unwrap_or_default();
+        path.to_string_lossy().into_owned()
+    };
     let bin = home.join("bin").display().to_string();
     devid_daemon::sys::set_user_environment_value(&value, std::ffi::OsStr::new(r"C:\Tools;%USERPROFILE%\x")).unwrap();
 
