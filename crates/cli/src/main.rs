@@ -623,7 +623,7 @@ fn abs(path: Option<PathBuf>) -> Result<String, String> {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
     let abs = std::path::absolute(&path).map_err(|e| e.to_string())?;
     // Resolve `.`/`..` and symlinks when the folder exists, so links match the real path.
-    Ok(abs.canonicalize().unwrap_or(abs).display().to_string())
+    Ok(devid_daemon::paths::canonical(&abs).unwrap_or(abs).display().to_string())
 }
 
 fn cwd() -> Result<String, String> {
@@ -1719,7 +1719,7 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
         // The folder does not exist yet: resolve its parent, so /tmp/x matches a parked /private/tmp.
         Some(p) => {
             let p = std::path::absolute(&p).map_err(|e| e.to_string())?;
-            let parent = p.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
+            let parent = p.parent().map(|d| devid_daemon::paths::canonical(d).unwrap_or_else(|_| d.to_path_buf()));
             Some(match (parent, p.file_name()) {
                 (Some(parent), Some(file)) => parent.join(file).display().to_string(),
                 _ => p.display().to_string(),
@@ -1739,7 +1739,7 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
                 return Err("no folder for the project; pass --path, or park one with `devid park <folder>`".into());
             }
             std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-            let folder = folder.canonicalize().unwrap_or(folder).display().to_string();
+            let folder = devid_daemon::paths::canonical(&folder).unwrap_or(folder).display().to_string();
             request(paths, &Request::Park { path: folder.clone() })?;
             println!("parked {folder}");
         }

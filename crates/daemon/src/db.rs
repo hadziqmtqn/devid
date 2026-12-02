@@ -194,14 +194,17 @@ pub fn socket(paths: &Paths, engine: Engine, port: u16) -> PathBuf {
     })
 }
 
+/// Whether a server's Unix socket can be used: not on Windows, whose servers listen on TCP only
+/// (D-066), and elsewhere only a path MySQL takes.
 pub fn socket_fits(path: &Path) -> bool {
-    path.as_os_str().len() <= SOCKET_MAX
+    cfg!(unix) && path.as_os_str().len() <= SOCKET_MAX
 }
 
 /// Why a server cannot start here: MySQL needs its socket, and refuses a path over `SOCKET_MAX`.
 pub fn check_socket(paths: &Paths, engine: Engine, port: u16) -> Result<(), String> {
     let sock = socket(paths, engine, port);
-    if engine == Engine::Mysql && !socket_fits(&sock) {
+    // MySQL on Windows needs no socket: its `--socket` names a pipe, which stays off.
+    if cfg!(unix) && engine == Engine::Mysql && !socket_fits(&sock) {
         return Err(format!(
             "MySQL's socket path {} is longer than {SOCKET_MAX} bytes, which MySQL refuses; use a shorter DEVID_HOME",
             sock.display()
@@ -1096,14 +1099,15 @@ mod tests {
         assert_eq!(ports, [3306, 5432, 27017]);
     }
 
-    /// D1's settings, and the paths: binaries in db/, data in data/, logs in log/.
-    #[cfg_attr(windows, ignore = "W3b: the database servers on Windows")]
+    /// D1's settings, and the paths: binaries in db/, data in data/, logs in log/. Paths are compared
+    /// with `/`, which Windows joins with `\`. Windows has no sockets (D-066).
     #[test]
     fn each_server_runs_with_d1s_settings_on_127_0_0_1() {
         let p = paths("/h/.devid");
+        let slash = |path: &Path| path.to_string_lossy().replace('\\', "/");
         let mysql = spec(&p, Engine::Mysql, "8.4", 3307);
-        assert_eq!(mysql.program, PathBuf::from("/h/.devid/db/mysql-8.4/bin/mysqld"));
-        let a = args(&mysql);
+        assert_eq!(slash(&mysql.program), "/h/.devid/db/mysql-8.4/bin/mysqld");
+        let a: Vec<String> = args(&mysql).iter().map(|x| x.replace('\\', "/")).collect();
         for flag in [
             "--port=3307",
             "--bind-address=127.0.0.1",
@@ -1120,13 +1124,15 @@ mod tests {
             (mysql.stop_signal, mysql.ready_port, mysql.stop_timeout),
             (crate::sys::SIGTERM, Some(3307), STOP_TIMEOUT)
         );
-        assert_eq!(mysql.log, Some(PathBuf::from("/h/.devid/log/mysql.log")));
+        assert_eq!(mysql.log.as_deref().map(slash).as_deref(), Some("/h/.devid/log/mysql.log"));
+        assert_eq!(mysql.ready_file.is_some(), cfg!(unix), "its socket shows it is Devid's, where there is one");
 
         let pg = spec(&p, Engine::Postgresql, "18", 5433);
-        let a = args(&pg).join(" ");
+        let a = args(&pg).join(" ").replace('\\', "/");
         assert!(a.contains("-D /h/.devid/data/postgresql-18 -p 5433 -c listen_addresses=127.0.0.1"), "{a}");
-        assert!(a.contains("unix_socket_directories=/h/.devid/run") && a.contains("shared_buffers=32MB"), "{a}");
-        assert_eq!(pg.pid_file, PathBuf::from("/h/.devid/data/postgresql-18/postmaster.pid"));
+        let sockets = if cfg!(unix) { "unix_socket_directories=/h/.devid/run" } else { "unix_socket_directories= " };
+        assert!(a.contains(sockets) && a.contains("shared_buffers=32MB"), "{a}");
+        assert_eq!(slash(&pg.pid_file), "/h/.devid/data/postgresql-18/postmaster.pid");
         assert_eq!(pg.stop_signal, crate::sys::SIGINT, "PostgreSQL's fast shutdown");
         let stop =
             StopCommand::Database { home: p.home.clone(), engine: Engine::Postgresql, series: "18".into(), port: 5433 };
@@ -1134,21 +1140,26 @@ mod tests {
         assert!(pg.ready_in_pid_file && !mysql.ready_in_pid_file, "only PostgreSQL waits for its pid file");
 
         let mongo = spec(&p, Engine::Mongodb, "8.0", 27017);
-        let a = args(&mongo).join(" ");
+        let a = args(&mongo).join(" ").replace('\\', "/");
         assert!(
             a.contains("--bind_ip 127.0.0.1") && a.contains("--auth") && a.contains("--wiredTigerCacheSizeGB 0.25")
         );
-        assert!(a.contains("diagnosticDataCollectionEnabled=false") && a.contains("--unixSocketPrefix /h/.devid/run"));
+        let sockets = if cfg!(unix) { "--unixSocketPrefix /h/.devid/run" } else { "--nounixsocket" };
+        assert!(a.contains("diagnosticDataCollectionEnabled=false") && a.contains(sockets), "{a}");
         let libs = mongo.env.iter().find(|(k, _)| k == "LD_LIBRARY_PATH");
         assert_eq!(libs.is_some(), cfg!(target_os = "linux"), "only Linux needs the bundled OpenSSL 3 (D-058)");
     }
 
     /// MySQL refuses a socket path over 103 bytes (D1); PostgreSQL and MongoDB run without one.
+    /// Windows uses none, so nothing is refused there.
     #[test]
     fn a_long_home_turns_sockets_off_or_stops_mysql() {
         let long = format!("/{}", "x".repeat(100));
         let p = paths(&long);
-        assert!(check_socket(&p, Engine::Mysql, 3306).unwrap_err().contains("shorter DEVID_HOME"));
+        match cfg!(unix) {
+            true => assert!(check_socket(&p, Engine::Mysql, 3306).unwrap_err().contains("shorter DEVID_HOME")),
+            false => assert!(check_socket(&p, Engine::Mysql, 3306).is_ok()),
+        }
         assert!(check_socket(&p, Engine::Postgresql, 5432).is_ok());
         assert!(args(&spec(&p, Engine::Postgresql, "18", 5432)).contains(&"unix_socket_directories=".to_string()));
         assert!(args(&spec(&p, Engine::Mongodb, "8.0", 27017)).contains(&"--nounixsocket".to_string()));

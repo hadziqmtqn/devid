@@ -1762,10 +1762,13 @@ fn engine_label(engine: &str) -> String {
     devid_daemon::db::Engine::parse(engine).map_or_else(|| engine.to_string(), |e| e.label().to_string())
 }
 
-/// `~/x` -> `$HOME/x`; the daemon needs absolute paths (it also checks they exist).
+/// `~/x` -> the user's home and `/x` (`~\x` too on Windows); the daemon needs absolute paths (it
+/// also checks they exist).
 pub fn expand_tilde(path: &str) -> String {
-    match (path.strip_prefix('~'), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\')) => {
+            format!("{}{rest}", devid_daemon::paths::user_home().display())
+        }
         _ => path.to_string(),
     }
 }
@@ -2057,7 +2060,6 @@ mod tests {
         assert_eq!(daemon_json(app.handle_key(ch('y'))), json!({"cmd": "unlink", "name": "shop"}));
     }
 
-    #[cfg_attr(windows, ignore = "W3b: ~ in the TUI on Windows")]
     #[test]
     fn link_park_unpark() {
         let mut app = with_sites();
@@ -2067,7 +2069,7 @@ mod tests {
         }
         app.handle_key(key(KeyCode::Backspace));
         app.handle_key(ch('p'));
-        let home = std::env::var("HOME").unwrap();
+        let home = devid_daemon::paths::user_home().display().to_string();
         assert_eq!(
             daemon_json(app.handle_key(key(KeyCode::Enter))),
             json!({"cmd": "link", "name": null, "path": format!("{home}/code/app")}),
@@ -2581,10 +2583,9 @@ mod tests {
         assert!(matches!(app.handle_key(key(KeyCode::Esc)), Action::Refresh));
     }
 
-    #[cfg_attr(windows, ignore = "W3b: ~ in the TUI on Windows")]
     #[test]
     fn tilde() {
-        let home = std::env::var("HOME").unwrap();
+        let home = devid_daemon::paths::user_home().display().to_string();
         assert_eq!(expand_tilde("~"), home);
         assert_eq!(expand_tilde("~/a"), format!("{home}/a"));
         assert_eq!(expand_tilde("~other/a"), "~other/a");

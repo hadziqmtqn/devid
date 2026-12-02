@@ -1,5 +1,5 @@
 //! M6: `php`/`composer` shims pick the PHP version per folder; setup/uninstall dry runs change nothing.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
+// Unix only until Phase 17 W3d, which makes the shims hard links named php.exe and the rest.
 #![cfg(unix)]
 
 mod common;

@@ -263,6 +263,11 @@ impl Commands {
         };
         drop(cached);
         let mut vars: BTreeMap<OsString, OsString> = base.into_iter().map(|(k, v)| (sys::env_name(k), v)).collect();
+        // This Devid's home, so the `php` and `composer` in a command reach the same Devid. The
+        // login shell passes it on from the daemon; Windows' user environment does not have it.
+        if let Some(home) = std::env::var_os("DEVID_HOME").filter(|h| !h.is_empty()) {
+            vars.entry(sys::env_name("DEVID_HOME".into())).or_insert(home);
+        }
         let home = vars.get(&OsString::from("HOME")).map_or_else(crate::paths::user_home, PathBuf::from);
         let nvm = vars.get(&OsString::from("NVM_DIR")).map_or_else(|| home.join(".nvm"), PathBuf::from);
         // Devid's php and composer shims, then the folder's Node, then the login shell's PATH.

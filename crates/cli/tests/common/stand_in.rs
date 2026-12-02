@@ -1,0 +1,356 @@
+//! The integration tests' stand-in on Windows (Phase 17 W3b, D-066): one program that plays nginx,
+//! Caddy, Apache's httpd, php and php-fpm, Mailpit, cloudflared, and the databases with their
+//! tools, as the shell scripts in `tests/common` do on Unix.
+//!
+//! `tests/common` builds it with rustc and copies it under each name a test needs, with its role
+//! and settings (`key=value` lines) after a marker at the end of the file. Windows loads a program
+//! and ignores what follows it.
+//!
+//! Windows has no signals, so a server's own stop command reaches the running stand-in:
+//! - `nginx -s quit` and `-s reload` through a file in the Devid home;
+//! - `mysqladmin shutdown`, `pg_ctl stop` and mongosh's `shutdownServer` as a `shutdown` line on the
+//!   server's port.
+//!
+//! It uses std only, so rustc builds it without cargo.
+
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::exit,
+    thread,
+    time::Duration,
+};
+
+const MARKER: &[u8] = b"\n--devid-stand-in--\n";
+
+fn main() {
+    let settings = settings();
+    let args: Vec<String> = env::args().skip(1).collect();
+    let setting = |key: &str| settings.get(key).cloned().unwrap_or_default();
+    match setting("role").as_str() {
+        "php" => println!("{}", setting("version")),
+        "php-fpm" => php_fpm(&args),
+        "nginx" => nginx(&args),
+        "caddy" => caddy(&args),
+        "httpd" => httpd(&args),
+        "mailpit" => mailpit(&setting("version"), &args),
+        "cloudflared" => cloudflared(&setting("mode"), &args),
+        "mysqld" => mysqld(&args),
+        "postgres" => postgres(&args),
+        "mongod" => mongod(&args),
+        "initdb" => initdb(&args),
+        "mysql" => client("mysql", "root", &args),
+        "psql" => client("psql", "postgres", &args),
+        "mongosh" => client("mongosh", "root", &args),
+        "mysqladmin" => mysqladmin(&args),
+        "pg_ctl" => pg_ctl(&args),
+        other => {
+            eprintln!("stand-in: unknown role {other:?}");
+            exit(2)
+        }
+    }
+}
+
+/// The settings after the last marker in this program's own file.
+fn settings() -> BTreeMap<String, String> {
+    let bytes = fs::read(env::current_exe().expect("own path")).expect("own file");
+    let Some(at) = bytes.windows(MARKER.len()).rposition(|w| w == MARKER) else { return BTreeMap::new() };
+    String::from_utf8_lossy(&bytes[at + MARKER.len()..])
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(env::var_os("DEVID_HOME").expect("DEVID_HOME, which the daemon passes on"))
+}
+
+fn append(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path).expect("append");
+    file.write_all(text.as_bytes()).expect("append");
+}
+
+/// The argument after `flag`.
+fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+/// The value of `--name=value`.
+fn value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().find_map(|a| a.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// Runs until the daemon ends it, writing its pid where `pid_of` in tests/common looks.
+fn run(role: &str) -> ! {
+    fs::write(home().join(format!("{role}.stand-in-pid")), std::process::id().to_string()).expect("pid");
+    loop {
+        thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Like php-fpm: makes the `listen` path of its config (the third argument) and runs.
+fn php_fpm(args: &[String]) {
+    let config = fs::read_to_string(&args[2]).expect("php-fpm.conf");
+    let listen = config.lines().find_map(|l| l.strip_prefix("listen = ")).expect("a listen line");
+    fs::write(listen.trim(), "").expect("the listen path");
+    run("php-fpm")
+}
+
+/// `-v`, `-t` (refusing a config that names reject.test), `-s quit|reload` to the running nginx,
+/// and running, where a reload appends a line to `<DEVID_HOME>/reloads`.
+fn nginx(args: &[String]) {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("-v") {
+        eprintln!("nginx version: nginx/fake");
+        exit(0)
+    }
+    if has("-t") {
+        if fs::read_to_string(after(args, "-c").unwrap_or_default()).unwrap_or_default().contains("reject.test") {
+            eprintln!("emerg: fake rejection");
+            exit(1)
+        }
+        exit(0)
+    }
+    let control = home().join("nginx.stand-in-signal");
+    if let Some(signal) = after(args, "-s") {
+        fs::write(&control, signal).expect("the signal file");
+        exit(0)
+    }
+    let _ = fs::remove_file(&control);
+    let pid_file = home().join("nginx.stand-in-pid");
+    fs::write(pid_file, std::process::id().to_string()).expect("pid");
+    loop {
+        if let Ok(signal) = fs::read_to_string(&control) {
+            let _ = fs::remove_file(&control);
+            match signal.trim() {
+                "quit" | "stop" => exit(0),
+                "reload" => append(&home().join("reloads"), "reload\n"),
+                _ => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `version`, `validate` (refusing a config that names reject.test), and running.
+fn caddy(args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("version") => println!("v2.99.0 fake"),
+        Some("validate") => {
+            if fs::read_to_string(after(args, "--config").unwrap_or_default())
+                .unwrap_or_default()
+                .contains("reject.test")
+            {
+                eprintln!("Error: fake rejection");
+                exit(1)
+            }
+        }
+        _ => run("caddy"),
+    }
+}
+
+fn httpd(args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("-v") => println!("Server version: Apache/2.4.99 (Win64)"),
+        Some("-t") => {}
+        _ => run("httpd"),
+    }
+}
+
+/// Reports `version` for `version --no-release-check`; plain `version` hangs, as Mailpit's online
+/// release check can. Running, it writes its arguments to `<DEVID_HOME>/mailpit-args`.
+fn mailpit(version: &str, args: &[String]) {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["version", "--no-release-check"] => {
+            let me = env::current_exe().expect("own path");
+            println!("{} v{version} compiled with go1.27.3 on windows/amd64", me.display());
+        }
+        ["version", ..] => thread::sleep(Duration::from_secs(30)),
+        _ => {
+            fs::write(home().join("mailpit-args"), args.join(" ") + "\n").expect("mailpit-args");
+            run("mailpit")
+        }
+    }
+}
+
+/// `mode=ok`: writes its arguments to `<DEVID_HOME>/cloudflared-args`, then prints a quick tunnel's
+/// link a second later, as cloudflared does. `mode=fail`: cannot get a tunnel.
+fn cloudflared(mode: &str, args: &[String]) {
+    if mode == "fail" {
+        eprintln!(
+            "ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: i/o timeout"
+        );
+        exit(1)
+    }
+    fs::write(home().join("cloudflared-args"), args.join(" ") + "\n").expect("cloudflared-args");
+    thread::sleep(Duration::from_secs(1));
+    eprintln!("2026-11-08T10:00:02Z INF |  https://test-lamp-river.trycloudflare.com    |");
+    run("cloudflared")
+}
+
+/// Every database program logs its call, as the Unix scripts do.
+fn log_call(name: &str, args: &[String]) {
+    append(&home().join("db-calls.log"), &format!("{name} {}\n", args.join(" ")));
+}
+
+/// Listens on `port` like a database, makes its socket and pid file, and stops when a connection
+/// sends `shutdown`. With a `state`, the pid file is PostgreSQL's postmaster.pid: the port on its
+/// fourth line, which `pg_ctl stop` reads, and the state on its eighth.
+fn serve(port: &str, sock: Option<PathBuf>, pid_file: Option<PathBuf>, state: Option<&str>) -> ! {
+    let port: u16 = port.parse().expect("a port");
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
+        eprintln!("listen on {port}: {e}");
+        exit(1)
+    });
+    if let Some(file) = &pid_file {
+        let pid = std::process::id();
+        let text = match state {
+            Some(state) => format!("{pid}\n\n\n{port}\n\n\n\n{state}\n"),
+            None => format!("{pid}\n"),
+        };
+        fs::write(file, text).expect("pid file");
+    }
+    if let Some(sock) = &sock {
+        fs::write(sock, "").expect("socket");
+    }
+    for conn in listener.incoming() {
+        let Ok(conn) = conn else { continue };
+        let sock = sock.clone();
+        thread::spawn(move || {
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut line = String::new();
+            if BufReader::new(conn).read_line(&mut line).is_ok() && line.trim() == "shutdown" {
+                if let Some(sock) = sock {
+                    let _ = fs::remove_file(sock);
+                }
+                exit(0)
+            }
+        });
+    }
+    exit(0)
+}
+
+/// Asks the stand-in server on `port` to stop.
+fn shutdown(port: &str) {
+    let port: u16 = port.trim().parse().expect("a port");
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("the server");
+    conn.write_all(b"shutdown\n").expect("shutdown");
+}
+
+fn mysqld(args: &[String]) {
+    log_call("mysqld", args);
+    let data = value(args, "--datadir").expect("--datadir");
+    if args.iter().any(|a| a == "--initialize-insecure") {
+        fs::create_dir_all(Path::new(data).join("mysql")).expect("data folder");
+        exit(0)
+    }
+    let sock = value(args, "--socket").map(PathBuf::from);
+    let pid_file = value(args, "--pid-file").map(PathBuf::from);
+    serve(value(args, "--port").expect("--port"), sock, pid_file, None)
+}
+
+fn postgres(args: &[String]) {
+    log_call("postgres", args);
+    let data = PathBuf::from(after(args, "-D").expect("-D"));
+    let port = after(args, "-p").expect("-p");
+    let dir = args.iter().find_map(|a| a.strip_prefix("unix_socket_directories=")).unwrap_or_default();
+    let sock = (!dir.is_empty()).then(|| Path::new(dir).join(format!(".s.PGSQL.{port}")));
+    serve(port, sock, Some(data.join("postmaster.pid")), Some("ready"))
+}
+
+fn mongod(args: &[String]) {
+    log_call("mongod", args);
+    let port = after(args, "--port").expect("--port");
+    let sock = after(args, "--unixSocketPrefix").map(|dir| Path::new(dir).join(format!("mongodb-{port}.sock")));
+    serve(port, sock, after(args, "--pidfilepath").map(PathBuf::from), None)
+}
+
+fn initdb(args: &[String]) {
+    log_call("initdb", args);
+    let data = Path::new(after(args, "-D").expect("-D"));
+    fs::create_dir_all(data).expect("data folder");
+    fs::write(data.join("PG_VERSION"), "18\n").expect("PG_VERSION");
+}
+
+fn mysqladmin(args: &[String]) {
+    log_call("mysqladmin", args);
+    if args.iter().any(|a| a == "shutdown") {
+        shutdown(value(args, "--port").expect("--port"));
+    }
+}
+
+/// `pg_ctl stop -D <data>`: the port is on postmaster.pid's fourth line.
+fn pg_ctl(args: &[String]) {
+    log_call("pg_ctl", args);
+    if args.first().is_some_and(|a| a == "stop") {
+        let pid_file = Path::new(after(args, "-D").expect("-D")).join("postmaster.pid");
+        let text = fs::read_to_string(pid_file).expect("postmaster.pid");
+        shutdown(text.lines().nth(3).expect("a port line"));
+    }
+}
+
+/// The name in `line` after the last `prefix`, made of `[a-z0-9_]`, when `end` follows it.
+fn name_after(line: &str, prefix: &str, end: char) -> Option<String> {
+    let rest = &line[line.rfind(prefix)? + prefix.len()..];
+    let name: String = rest.chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_').collect();
+    rest[name.len()..].starts_with(end).then_some(name)
+}
+
+/// A client (mysql, psql, mongosh): logs its call and its script (stdin, or mongosh's `--file`), and
+/// keeps the accounts a server would have in `<DEVID_HOME>/db-users-<name>`, starting with `main`,
+/// so that listing, new passwords and removals see the accounts made before (D3).
+fn client(name: &str, main: &str, args: &[String]) {
+    log_call(name, args);
+    let mut script = String::new();
+    match after(args, "--file") {
+        Some(file) => script = fs::read_to_string(file).expect("the script"),
+        None => {
+            std::io::stdin().read_to_string(&mut script).expect("stdin");
+        }
+    }
+    let script = script.trim_end_matches('\n').to_string();
+    let calls = home().join("db-calls.log");
+    append(&calls, &format!("{script}\n"));
+    let users_file = home().join(format!("db-users-{name}"));
+    if !users_file.exists() {
+        fs::write(&users_file, format!("{main}\n")).expect("users");
+    }
+    let mut users: Vec<String> = fs::read_to_string(&users_file).expect("users").lines().map(String::from).collect();
+    if ["User NOT IN", "FROM pg_roles", "system.users.find("].iter().any(|q| script.contains(q)) {
+        for user in &users {
+            println!("{user}");
+        }
+    } else if let Some(at) = script.find("SELECT Host FROM mysql.user").and(script.find("User = '")) {
+        let rest = &script[at + "User = '".len()..];
+        let wanted = &rest[..rest.find('\'').unwrap_or(rest.len())];
+        if users.iter().any(|u| u == wanted) {
+            println!("{}", if wanted == "root" { "localhost" } else { "%" });
+        }
+    } else if script.contains("WHERE datallowconn") {
+        println!("postgres");
+    }
+    for line in script.lines() {
+        let made = name_after(line, "CREATE USER '", '\'')
+            .or_else(|| name_after(line, "CREATE ROLE ", ' '))
+            .or_else(|| name_after(line, "createUser({user: \"", '"'));
+        users.extend(made);
+    }
+    for line in script.lines() {
+        let gone = name_after(line, "DROP USER '", '\'')
+            .or_else(|| line.strip_prefix("DROP ROLE ").and_then(|_| name_after(line, "DROP ROLE ", ';')))
+            .or_else(|| name_after(line, "dropUser(\"", '"'));
+        if let Some(gone) = gone {
+            users.retain(|u| *u != gone);
+        }
+    }
+    fs::write(&users_file, users.iter().map(|u| format!("{u}\n")).collect::<String>()).expect("users");
+    if name == "mongosh" && script.contains("shutdownServer") {
+        let url = args.iter().find(|a| a.starts_with("mongodb://")).expect("the server's address");
+        let port = url.rsplit(':').next().and_then(|p| p.split('/').next()).expect("a port");
+        shutdown(port);
+    }
+}

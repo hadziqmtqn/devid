@@ -1,7 +1,6 @@
 //! D-031: the two "at login" settings. `autostart` decides whether nginx and php-fpm start with
-//! the daemon; `login-item` writes (never loads) the desktop app's LaunchAgent.
-// Its stand-ins are shell scripts (tests/common); Windows runs it from Phase 17 W3b.
-#![cfg(unix)]
+//! the daemon; `login-item` writes (never loads) the desktop app's LaunchAgent, which W5 replaces
+//! with Windows' own on Windows.
 mod common;
 use common::*;
 use std::{fs, path::Path};

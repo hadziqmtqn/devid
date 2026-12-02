@@ -1,11 +1,15 @@
-//! Helpers shared by the integration tests. Fake php/php-fpm/nginx scripts stand in for the
-//! real builds, so the suite runs anywhere (including CI) in a temporary DEVID_HOME.
+//! Helpers shared by the integration tests. Stand-ins take the place of the real builds (php,
+//! php-fpm, nginx and the rest), so the suite runs anywhere, CI included, in a temporary DEVID_HOME.
+//! - **Unix:** the stand-ins are shell scripts, which the daemon stops and reloads with signals.
+//! - **Windows (Phase 17 W3b):** they are copies of one program, `stand_in.rs`, which takes each
+//!   server's own stop command instead (D-066). Each copy carries its role after its code.
 #![allow(dead_code)]
 
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     thread::sleep,
@@ -36,13 +40,68 @@ pub fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
+/// A shell script, made executable.
+#[cfg(unix)]
+pub fn script(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A copy of the stand-in program at `path`, playing `role` with `settings` (see stand_in.rs).
+#[cfg(windows)]
+pub fn stand_in(path: &Path, role: &str, settings: &[(&str, &str)]) {
+    let mut program = fs::read(stand_in_program()).unwrap();
+    program.extend_from_slice(b"\n--devid-stand-in--\n");
+    program.extend_from_slice(format!("role={role}\n").as_bytes());
+    for (key, value) in settings {
+        program.extend_from_slice(format!("{key}={value}\n").as_bytes());
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(path, program).unwrap();
+}
+
+/// The stand-in program, built by rustc once for each version of its source, in cargo's folder for
+/// test files. No cargo build runs inside cargo test, so no build lock is in the way.
+#[cfg(windows)]
+fn stand_in_program() -> &'static Path {
+    static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        let source = include_str!("stand_in.rs");
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in source.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stand-in");
+        let program = dir.join(format!("stand-in-{hash:016x}.exe"));
+        if !program.exists() {
+            fs::create_dir_all(&dir).unwrap();
+            let src = dir.join(format!("stand_in-{hash:016x}.rs"));
+            fs::write(&src, source).unwrap();
+            // Another test binary may build it at the same time; the rename keeps one whole copy.
+            let built = dir.join(format!("stand-in-{hash:016x}-{}.exe", std::process::id()));
+            let rustc = Path::new(env!("CARGO")).with_file_name("rustc.exe");
+            let out = Command::new(rustc).args(["--edition", "2024", "-o"]).arg(&built).arg(&src).output().unwrap();
+            assert!(out.status.success(), "building the stand-in: {}", String::from_utf8_lossy(&out.stderr));
+            if fs::rename(&built, &program).is_err() {
+                let _ = fs::remove_file(&built);
+            }
+        }
+        program
+    })
+}
+
 // Like php-fpm, the fakes create the `listen` socket path from their config (arg 3) and remove it on exit.
+#[cfg(unix)]
 pub const IDLE_FPM: &str = concat!(
     "#!/bin/sh\n",
     "sock=$(sed -n 's/^listen = //p' \"$3\")\ntouch \"$sock\"\n",
     "trap 'rm -f \"$sock\"; exit 0' QUIT TERM\nwhile :; do sleep 0.1; done\n"
 );
 /// Like real php-fpm during startup: signals arriving in the first 1.5 s are lost.
+#[cfg(unix)]
 pub const SLOW_START_FPM: &str = concat!(
     "#!/bin/sh\n",
     "trap '' QUIT TERM\nsleep 1.5\n",
@@ -50,19 +109,29 @@ pub const SLOW_START_FPM: &str = concat!(
     "trap 'rm -f \"$sock\"; exit 0' QUIT TERM\nwhile :; do sleep 0.1; done\n"
 );
 
-/// A build folder whose `php` reports `version` and whose `php-fpm` runs `fpm`.
+/// A build folder whose `php` reports `version` and whose `php-fpm` makes its socket and runs.
+#[cfg(unix)]
 pub fn fake_build(root: &Path, version: &str) -> PathBuf {
     fake_build_with(root, version, IDLE_FPM)
 }
 
+#[cfg(windows)]
+pub fn fake_build(root: &Path, version: &str) -> PathBuf {
+    let dir = root.join(format!("build-{version}"));
+    stand_in(&dir.join("php"), "php", &[("version", version)]);
+    stand_in(&dir.join("php-fpm"), "php-fpm", &[]);
+    fs::create_dir_all(dir.join("modules")).unwrap();
+    fs::write(dir.join("modules").join("xdebug.so"), b"").unwrap();
+    dir
+}
+
+/// A build folder whose `php` reports `version` and whose `php-fpm` runs the script `fpm`.
+#[cfg(unix)]
 pub fn fake_build_with(root: &Path, version: &str, fpm: &str) -> PathBuf {
     let dir = root.join(format!("build-{version}"));
     fs::create_dir_all(dir.join("modules")).unwrap();
-    let scripts = [("php", format!("#!/bin/sh\necho {version}\n")), ("php-fpm", fpm.to_string())];
-    for (name, body) in scripts {
-        fs::write(dir.join(name), body).unwrap();
-        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    script(&dir.join("php"), &format!("#!/bin/sh\necho {version}\n"));
+    script(&dir.join("php-fpm"), fpm);
     fs::write(dir.join("modules/xdebug.so"), b"").unwrap();
     dir
 }
@@ -74,27 +143,43 @@ pub fn proc_of(status: &Value, version: &str) -> (String, Option<u64>) {
 }
 
 pub fn alive(pid: u64) -> bool {
-    Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success()
+    devid_daemon::sys::alive(pid as i32)
 }
 
-/// A fake nginx: `-v` prints a version, `-t` rejects configs that mention `reject.test`,
-/// and a running instance appends "reload" to `<home>/reloads` on SIGHUP.
+/// The pid of the running stand-in for `role` (nginx, caddy, cloudflared), which it writes to
+/// `<DEVID_HOME>/<role>.stand-in-pid` as it starts; None once that process is gone.
+pub fn pid_of(home: &Path, role: &str) -> Option<u64> {
+    let pid = fs::read_to_string(home.join(format!("{role}.stand-in-pid"))).ok()?.trim().parse().ok()?;
+    alive(pid).then_some(pid)
+}
+
+/// A fake nginx: `-v` prints a version, `-t` rejects configs that mention `reject.test`, and a
+/// running instance appends "reload" to `<home>/reloads` on a reload: SIGHUP on Unix, `nginx -s
+/// reload` on Windows, which also takes `-s quit`.
+#[cfg(unix)]
 pub fn fake_nginx(root: &Path, home: &Path) -> PathBuf {
     let path = root.join("fake-nginx");
-    let script = format!(
+    let body = format!(
         "#!/bin/sh\n\
          case \"$*\" in\n\
            *-v*) echo 'nginx version: nginx/fake' >&2; exit 0 ;;\n\
            *-t*) conf=$(echo \"$*\" | sed 's/.*-c //; s/ .*//'); \
                  if grep -q reject.test \"$conf\"; then echo 'emerg: fake rejection' >&2; exit 1; fi; exit 0 ;;\n\
          esac\n\
+         echo $$ > \"$DEVID_HOME/nginx.stand-in-pid\"\n\
          trap 'echo reload >> {reloads}' HUP\n\
          trap 'exit 0' QUIT TERM\n\
          while :; do sleep 0.1; done\n",
         reloads = home.join("reloads").display()
     );
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    script(&path, &body);
+    path
+}
+
+#[cfg(windows)]
+pub fn fake_nginx(root: &Path, _home: &Path) -> PathBuf {
+    let path = root.join("fake-nginx");
+    stand_in(&path, "nginx", &[]);
     path
 }
 
@@ -150,6 +235,12 @@ impl Daemon {
     pub fn exited(&mut self) -> bool {
         self.child.try_wait().unwrap().is_some()
     }
+
+    /// End the daemon at once, as a crash would: SIGKILL, or on Windows TerminateProcess.
+    pub fn kill(&mut self) {
+        self.child.kill().unwrap();
+        let _ = self.child.wait();
+    }
 }
 
 impl Drop for Daemon {
@@ -172,30 +263,39 @@ pub fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    root.canonicalize().unwrap()
+    devid_daemon::paths::canonical(&root).unwrap()
 }
 
 /// A fake Caddy: `version` says v2, `validate` rejects configs mentioning `reject.test`, and a
 /// running instance exits on SIGTERM (Caddy reloads by restart, so no reload signal).
+#[cfg(unix)]
 pub fn fake_caddy(root: &Path) -> PathBuf {
     let path = root.join("fake-caddy");
-    let script = "#!/bin/sh\n\
+    let body = "#!/bin/sh\n\
          case \"$1\" in\n\
            version) echo 'v2.99.0 fake'; exit 0 ;;\n\
            validate) grep -q reject.test \"$5\" && { echo 'Error: fake rejection' >&2; exit 1; }; exit 0 ;;\n\
          esac\n\
+         echo $$ > \"$DEVID_HOME/caddy.stand-in-pid\"\n\
          trap 'exit 0' TERM\n\
          while :; do sleep 0.1; done\n";
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    script(&path, body);
+    path
+}
+
+#[cfg(windows)]
+pub fn fake_caddy(root: &Path) -> PathBuf {
+    let path = root.join("fake-caddy");
+    stand_in(&path, "caddy", &[]);
     path
 }
 
 /// A fake httpd: `-v` says Apache/2.4, `-t` accepts, a running instance appends "reload" to
 /// `<home>/apache-reloads` on SIGUSR1 (graceful restart) and exits on SIGTERM.
+#[cfg(unix)]
 pub fn fake_httpd(root: &Path, home: &Path) -> PathBuf {
     let path = root.join("fake-httpd");
-    let script = format!(
+    let body = format!(
         "#!/bin/sh\n\
          case \"$1\" in\n\
            -v) echo 'Server version: Apache/2.4.99 (Unix)'; exit 0 ;;\n\
@@ -206,8 +306,43 @@ pub fn fake_httpd(root: &Path, home: &Path) -> PathBuf {
          while :; do sleep 0.1; done\n",
         reloads = home.join("apache-reloads").display()
     );
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    script(&path, &body);
+    path
+}
+
+/// Apache does not run on Windows (D-066); this one is only there to be refused.
+#[cfg(windows)]
+pub fn fake_httpd(root: &Path, _home: &Path) -> PathBuf {
+    let path = root.join("fake-httpd");
+    stand_in(&path, "httpd", &[]);
+    path
+}
+
+/// A fake cloudflared for Share (D-037). It writes its arguments to `<DEVID_HOME>/cloudflared-args`
+/// and a second later prints a quick tunnel's link the way the real one does. With `fails`, it
+/// cannot get a tunnel and exits. Nothing reaches the internet.
+#[cfg(unix)]
+pub fn fake_cloudflared(root: &Path, fails: bool) -> PathBuf {
+    let path = root.join("cloudflared");
+    let body = match fails {
+        false => {
+            "#!/bin/sh\necho \"$*\" > \"$DEVID_HOME/cloudflared-args\"\nsleep 1\n\
+             echo '2026-11-08T10:00:02Z INF |  https://test-lamp-river.trycloudflare.com    |' >&2\n\
+             echo $$ > \"$DEVID_HOME/cloudflared.stand-in-pid\"\nsleep 300\n"
+        }
+        true => {
+            "#!/bin/sh\necho 'ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: i/o timeout' >&2\nexit 1\n"
+        }
+    };
+    script(&path, body);
+    path
+}
+
+/// Named `.exe`: Share runs it through cmd.exe, which looks a program up by its extension.
+#[cfg(windows)]
+pub fn fake_cloudflared(root: &Path, fails: bool) -> PathBuf {
+    let path = root.join("cloudflared.exe");
+    stand_in(&path, "cloudflared", &[("mode", if fails { "fail" } else { "ok" })]);
     path
 }
 
@@ -215,9 +350,45 @@ pub fn fake_httpd(root: &Path, home: &Path) -> PathBuf {
 /// does not print).
 pub fn request_json(home: &Path, line: &str) -> Value {
     use std::io::{BufRead, BufReader, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(home.join("run/devid.sock")).unwrap();
+    let mut stream = devid_daemon::sys::Stream::connect(home.join("run").join("devid.sock")).unwrap();
     stream.write_all(format!("{line}\n").as_bytes()).unwrap();
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).unwrap();
     serde_json::from_str(&reply).unwrap()
+}
+
+/// A `file://` URL for a local release: `file:///C:/…` on Windows, which curl.exe reads.
+pub fn file_url(path: &Path) -> String {
+    let path = path.display().to_string();
+    match cfg!(windows) {
+        true => format!("file:///{}", path.replace('\\', "/")),
+        false => format!("file://{path}"),
+    }
+}
+
+pub fn sha256(path: &Path) -> String {
+    devid_daemon::releases::sha256_hex(path).unwrap()
+}
+
+/// A `.tar.gz` of everything in `stage`, as the releases ship it. On Windows it is Windows' own
+/// bsdtar, which reads a drive letter in a path that a GNU tar earlier on PATH would take for a host.
+pub fn tar_gz(archive: &Path, stage: &Path) {
+    let tar = match cfg!(windows) {
+        true => PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("tar.exe"),
+        false => PathBuf::from("tar"),
+    };
+    let status = Command::new(tar).arg("-czf").arg(archive).arg("-C").arg(stage).arg(".").status().unwrap();
+    assert!(status.success(), "tar of {}", stage.display());
+}
+
+/// A manifest entry with the same build for every arch key, this system's included.
+pub fn every_arch(build: Value) -> Value {
+    serde_json::json!({
+        "x86_64": build.clone(), "arm64": build.clone(), "linux-x86_64": build.clone(), "windows-x86_64": build
+    })
+}
+
+/// A shell line for this system: `unix` for sh, `windows` for cmd.exe.
+pub fn shell<'a>(unix: &'a str, windows: &'a str) -> &'a str {
+    if cfg!(windows) { windows } else { unix }
 }

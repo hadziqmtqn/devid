@@ -1565,8 +1565,8 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             let local = sites::resolve(&config).into_iter().find(|s| s.name == site).and_then(|s| s.port);
             let local = local.filter(|_| !state.busy_ports.lock().unwrap().contains_key(&site));
             let run = format!(
-                "exec '{}' tunnel --no-autoupdate --url http://127.0.0.1:{} --http-host-header {site}.{}",
-                bin.display(),
+                "{} tunnel --no-autoupdate --url http://127.0.0.1:{} --http-host-header {site}.{}",
+                sys::shell_program(&bin),
                 share_origin(local, standard_ports(&config, &state.paths), config.http_port),
                 config.tld
             );
@@ -1705,7 +1705,8 @@ fn cloudflared() -> Option<PathBuf> {
         return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    cloudflared_dirs(&crate::paths::user_home(), &path).into_iter().map(|d| d.join("cloudflared")).find(|p| p.is_file())
+    let name = format!("cloudflared{}", std::env::consts::EXE_SUFFIX);
+    cloudflared_dirs(&crate::paths::user_home(), &path).into_iter().map(|d| d.join(&name)).find(|p| p.is_file())
 }
 
 /// Where `cloudflared` is looked for, in order: Homebrew's folders; the user's own bin folders,

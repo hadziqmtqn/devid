@@ -67,13 +67,19 @@ pub fn install(paths: &Paths, from: &Path) -> io::Result<()> {
 
 /// Text that is safe inside a double-quoted nginx string: no quote, backslash, `$` (variable
 /// expansion) or control characters. Paths that fail this are left out of the config.
+///
+/// On Windows a backslash is the separator, written as `/`, which nginx, Caddy and Apache read
+/// there too (D-066). Inside quotes nginx would read `\r` in `C:\Users\runner` as a carriage return.
 pub(crate) fn quotable(path: &Path) -> Option<String> {
     quotable_without(path, &[])
 }
 
 /// Like `quotable`, also rejecting `extra` characters (e.g. `{`/`}`, Caddyfile placeholders).
 pub(crate) fn quotable_without(path: &Path, extra: &[char]) -> Option<String> {
-    let s = path.to_str()?;
+    let mut s = path.to_str()?.to_owned();
+    if cfg!(windows) {
+        s = s.replace('\\', "/");
+    }
     let bad = |c: char| matches!(c, '"' | '\\' | '$') || c.is_control() || extra.contains(&c);
     (!s.chars().any(bad)).then(|| format!("\"{s}\""))
 }
@@ -447,6 +453,18 @@ mod tests {
             preset: "php",
             ..Site::default()
         }
+    }
+
+    #[test]
+    fn a_backslash_is_a_separator_on_windows_only() {
+        let path = Path::new(r"C:\Users\runner\Sites\blog");
+        match cfg!(windows) {
+            true => assert_eq!(quotable(path).as_deref(), Some(r#""C:/Users/runner/Sites/blog""#)),
+            false => assert_eq!(quotable(path), None, "a file name's backslash would start an escape"),
+        }
+        assert_eq!(quotable(Path::new("/x/$y")), None);
+        assert_eq!(quotable_without(Path::new("/x/{y}"), &['{', '}']), None);
+        assert_eq!(quotable(Path::new("/x/y")).as_deref(), Some(r#""/x/y""#));
     }
 
     #[cfg_attr(windows, ignore = "W3c: nginx's config on Windows")]
