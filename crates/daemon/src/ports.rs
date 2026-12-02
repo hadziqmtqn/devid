@@ -25,6 +25,15 @@ pub fn holder(port: u16) -> Option<String> {
     Some(format!("{command} (pid {pid})"))
 }
 
+/// Devid's own ports on Windows (D-066), where a Unix socket serves elsewhere: on-demand's wake
+/// endpoint at 9080 (`ondemand::wake_port`) and each PHP version's pool at 9083 to 9086
+/// (`php::port`). Ports are the whole computer's, unlike sockets in each Devid home, so tests that
+/// run daemons side by side give each one a base of its own in `DEVID_PORT_BASE`.
+pub fn own_port(offset: u16) -> u16 {
+    let base = std::env::var("DEVID_PORT_BASE").ok().and_then(|b| b.parse().ok()).unwrap_or(9000);
+    base + offset
+}
+
 /// The first port from 8000 to 8999 that `taken` allows and nothing listens on.
 pub fn first_free(taken: impl Fn(u16) -> bool) -> Option<u16> {
     (8000..9000).find(|p| !taken(*p) && !in_use(*p))

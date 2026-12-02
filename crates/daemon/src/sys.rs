@@ -711,6 +711,17 @@ impl FastCgiPort {
     }
 }
 
+/// Whether a process in the job of user command `pgid` has an established TCP connection on its
+/// local port `port`: on-demand's open-connection check (D-054) on Windows, from the TCP table and
+/// the command's job, as libproc and `/proc` serve it elsewhere.
+#[cfg(windows)]
+pub fn group_established(pgid: i32, port: u16) -> bool {
+    let pids = win32::group_processes(pgid as u32);
+    !pids.is_empty()
+        && win32::tcp_table()
+            .is_ok_and(|table| table.iter().any(|e| e.established && e.local_port == port && pids.contains(&e.pid)))
+}
+
 /// How many connections to 127.0.0.1:`port` are established, accepted or waiting to be.
 #[cfg(windows)]
 pub fn established_on(port: u16) -> io::Result<usize> {
@@ -820,6 +831,48 @@ mod tests {
         assert_eq!(String::from_utf16_lossy(&line[..line.len() - 1]), r#""C:\PHP 8.5\php-cgi.exe" -c "a \"b\"\\" """#);
         let block = environment_block(&[("b".into(), "2".into()), ("A".into(), "1".into())]);
         assert_eq!(String::from_utf16_lossy(&block), "A=1\0b=2\0\0");
+    }
+
+    /// Both families' tables name the process that holds each connection.
+    #[test]
+    fn the_tcp_table_holds_ipv4_and_ipv6() {
+        for host in ["127.0.0.1", "::1"] {
+            let listener = std::net::TcpListener::bind((host, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let _server = listener.accept().unwrap();
+            let me = std::process::id();
+            let table = win32::tcp_table().unwrap();
+            assert!(table.iter().any(|e| e.established && e.local_port == port && e.pid == me), "{host}");
+        }
+    }
+
+    /// On-demand's open-connection check (D-054): a connection that a command's dev server holds
+    /// on its port is seen through the TCP table and the command's job, and gone once it closes.
+    #[test]
+    fn a_dev_servers_open_connection_is_seen() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let script = format!(
+            "$l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,{port});$l.Start();\
+             $c=$l.AcceptTcpClient();Start-Sleep -Seconds 60"
+        );
+        let mut cmd = Command::new(system32(r"WindowsPowerShell\v1.0\powershell.exe"));
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command_child(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let _group = command_started(&mut child).unwrap();
+        let pgid = child.id() as i32;
+        assert!(!group_established(pgid, port), "nothing is connected yet");
+        let mut conn = None;
+        wait_until("the dev server's port", || {
+            conn = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+            conn.is_some()
+        });
+        wait_until("the connection in the TCP table", || group_established(pgid, port));
+        drop(conn);
+        wait_until("the connection closed", || !group_established(pgid, port));
+        signal_group(pgid, SIGKILL);
     }
 
     #[test]

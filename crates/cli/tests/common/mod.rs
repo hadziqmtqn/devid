@@ -223,11 +223,12 @@ pub fn start_daemon_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
     }
     let mut daemon = Command::new(BIN);
     daemon.args(["daemon", "run"]).env("DEVID_HOME", home);
-    // Windows' PHP pools listen on ports, which daemons running side by side must not share.
+    // On Windows, PHP's pools and the wake endpoint listen on ports, which daemons running side by
+    // side must not share (`ports::own_port`).
     if cfg!(windows) {
         static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
         let base = 20_000 + 100 * NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        daemon.env("DEVID_PHP_PORT_BASE", base.to_string());
+        daemon.env("DEVID_PORT_BASE", base.to_string());
     }
     let child = daemon.envs(env.iter().copied()).spawn().unwrap();
     let daemon = Daemon { home: home.to_path_buf(), child };

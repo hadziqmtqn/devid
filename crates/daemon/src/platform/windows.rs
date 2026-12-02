@@ -259,7 +259,15 @@ pub fn unavailable_server(name: &str) -> Option<String> {
     (name == "apache").then(|| "Apache is not available on Windows; use nginx or Caddy".to_string())
 }
 
-/// W3c: the TCP table with each connection's owning process.
+/// Whether a process of user command `pgid` has an established TCP connection on its local port
+/// `port` (see the macOS twin), from the TCP table and the command's job (`sys::group_established`).
+#[cfg(windows)]
+pub fn established(pgid: i32, port: u16) -> bool {
+    crate::sys::group_established(pgid, port)
+}
+
+/// The TCP table and the jobs exist only on Windows; this copy keeps the module building elsewhere.
+#[cfg(not(windows))]
 pub fn established(_pgid: i32, _port: u16) -> bool {
     false
 }
