@@ -242,13 +242,17 @@ fn registry_path() -> io::Result<String> {
 }
 
 /// `path`, a `;`-separated PATH, with `dir` first, or without it. Entries compare without case and
-/// without a trailing `\`, as Windows reads them; empty entries go.
+/// without a trailing `\`, as Windows reads them. Everything else stays as it was, empty entries and
+/// a trailing `;` too, so that taking `dir` out gives back the user's PATH as it was.
 fn path_with(path: &str, dir: &str, on: bool) -> String {
     let key = |e: &str| e.trim_end_matches('\\').to_lowercase();
-    let rest = path.split(';').filter(|e| !e.is_empty() && key(e) != key(dir));
+    let rest: Vec<&str> = match path {
+        "" => Vec::new(),
+        _ => path.split(';').filter(|e| e.is_empty() || key(e) != key(dir)).collect(),
+    };
     match on {
         true => std::iter::once(dir).chain(rest).collect::<Vec<_>>().join(";"),
-        false => rest.collect::<Vec<_>>().join(";"),
+        false => rest.join(";"),
     }
 }
 
@@ -530,11 +534,18 @@ mod tests {
         let bin = r"C:\Users\me\.devid\bin";
         let path = r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools;;c:\users\ME\.devid\bin\";
         let on = path_with(path, bin, true);
-        assert_eq!(on, format!(r"{bin};%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools"));
+        assert_eq!(on, format!(r"{bin};%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools;"));
         assert_eq!(path_with(&on, bin, true), on, "already first: no change");
-        assert_eq!(path_with(&on, bin, false), r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools");
+        assert_eq!(path_with(&on, bin, false), r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Tools;");
         assert_eq!(path_with("", bin, true), bin, "a user with no PATH of their own");
         assert_eq!(path_with("", bin, false), "");
+        assert_eq!(path_with(bin, bin, false), "");
+        // On, then off, gives back the PATH as it was: GitHub's runner ends its user Path with `;`.
+        for before in
+            [r"%USERPROFILE%\.cargo\bin;%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;", r"C:\A;;C:\B", "C:\\A"]
+        {
+            assert_eq!(path_with(&path_with(before, bin, true), bin, false), before);
+        }
     }
 
     /// Startup files are Unix's: Windows keeps PATH in the registry (`path_with`).
