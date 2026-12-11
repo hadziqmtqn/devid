@@ -100,7 +100,12 @@ function h(tag, attrs, ...kids) {
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'checked' || k === 'value' || k === 'disabled') el[k] = v;
-    else el.setAttribute(k, v === true ? '' : v);
+    // A title shows as a hint, not as WebKit's native tooltip (see "hints" below). A frame keeps its
+    // title: there it names the frame for screen readers and shows nothing.
+    else if (k === 'title' && name !== 'iframe') {
+      el.dataset.hint = v;
+      if (attrs['aria-label'] !== v) el.setAttribute('aria-description', v);
+    } else el.setAttribute(k, v === true ? '' : v);
   }
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
   return el;
@@ -139,12 +144,17 @@ let tipOpen = null;
 function showTip(e) {
   hideTip();
   const a = e.currentTarget;
-  const t = h('div.dv-tooltip', { role: 'tooltip' }, a.dataset.tip);
+  hideHint();
+  tipOpen = tooltipAt(a, a.dataset.tip);
+}
+/** A tooltip with `text`, on the body above `a`, or below it when there is no room above. */
+function tooltipAt(a, text) {
+  const t = h('div.dv-tooltip', { role: 'tooltip' }, text);
   document.body.append(t);
   const r = a.getBoundingClientRect(), w = t.offsetWidth, ht = t.offsetHeight;
   t.style.left = Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8)) + 'px';
   t.style.top = Math.round(r.top - ht - 6 >= 8 ? r.top - ht - 6 : r.bottom + 6) + 'px';
-  tipOpen = t;
+  return t;
 }
 /** Like closeMenu: a redraw that waited for the tooltip runs now. */
 function hideTip() {
@@ -153,6 +163,58 @@ function hideTip() {
   tipOpen = null;
   if (S.dirty) renderPage();
 }
+
+// ---------- hints ----------
+
+// WebKit shows a `title` as a native macOS tooltip: a window of its own, outside the web view. When
+// a redraw removes the element under the mouse, or the window goes to the back, that window can stay
+// on screen over every app. So h() keeps a title as data-hint, and this draws it in the page, where
+// it goes away with the element. Unlike a (?) tooltip, a hint never holds back a redraw.
+let hintOpen = null;
+let hintNext = null;
+let hintTimer = 0;
+let hintWatch = null;
+const HINT_DELAY = 600;
+
+function showHint(a) {
+  hideHint();
+  if (!a.isConnected || tipOpen) return;
+  hintOpen = { a, t: tooltipAt(a, a.dataset.hint) };
+  hintOpen.t.classList.add('is-hint');
+  hintWatch = new MutationObserver(() => { if (!a.isConnected) hideHint(); });
+  hintWatch.observe(document.body, { childList: true, subtree: true });
+}
+function hideHint() {
+  clearTimeout(hintTimer);
+  hintNext = null;
+  if (!hintOpen) return;
+  hintWatch.disconnect();
+  hintOpen.t.remove();
+  hintOpen = null;
+}
+/** The element whose hint the mouse is over. A disabled control may get no mouse events in WebKit,
+ *  so app.css lets them through to its parent, and this finds the control by its box. */
+function hintAt(e) {
+  const a = e.target.closest?.('[data-hint]');
+  if (a) return a;
+  for (const d of e.target.querySelectorAll?.('[data-hint]:disabled') || []) {
+    const r = d.getBoundingClientRect();
+    if (e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom) return d;
+  }
+  return null;
+}
+document.addEventListener('mousemove', (e) => {
+  const a = hintAt(e);
+  if (a === (hintOpen?.a || hintNext)) return;
+  hideHint();
+  if (!a) return;
+  hintNext = a;
+  hintTimer = setTimeout(() => showHint(a), HINT_DELAY);
+});
+document.documentElement.addEventListener('mouseleave', hideHint);
+for (const ev of ['mousedown', 'keydown', 'wheel', 'scroll']) document.addEventListener(ev, hideHint, true);
+document.addEventListener('visibilitychange', hideHint);
+window.addEventListener('blur', hideHint);
 
 /** A row's title with its explanation in a tooltip; with `id`, the title labels that control. */
 const titled = (title, about, id) => h('div.dv-grow', {},
