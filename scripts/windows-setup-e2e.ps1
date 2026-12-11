@@ -1,0 +1,215 @@
+# Devid's setup and uninstall on Windows end to end (Phase 17 W3e, D-066), on a GitHub runner,
+# which is an administrator without UAC prompts:
+#
+#   1. `devid setup` in Devid's default home: the binary and its shims, PATH in the registry, the
+#      logon task that starts the daemon, and the elevated step (the NRPT rule, the CA in the
+#      machine's Root store). HTTP.sys holds port 80 on the runner, so setup moves HTTP to 8088,
+#      and HTTPS stays on 443.
+#   2. PHP and nginx from upstream (no runtime release has Windows builds yet), and a site.
+#   3. https://shop.test/ and its subdomain https://acme.shop.test/ by name, with every check on:
+#      Windows' own curl.exe (Schannel, with the CRL), then headless Chrome and Edge.
+#   4. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, the
+#      user's Path as it was, and nothing of Devid's running.
+#
+#   pwsh -File scripts/windows-setup-e2e.ps1 target\debug\devid.exe
+param([Parameter(Mandatory = $true)][string]$Devid)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$NginxVersion = '1.30.8'
+$Devid = (Resolve-Path $Devid).Path
+$work = Join-Path ([IO.Path]::GetTempPath()) "devid-setup-e2e-$PID"
+$downloads = Join-Path $work 'downloads'
+New-Item -ItemType Directory -Force $downloads | Out-Null
+# Devid's default home, which the logon task runs: no DEVID_HOME, and no HOME that the task's
+# daemon would not see.
+Remove-Item Env:DEVID_HOME, Env:HOME -ErrorAction SilentlyContinue
+$home_ = Join-Path $env:USERPROFILE '.devid'
+$installed = Join-Path $home_ 'bin\devid.exe'
+$schannel = Join-Path $env:SystemRoot 'System32\curl.exe'
+
+function Step([string]$text) { Write-Host "== $text" }
+function Fail([string]$text) { throw "FAIL: $text" }
+
+# Runs the build under test, as a user runs it from a terminal; fails on a non-zero exit.
+function Devid {
+    $out = & $Devid @args 2>&1
+    if ($LASTEXITCODE -ne 0) { Fail "devid $($args -join ' ') exited $LASTEXITCODE`: $($out -join "`n")" }
+    $out
+}
+
+function WaitFor([string]$what, [scriptblock]$condition, [int]$seconds = 30) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (-not (& $condition)) {
+        if ((Get-Date) -gt $deadline) { Fail "timed out waiting for $what" }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Download([string]$url, [string]$name) {
+    $file = Join-Path $downloads $name
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+    $file
+}
+
+# The user's Path as the registry keeps it, its %VAR%s unexpanded; $null when there is none.
+function UserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    try { $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+    finally { $key.Dispose() }
+}
+
+function Task { & schtasks.exe /Query /TN '\Devid' 2>&1 | Out-Null; $LASTEXITCODE -eq 0 }
+
+# A page through Windows' own curl.exe: no -k, no --resolve, no --ssl-no-revoke.
+function Page([string]$url) {
+    $body = (& $schannel -s -S -m 30 $url 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0) { Fail "curl.exe $url exited $LASTEXITCODE`: $body" }
+    $body
+}
+
+# The DOM of `url` in a headless browser with a profile of its own.
+function Dom([string]$browser, [string]$url) {
+    $userData = Join-Path $work "profile-$([IO.Path]::GetFileNameWithoutExtension($browser))"
+    $out = Join-Path $work 'dom.html'
+    $err = Join-Path $work 'dom.err'
+    $argv = '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        "--user-data-dir=$userData", '--dump-dom', $url
+    $p = Start-Process -FilePath $browser -ArgumentList $argv -PassThru -NoNewWindow `
+        -RedirectStandardOutput $out -RedirectStandardError $err
+    if (-not $p.WaitForExit(60000)) { $p.Kill($true); Fail "$browser did not finish with $url" }
+    (Get-Content $out -Raw)
+}
+
+$pathBefore = UserPath
+$ok = $false
+try {
+    Step 'before setup'
+    if (Test-Path $home_) { Fail "$home_ is there before setup" }
+    if (Task) { Fail 'a logon task \Devid is there before setup' }
+    Write-Host "user Path before: $pathBefore"
+
+    Step 'downloads: PHP 8.5 and nginx'
+    $releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://downloads.php.net/~windows/releases/releases.json'
+    $build = $releases.'8.5'.PSObject.Properties | Where-Object { $_.Name -like 'nts-*-x64' -and $_.Value.zip } |
+        Select-Object -First 1
+    if (-not $build) { Fail "no NTS x64 build of PHP 8.5 in releases.json" }
+    $zip = Download "https://downloads.php.net/~windows/releases/$($build.Value.zip.path)" 'php.zip'
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $build.Value.zip.sha256.ToUpper()) { Fail "php.zip's SHA-256" }
+    $php = Join-Path $work 'php-8.5'
+    Expand-Archive $zip $php
+    $zip = Download "https://nginx.org/download/nginx-$NginxVersion.zip" 'nginx.zip'
+    Expand-Archive $zip $work
+    $nginx = Join-Path $work "nginx-$NginxVersion\nginx.exe"
+
+    Step 'devid setup'
+    $out = Devid setup --no-php --no-server
+    $out | Write-Host
+    $said = $out -join "`n"
+    if ($said -notmatch 'port 80 is held by .*so the web server listens on 8088') { Fail "setup did not move off port 80: $said" }
+    if (-not (Test-Path $installed)) { Fail "$installed is not there" }
+    foreach ($shim in 'php.exe', 'composer.exe', 'php8.5.exe') {
+        if (-not (Test-Path (Join-Path $home_ "bin\$shim"))) { Fail "no $shim beside devid.exe" }
+    }
+    if ((UserPath) -notlike "$(Join-Path $home_ 'bin');*" -and (UserPath) -ne (Join-Path $home_ 'bin')) {
+        Fail "Devid's bin is not first in the user's Path: $(UserPath)"
+    }
+    if (-not (Task)) { Fail 'no logon task \Devid' }
+    $config = Get-Content (Join-Path $home_ 'config.toml') -Raw
+    if ($config -notmatch '(?m)^http_port = 8088$' -or $config -notmatch '(?m)^https_port = 443$' -or $config -notmatch '(?m)^dns_port = 53$') {
+        Fail "config.toml's ports: $config"
+    }
+    $status = (Devid helper status) -join "`n"
+    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted') { Fail "helper status: $status" }
+    Write-Host 'ok: setup installed Devid, its PATH, its logon task and the elevated step'
+
+    Step 'PHP 8.5, nginx and a site'
+    Devid php install 8.5 --from $php | Write-Host
+    Devid server install nginx --from $nginx | Write-Host
+    $site = Join-Path $work 'sites\shop'
+    New-Item -ItemType Directory -Force (Join-Path $site 'public') | Out-Null
+    Set-Content (Join-Path $site 'public\index.php') '<?php echo "shop on ", $_SERVER["HTTP_HOST"], " with PHP ", PHP_VERSION;'
+    Devid link shop --path $site | Write-Host
+    WaitFor 'nginx and PHP running' {
+        $s = & $Devid status --json | ConvertFrom-Json
+        $s.server_status -eq 'running' -and $s.php[0].status -eq 'running'
+    }
+
+    Step 'the site and its subdomain by name: curl.exe'
+    foreach ($host_ in 'shop.test', 'acme.shop.test') {
+        $answer = Resolve-DnsName -Name $host_ -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress
+        if (@($answer).IPAddress -ne '127.0.0.1') { Fail "$host_ through the NRPT rule: $($answer | Out-String)" }
+    }
+    # nginx reloads after `devid link`; the reloaded worker serves the site soon after.
+    WaitFor 'https://shop.test/' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' }
+    foreach ($host_ in 'shop.test', 'acme.shop.test') {
+        $page = Page "https://$host_/"
+        if ($page -notmatch "^shop on $([regex]::Escape($host_)) with PHP 8\.5") { Fail "https://$host_/: $page" }
+    }
+    if ((Page 'http://shop.test:8088/') -notmatch '^shop on shop\.test:8088') { Fail 'http://shop.test:8088/' }
+    Write-Host 'ok: curl.exe reaches the site and its subdomain over HTTPS on 443, and HTTP on 8088'
+
+    Step 'headless Chrome and Edge'
+    $browsers = @(
+        (Join-Path ${env:ProgramFiles} 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')
+    )
+    foreach ($browser in $browsers) {
+        if (-not (Test-Path $browser)) { Fail "no $browser on the runner" }
+        foreach ($host_ in 'shop.test', 'acme.shop.test') {
+            $dom = Dom $browser "https://$host_/"
+            if ($dom -notmatch "shop on $([regex]::Escape($host_)) with PHP 8\.5") { Fail "$browser, https://$host_/: $dom" }
+        }
+        Write-Host "ok: $(Split-Path $browser -Leaf) trusts https://shop.test/ and https://acme.shop.test/"
+    }
+
+    Step 'devid doctor'
+    # A new terminal's PATH: the machine's, then the user's from the registry.
+    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $env:Path = "$machine;$([Environment]::ExpandEnvironmentVariables((UserPath)))"
+    $doctor = (& $installed doctor 2>&1) -join "`n"
+    Write-Host $doctor
+    foreach ($line in @(
+            'logon task Devid runs',
+            'daemon answers',
+            'DNS listening on 127\.0\.0\.1:53',
+            'nginx running',
+            'system: NRPT rule',
+            'system: CA trusted',
+            '\*\.test resolves to 127\.0\.0\.1 through Windows',
+            'Windows sends \.test lookups to Devid''s DNS',
+            'port 53 \(DNS\) is free for Devid',
+            'port 443 \(HTTPS\) is free for Devid',
+            'devid on PATH is'
+        )) {
+        if ($doctor -notmatch "(?m)^ok\s+$line") { Fail "doctor's check: $line" }
+    }
+    Write-Host "ok: the doctor's Windows checks pass"
+
+    Step 'devid uninstall --purge'
+    # The build under test, not the installed devid.exe, which uninstall deletes.
+    Devid uninstall --purge | Write-Host
+    WaitFor 'Devid to stop' { -not (Get-Process -Name devid, nginx, php-cgi -ErrorAction SilentlyContinue) } 30
+    if (Test-Path $home_) { Fail "$home_ is still there: $(Get-ChildItem -Recurse $home_ | Out-String)" }
+    if (Task) { Fail 'the logon task is still there' }
+    if (Get-DnsClientNrptRule | Where-Object Comment -eq 'Devid') { Fail 'the NRPT rule is still there' }
+    if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*CN=Devid Local CA*') { Fail 'the CA is still trusted' }
+    if ([string](UserPath) -ne [string]$pathBefore) { Fail "the user's Path changed: before '$pathBefore', now '$(UserPath)'" }
+    if (Resolve-DnsName -Name 'shop.test' -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress) {
+        Fail 'shop.test still resolves'
+    }
+    Write-Host 'ok: uninstall put back everything setup changed'
+    Write-Host 'windows-setup-e2e: all checks passed'
+    $ok = $true
+} catch {
+    Write-Host $_
+    & schtasks.exe /Query /TN '\Devid' /V /FO LIST 2>&1 | Write-Host
+    foreach ($log in @(Get-ChildItem (Join-Path $home_ 'log') -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+        Write-Host "--- $log"; Get-Content $log -Tail 40 | Write-Host
+    }
+} finally {
+    if (-not $ok) {
+        & $Devid uninstall --purge *> $null
+        exit 1
+    }
+}

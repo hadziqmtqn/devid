@@ -479,6 +479,26 @@ The second of W3d's pull requests: the part of setup that needs an administrator
   - **`system` on Windows:** the DNS over UDP and the dry runs. The check that `helper apply` refuses to run without root stays Unix-only: the runner is an administrator.
   - **`windows-e2e`:** with its DNS on 53, `devid helper install`; `blog.test` and `acme.blog.test` resolve through the rule while `github.com` keeps its route; Windows' own curl.exe reaches `https://blog.test:8443/` by name with no `-k`; the doctor's checks pass; `devid helper uninstall` leaves no rule, no CA and no `.test` name.
 
+### W3e: setup and uninstall end to end (2026-12-03)
+
+CI's `windows-setup` job runs `scripts/windows-setup-e2e.ps1` on a runner, which is an administrator without UAC prompts. Where `windows-e2e` runs the daemon in a test home, this one runs Devid as a user would, in the default home:
+
+- **`devid setup --no-php --no-server`:**
+  - installs `devid.exe` and its shims;
+  - puts Devid's bin first in the user's `Path` in the registry;
+  - registers and starts the logon task;
+  - runs the elevated step (the NRPT rule, the CA in the machine's Root store).
+  - HTTP.sys holds port 80 on the runner, so setup moves HTTP to 8088 and keeps HTTPS on 443; the script checks that it says so and writes it to `config.toml`.
+- **PHP 8.5 and nginx** from upstream, as in `windows-e2e`, until a runtime release carries Windows builds (W2, W4). Then a site, `shop`.
+- **By name, with every check on:**
+  - `shop.test` and `acme.shop.test` resolve through the rule.
+  - Windows' own curl.exe gets both over HTTPS on 443, with Schannel's revocation check through Devid's CRL, and `http://shop.test:8088/`.
+  - Headless Chrome and Edge get both pages too.
+- **The doctor,** with a new terminal's PATH, passes its Windows checks: the logon task, the DNS on 53, the NRPT rules in effect, the CA, the ports, and `devid` on PATH.
+- **`devid uninstall --purge`** must put back what setup changed: no home, no logon task, no NRPT rule, no CA, the user's `Path` as it was, no `.test` name, and nothing of Devid's running.
+
+With it, W3's "Done when" holds on a runner. The VM's questions (UAC's prompt as a standard user, the logon task after a reboot, the firewall, WSL) wait for the owner's Windows 11 VM.
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule
