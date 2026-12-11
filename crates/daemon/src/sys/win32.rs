@@ -966,11 +966,14 @@ fn owner_table(row: usize, mut read: impl FnMut(*mut c_void, &mut u32) -> u32) -
     }
 }
 
-/// The processes with a UDP socket on local port `port`, IPv4 or IPv6: what holds a DNS port.
+/// The processes with a UDP socket on local port `port` that keeps Devid's DNS, on 127.0.0.1, from
+/// it: one on 127.0.0.1, or on every address (0.0.0.0, or `::`, which may take IPv4 too). One on
+/// another address is no clash: dockerd holds 53 on its own network's gateway on GitHub's Windows
+/// runners, where Devid's DNS answers on 127.0.0.1 all the same.
 pub fn udp_owners(port: u16) -> io::Result<Vec<u32>> {
     let mut pids = Vec::new();
     for family in [AF_INET, AF_INET6] {
-        // (u32s in a row, then the local port's and pid's places in it)
+        // (u32s in a row, then the local port's and pid's places in it; the address comes first)
         let (row, local, pid) = match family {
             AF_INET => (size_of::<MIB_UDPROW_OWNER_PID>() / 4, 1, 2),
             _ => (size_of::<MIB_UDP6ROW_OWNER_PID>() / 4, 5, 6),
@@ -979,9 +982,23 @@ pub fn udp_owners(port: u16) -> io::Result<Vec<u32>> {
             // SAFETY: `table` holds `size` bytes, aligned for the table's fields.
             unsafe { GetExtendedUdpTable(table, size, 0, family as u32, UDP_TABLE_OWNER_PID, 0) }
         })?;
-        pids.extend(rows.chunks_exact(row).filter(|r| table_port(r[local]) == port).map(|r| r[pid]));
+        pids.extend(
+            rows.chunks_exact(row)
+                .filter(|r| table_port(r[local]) == port && clashes_with_loopback(&r[..local]))
+                .map(|r| r[pid]),
+        );
     }
     Ok(pids)
+}
+
+/// Whether a UDP table row's local address, as its u32s in memory (one for IPv4; four, then the
+/// scope, for IPv6), takes 127.0.0.1: 127.0.0.1 itself, 0.0.0.0, or `::`.
+fn clashes_with_loopback(address: &[u32]) -> bool {
+    match address {
+        [v4] => matches!(v4.to_ne_bytes(), [0, 0, 0, 0] | [127, 0, 0, 1]),
+        [a, b, c, d, ..] => [a, b, c, d].iter().all(|w| **w == 0),
+        _ => true,
+    }
 }
 
 /// The certificates of the Root store, in DER: the user's and, through it, the machine's.
@@ -1290,6 +1307,39 @@ pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    /// A UDP socket on 127.0.0.1 or on every address keeps Devid's DNS from 127.0.0.1; one on another
+    /// address, such as dockerd's on its gateway, does not.
+    #[test]
+    fn which_udp_addresses_clash_with_loopback() {
+        let v4 = |b: [u8; 4]| [u32::from_ne_bytes(b)];
+        assert!(clashes_with_loopback(&v4([127, 0, 0, 1])));
+        assert!(clashes_with_loopback(&v4([0, 0, 0, 0])));
+        assert!(!clashes_with_loopback(&v4([172, 22, 0, 1])));
+        assert!(!clashes_with_loopback(&v4([127, 0, 0, 2])));
+        assert!(clashes_with_loopback(&[0, 0, 0, 0, 0]), "::");
+        assert!(!clashes_with_loopback(&[0, 0, 0, u32::from_ne_bytes([0, 0, 0, 1]), 0]), "::1");
+    }
+
+    /// The table names a socket on 127.0.0.1 and leaves out one on another address.
+    #[test]
+    fn udp_owners_by_address() {
+        let me = std::process::id();
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(udp_owners(held.local_addr().unwrap().port()).unwrap().contains(&me));
+        // An address of this machine other than loopback, when it has one.
+        let Some(other) = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect("192.0.2.1:9").map(|_| s))
+            .and_then(|s| s.local_addr())
+            .ok()
+            .map(|a| a.ip())
+            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        else {
+            return;
+        };
+        let apart = std::net::UdpSocket::bind((other, 0)).unwrap();
+        assert!(!udp_owners(apart.local_addr().unwrap().port()).unwrap().contains(&me));
+    }
 
     fn socket(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("devid-pipe-{name}-{}", std::process::id()));
