@@ -202,8 +202,7 @@ pub fn start(app: &tauri::App) -> tauri::Result<()> {
     let first = view(Err(""));
     TrayIconBuilder::with_id(ID)
         // Template images: macOS tints them for light, dark and highlighted menu bars.
-        .icon(icon(&first))
-        .icon_as_template(true)
+        .icon_templated(icon(&first))
         .tooltip("Devid")
         .menu(&menu(app.handle(), &first, None)?)
         .on_menu_event(on_menu)
@@ -256,10 +255,9 @@ pub fn refresh(app: &AppHandle) -> bool {
         }
         Err(e) => eprintln!("devid-gui: menu: {e}"),
     }
-    let _ = tray.set_icon(Some(icon(&v)));
+    let _ = tray.set_icon_templated(Some(icon(&v)));
     let count = v.commands.len().to_string();
     let _ = tray.set_title((!v.commands.is_empty()).then_some(count.as_str()));
-    let _ = tray.set_icon_as_template(true);
     let _ = tray.set_tooltip(Some(&v.header));
     *shown = key;
     mail_watch
