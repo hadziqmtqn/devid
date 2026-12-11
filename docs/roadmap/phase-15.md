@@ -1,8 +1,8 @@
 # Phase 15 Plan: Creating projects
 
 > Scope: `devid new` creates a PHP, Laravel, WordPress, Symfony, CodeIgniter 4, static or Node.js project and serves it at `https://<name>.test` right away, through the CLI, the TUI and the app (D-063)
-> Verified against: 2026-11-26 (Devid 0.21.0, main e6d9537; N1's runs on the owner's M1 and the Ubuntu VM: Laravel 13.44, its starter kits' `dev-main`, Symfony 8.1, CodeIgniter 4.7, create-vite 9.3, create-next-app 16.4, create-nuxt 4.1, sv 1.7, create-astro 5.3, WP-CLI 2.12.0, WordPress 7.1.5)
-> Status: accepted 2026-11-25 (D-063): the owner took every recommendation ("saya ikut rekomendasi kamu") and the official create tools for Node.js ("Ya, tulis rencananya"). It starts after Phase 14 (0.21.0). Its answers are in "Owner's answers". **N1 done 2026-11-26:** every official tool ran without prompts on the M1 and the Ubuntu VM (see "N1 results"). **N2 done 2026-11-26:** `devid new` makes the PHP templates, Laravel with each database and its kits, Symfony, CodeIgniter 4 and WordPress, checked on the M1 (see "N2 results"). **N3 done 2026-11-26:** the nine Node.js templates, proxied with their dev server on demand, and the TUI's wizard (see "N3 results"). **N4 done 2026-11-27:** the app's New project sheet, built on 2026-11-26 from the board the owner approved (see "N4 results"); the owner's try of rc.1 asked for changes, and rc.2 passed the owner's try (see "rc.1" and "rc.2"). **N5 done 2026-11-27:** a weekly workflow makes every template with the real tools on macOS and Ubuntu, and the guide's page is written. 0.22.0-rc.1 passed on the M1 and the Linux VMs, 0.22.0-rc.2 carried the owner's changes to the app's sheet and passed the owner's try on the M1, and 0.22.0 is the release (see "N5 results", "rc.1" and "rc.2").
+> Verified against: 2026-11-27 (Devid 0.21.0, 0.22.0-rc.1, 0.22.0-rc.2 and 0.22.0; N1's runs on the owner's M1 and the Ubuntu VM: Laravel 13.44, its starter kits' `dev-main`, Symfony 8.1, CodeIgniter 4.7, create-vite 9.3, create-next-app 16.4, create-nuxt 4.1, sv 1.7, create-astro 5.3, WP-CLI 2.12.0, WordPress 7.1.5; the weekly check's run 45922938647; the release runs 45928945174 for rc.1, 45958843072 for rc.2 and 45978586677 for 0.22.0)
+> Status: accepted 2026-11-25 (D-063): the owner took every recommendation ("saya ikut rekomendasi kamu") and the official create tools for Node.js ("Ya, tulis rencananya"). It starts after Phase 14 (0.21.0). Its answers are in "Owner's answers". **N1 done 2026-11-26:** every official tool ran without prompts on the M1 and the Ubuntu VM (see "N1 results"). **N2 done 2026-11-26:** `devid new` makes the PHP templates, Laravel with each database and its kits, Symfony, CodeIgniter 4 and WordPress, checked on the M1 (see "N2 results"). **N3 done 2026-11-26:** the nine Node.js templates, proxied with their dev server on demand, and the TUI's wizard (see "N3 results"). **N4 done 2026-11-27:** the app's New project sheet, built on 2026-11-26 from the board the owner approved (see "N4 results"); the owner's try of rc.1 asked for changes, and rc.2 passed the owner's try (see "rc.1" and "rc.2"). **Done 2026-11-27:** Devid 0.22.0 makes projects with `devid new`, in the CLI, the TUI and the app. N5, a weekly workflow that makes every template with the real tools on macOS and Ubuntu and the guide's page, shipped as 0.22.0 on 2026-11-27. Before it, 0.22.0-rc.1 passed on the owner's M1 and on the Ubuntu, Arch and CachyOS VMs, and 0.22.0-rc.2 carried the owner's changes to the app's sheet and passed the owner's try on the M1 (see "N5 results", "rc.1", "rc.2" and "0.22.0").
 
 On 2026-11-25 the owner asked for a feature that creates projects: "buatkan fitur baru untuk create project PHP, Laravel, Wordpress, NodeJs, dll". They asked for suggestions before any documentation. This plan records the suggestions they accepted.
 
@@ -665,8 +665,20 @@ D-063 stands. N1 settles these details for N2 and N3:
   - Express, picked at the list's end, staying in view;
   - the Folder field opening Finder's folder chooser, with no parked folder.
 
-  The answer: "Sudah saya coba, semua berjalan normal".
+  The answer: "Sudah saya coba, semua berjalan normal". The try left two projects on the M1, made by `devid new` in `~/Projects`, which is not parked, so Devid linked them: `test-view` (Vue on Vite) at 15:48 WIB and `test-laravel` (Laravel with the Svelte starter kit, its migrations run) at 15:50 WIB. Both are served.
 - **0.22.0** is rc.2's code with the version changed. The release notes in `release.yml` name `devid new` since rc.1.
+
+## 0.22.0 (2026-11-27)
+
+- **Released:** #164 merged (main c11bebd) and the owner tagged `v0.22.0`. Release run 45978586677 passed every job on its first run: both macOS builds, the Linux build, `arch-e2e` and publish.
+- **Published:** `devid-v0.22.0` in devid-binaries is GitHub's Latest, with 9 files, and `devid-latest` carries it. The arm64 binary's sha256 matched `checksums.txt`, and `devid-version.txt` says 0.22.0.
+- **On the owner's M1:** the owner updated it from rc.2 to 0.22.0 the same day.
+  - `devid` and the app are 0.22.0. The daemon and the app restarted on it at 17:13 WIB.
+  - doctor is all good, and the sites are as before, with the try's two projects.
+  - DBngin's MySQL kept running, untouched.
+- **After the release:**
+  - the guide's `/docs/new-project` page, devid-site#25, merged on 2026-11-30;
+  - the weekly check ran on its own schedule on 2026-11-30 and 2026-12-07, and passed both times.
 
 ## Milestones
 

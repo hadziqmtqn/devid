@@ -1356,7 +1356,8 @@ See ARCHITECTURE, "PHP runtime".
     - a pick no longer hands the focus, and its suggestions, back to the Name field;
     - with no parked folder, the Folder field opens Finder's folder chooser directly (`phase-15.md`, "rc.1").
 - **rc.2 and 0.22.0 (2026-11-27):** the decision holds. rc.2 carries the sheet's changes, and passed the owner's try in the app on the M1 ("Sudah saya coba, semua berjalan normal"). 0.22.0 ships `devid new` in the CLI, the TUI and the app, WP-CLI as the terminal command `wp`, and the weekly check of every template; the guide's `/docs/new-project` merges with the release (`phase-15.md`, "rc.2").
-- **Status:** accepted on 2026-11-25. N1, N2 and N3 done on 2026-11-26; N4 and N5 done on 2026-11-27, after the owner's tries of rc.1 and rc.2; done in 0.22.0 on 2026-11-27.
+- **Released (2026-11-27):** 0.22.0, release run 45978586677, is GitHub's Latest, and `devid-latest` carries it (`phase-15.md`, "0.22.0").
+- **Status:** accepted on 2026-11-25. N1, N2 and N3 done on 2026-11-26; N4 and N5 done on 2026-11-27, after the owner's tries of rc.1 and rc.2; done in 0.22.0, released on 2026-11-27.
 
 ## D-065: subdomains of a site, accounts that may create databases, WordPress Multisite (accepted 2026-11-28, Phase 16)
 
