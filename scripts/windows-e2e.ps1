@@ -161,7 +161,10 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     if ($LASTEXITCODE -ne 0 -or $page -notmatch '^devid e2e: PHP 8\.5') { Fail "https://blog.test:8443/ by name: $page" }
     $doctor = (& $Devid doctor 2>&1) -join "`n"
     if ($doctor -notmatch 'ok\s+Windows sends \.test lookups to Devid''s DNS') { Fail "doctor's NRPT check: $doctor" }
-    if ($doctor -notmatch 'ok\s+port 53 \(DNS\) is free for Devid') { Fail "doctor's port 53 check: $doctor" }
+    if ($doctor -notmatch 'ok\s+port 53 \(DNS\) is free for Devid') {
+        Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue | Format-Table LocalAddress, LocalPort, OwningProcess | Out-String | Write-Host
+        Fail "doctor's port 53 check: $doctor"
+    }
     Write-Host 'ok: .test resolves through the NRPT rule, and curl.exe trusts the site with its CRL'
 
     Step 'the elevated step undone'
