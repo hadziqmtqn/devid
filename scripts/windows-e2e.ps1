@@ -7,7 +7,8 @@
 # no UAC prompt), curl.exe reaches a site by name with Schannel's checks, the CRL included, and
 # `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
 # its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
-# upstream until a runtime release carries Windows builds.
+# upstream until a runtime release carries Windows builds. Last, sign-out: the messages Windows
+# sends then reach the daemon's hidden window, which answers only once everything has stopped.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -68,6 +69,37 @@ function Download([string]$url, [string]$name) {
 }
 
 function Count([string]$process) { @(Get-Process -Name $process -ErrorAction SilentlyContinue).Count }
+
+# What Windows sends a process's top-level windows at sign-out: WM_QUERYENDSESSION, then
+# WM_ENDSESSION, after which it may end the process. Returns WM_ENDSESSION's time in seconds.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SessionEnd {
+    delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    const uint WM_QUERYENDSESSION = 0x11, WM_ENDSESSION = 0x16;
+    static readonly IntPtr LOGOFF = new IntPtr(unchecked((int)0x80000000));
+    public static IntPtr Find(int pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((w, d) => {
+            uint owner; GetWindowThreadProcessId(w, out owner);
+            var name = new StringBuilder(64); GetClassName(w, name, 64);
+            if (owner == pid && name.ToString() == "DevidSessionEnd") { found = w; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static long Send(IntPtr window) {
+        if (SendMessage(window, WM_QUERYENDSESSION, IntPtr.Zero, LOGOFF) == IntPtr.Zero) return -1;
+        return (long)SendMessage(window, WM_ENDSESSION, new IntPtr(1), LOGOFF);
+    }
+}
+'@
 
 $daemon = $null
 try {
@@ -221,10 +253,27 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
     WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') -eq 0 } 15
     Write-Host 'ok: no php-cgi, nginx or Caddy left'
+
+    Step 'sign-out stops the daemon before Windows ends it'
+    $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $work 'daemon2.out') -RedirectStandardError (Join-Path $work 'daemon2.err')
+    WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
+    WaitFor 'Caddy running' { (Status).server_status -eq 'running' }
+    WaitFor 'its window' { [SessionEnd]::Find($daemon.Id) -ne [IntPtr]::Zero }
+    $window = [SessionEnd]::Find($daemon.Id)
+    if ([SessionEnd]::Send($window) -lt 0) { Fail 'the daemon refused the sign-out' }
+    # WM_ENDSESSION has returned, so Windows would end the daemon now: the stop must be done.
+    $left = (Count 'php-cgi') + (Count 'caddy')
+    if ($left -ne 0) { Fail "$left php-cgi or Caddy still running when WM_ENDSESSION returned" }
+    if (-not $daemon.WaitForExit(10000)) { Fail 'the daemon did not exit after the sign-out' }
+    if (-not (Select-String -Quiet -Path (Join-Path $work 'daemon2.err') -Pattern 'received signal 15; stopping')) {
+        Fail "the daemon's log does not say it stopped"
+    }
+    Write-Host 'ok: sign-out stopped the daemon and its servers first'
     Write-Host 'windows-e2e: all checks passed'
 } catch {
     Write-Host $_
-    foreach ($log in @((Join-Path $work 'daemon.out'), (Join-Path $work 'daemon.err')) + @(Get-ChildItem (Join-Path $env:DEVID_HOME 'log') -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+    foreach ($log in @((Join-Path $work 'daemon.out'), (Join-Path $work 'daemon.err'), (Join-Path $work 'daemon2.err')) + @(Get-ChildItem (Join-Path $env:DEVID_HOME 'log') -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
         if (Test-Path $log) { Write-Host "--- $log"; Get-Content $log -Tail 40 | Write-Host }
     }
     exit 1

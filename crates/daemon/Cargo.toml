@@ -21,12 +21,14 @@ pem = "4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Phase 17 (D-066): the named pipe, the job objects, the console's stop events, the user's
+# Phase 17 (D-066): the named pipe, the job objects, the console's stop events and the session's
+# end (a hidden window), the user's
 # environment, php-cgi's socket, the TCP and UDP tables, the Root stores, the user's PATH, UAC and
 # the NRPT rules (sys/win32.rs). Already in the tree through crossterm.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
@@ -38,8 +40,10 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Shutdown",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

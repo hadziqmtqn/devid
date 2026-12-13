@@ -585,6 +585,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
     state.supervisor.stop_all();
     let _ = fs::remove_file(state.paths.socket());
     let _ = fs::remove_file(state.paths.wake_socket());
+    sys::stopped();
     Ok(())
 }
 

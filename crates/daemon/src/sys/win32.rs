@@ -17,7 +17,11 @@ use std::{
 };
 use windows_sys::Win32::UI::{
     Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
-    WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, WM_SETTINGCHANGE},
+    WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, ENDSESSION_LOGOFF, GetMessageW, HWND_BROADCAST, MSG,
+        RegisterClassW, SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, TranslateMessage, WM_ENDSESSION,
+        WM_QUERYENDSESSION, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
+    },
 };
 use windows_sys::{
     Win32::{
@@ -25,8 +29,8 @@ use windows_sys::{
             CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
             ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED,
             ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
-            HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, SetHandleInformation,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree, STILL_ACTIVE,
+            SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         NetworkManagement::IpHelper::{
             GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
@@ -52,8 +56,8 @@ use windows_sys::{
         },
         System::{
             Console::{
-                CTRL_BREAK_EVENT, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
-                SetStdHandle,
+                CTRL_BREAK_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT, GetStdHandle, STD_ERROR_HANDLE,
+                STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
             },
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -67,6 +71,7 @@ use windows_sys::{
                 JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
                 QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
+            LibraryLoader::GetModuleHandleW,
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
@@ -76,6 +81,7 @@ use windows_sys::{
                 RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
                 RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
             },
+            Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
@@ -1194,32 +1200,141 @@ pub fn nrpt_rules(path: &str) -> io::Result<Vec<NrptRule>> {
 struct Stop {
     event: Mutex<Option<u32>>,
     arrived: Condvar,
+    /// Set by `stopped` once the daemon has stopped its services.
+    done: Mutex<bool>,
+    finished: Condvar,
 }
 
-static STOP: Stop = Stop { event: Mutex::new(None), arrived: Condvar::new() };
+static STOP: Stop =
+    Stop { event: Mutex::new(None), arrived: Condvar::new(), done: Mutex::new(false), finished: Condvar::new() };
+
+/// How long the end of a session waits for the daemon's stop, the databases' own shutdown included.
+/// Windows shows "Devid is stopping its servers" meanwhile, and the user may sign out anyway.
+const SESSION_STOP_WAIT: Duration = Duration::from_secs(20);
+
+/// The hidden window's class, which gets the session's end.
+const SESSION_WINDOW_CLASS: &str = "DevidSessionEnd";
+
+fn stop_event(event: u32) {
+    if let Ok(mut stop) = STOP.event.lock() {
+        stop.get_or_insert(event);
+        STOP.arrived.notify_all();
+    }
+}
+
+/// Waits until `stopped` is called, or `limit` passes; true if it was called.
+fn wait_stopped(limit: Duration) -> bool {
+    let Ok(done) = STOP.done.lock() else { return false };
+    STOP.finished.wait_timeout_while(done, limit, |done| !*done).is_ok_and(|(done, _)| *done)
+}
 
 /// Ctrl+C, Ctrl+Break, the console closing, log-off and shutdown. Windows ends the process when
 /// this returns from the last three, so it gives the stop a few seconds first; the job ends
 /// whatever is left.
 extern "system" fn on_console_event(event: u32) -> BOOL {
-    if let Ok(mut stop) = STOP.event.lock() {
-        *stop = Some(event);
-        STOP.arrived.notify_all();
-    }
+    stop_event(event);
     if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
-        std::thread::sleep(Duration::from_secs(4));
+        wait_stopped(Duration::from_secs(4));
     }
     1
 }
 
-/// Sends the console's stop events to `wait_stop_event` from now on.
+/// The session's end, for a process without a console: the logon task's daemon. Windows sends
+/// `WM_QUERYENDSESSION` and then `WM_ENDSESSION` to every top-level window, hidden ones included,
+/// and ends the process once `WM_ENDSESSION` returns; a console's handler never hears of it. So the
+/// stop runs, and the window answers once it is done: the databases shut down instead of being
+/// killed (W1 on the VM, phase-17.md).
+unsafe extern "system" fn on_window_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_QUERYENDSESSION => {
+            let reason = wide("Devid is stopping its servers");
+            // SAFETY: our own window and a NUL-terminated string.
+            unsafe { ShutdownBlockReasonCreate(window, reason.as_ptr()) };
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                let logoff = (lparam as u32) & ENDSESSION_LOGOFF != 0;
+                stop_event(if logoff { CTRL_LOGOFF_EVENT } else { CTRL_SHUTDOWN_EVENT });
+                wait_stopped(SESSION_STOP_WAIT);
+            }
+            // SAFETY: as above; the session goes on when `wparam` is 0.
+            unsafe { ShutdownBlockReasonDestroy(window) };
+            0
+        }
+        // SAFETY: the arguments Windows passed in.
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+/// Opens the hidden window that gets the session's end, owned by this thread, which must then
+/// dispatch its messages (`dispatch_messages`).
+fn open_session_window() -> io::Result<HWND> {
+    let class = wide(SESSION_WINDOW_CLASS);
+    // SAFETY: a null name asks for this program's own module.
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let window_class = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(on_window_message),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance,
+        hIcon: null_mut(),
+        hCursor: null_mut(),
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: class.as_ptr(),
+    };
+    // SAFETY: a filled-in class whose strings outlive the call. A second registration in this
+    // process (a test) fails with "class already exists", which is no problem.
+    unsafe { RegisterClassW(&window_class) };
+    let title = wide("Devid");
+    // SAFETY: the class above, a NUL-terminated title, and no parent: a top-level window, never shown.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        )
+    };
+    if window.is_null() { Err(io::Error::last_os_error()) } else { Ok(window) }
+}
+
+/// Dispatches this thread's window messages until its message queue ends.
+fn dispatch_messages() {
+    // SAFETY: a zeroed MSG is a valid out value for GetMessageW.
+    let mut message: MSG = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid MSG; null asks for every window of this thread. -1 is an error.
+    while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
+        // SAFETY: the message GetMessageW filled in.
+        unsafe {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Sends the console's stop events, and the session's end, to `wait_stop_event` from now on.
 pub fn catch_stop_events() {
     let handler: unsafe extern "system" fn(u32) -> BOOL = on_console_event;
     // SAFETY: the handler is a plain function that lives as long as the process.
     unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+    std::thread::spawn(|| match open_session_window() {
+        Ok(_) => dispatch_messages(),
+        Err(e) => eprintln!("devid: the databases may not stop cleanly at sign-out: {e}"),
+    });
 }
 
-/// Waits for a console stop event and returns it (a `CTRL_*_EVENT`).
+/// Waits for a stop event and returns it (a `CTRL_*_EVENT`).
 pub fn wait_stop_event() -> u32 {
     let mut stop = STOP.event.lock().unwrap();
     loop {
@@ -1227,6 +1342,14 @@ pub fn wait_stop_event() -> u32 {
             return event;
         }
         stop = STOP.arrived.wait(stop).unwrap();
+    }
+}
+
+/// The daemon has stopped its services: a session that is ending may end now.
+pub fn stopped() {
+    if let Ok(mut done) = STOP.done.lock() {
+        *done = true;
+        STOP.finished.notify_all();
     }
 }
 
@@ -1324,6 +1447,40 @@ pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    /// Sign-out reaches the hidden window: it asks for the stop as a log-off, and Windows may end
+    /// the process only once the daemon says it has stopped. The only test that uses the process's
+    /// stop state.
+    #[test]
+    fn the_session_end_waits_for_the_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send(open_session_window().map(|w| w as usize).map_err(|e| e.to_string())).unwrap();
+            dispatch_messages();
+        });
+        let window = rx.recv().unwrap().unwrap() as HWND;
+        let logoff = ENDSESSION_LOGOFF as LPARAM;
+        // SAFETY: a window of this process, alive while its thread dispatches.
+        assert_eq!(unsafe { SendMessageW(window, WM_QUERYENDSESSION, 0, logoff) }, 1, "sign-out may go on");
+
+        let answered = Arc::new(AtomicBool::new(false));
+        let ending = {
+            let (answered, raw) = (Arc::clone(&answered), window as usize);
+            std::thread::spawn(move || {
+                // SAFETY: as above.
+                unsafe { SendMessageW(raw as HWND, WM_ENDSESSION, 1, logoff) };
+                answered.store(true, Ordering::SeqCst);
+            })
+        };
+        assert_eq!(wait_stop_event(), CTRL_LOGOFF_EVENT);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!answered.load(Ordering::SeqCst), "WM_ENDSESSION waits while the daemon stops");
+        stopped();
+        ending.join().unwrap();
+        assert!(answered.load(Ordering::SeqCst));
+    }
 
     /// A UDP socket on 127.0.0.1 or on every address keeps Devid's DNS from 127.0.0.1; one on another
     /// address, such as dockerd's on its gateway, does not.
