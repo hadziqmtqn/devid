@@ -326,7 +326,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 
 - **Web servers and Mailpit from the release:** `devid server install nginx` failed with "The system cannot find the file specified": the archive holds `nginx.exe` and Devid looked for `nginx`. Caddy and Mailpit had the same fault, and Mailpit's version line names `mailpit.exe`. CI's Windows jobs install with `--from`, so they never saw it. Fixed in PR #203; with it, a site served `https://hello.test/` through Windows' own curl.exe, with the CA trusted and no `-k`.
 - **The nginx worker** gets a `conhost.exe` without a window, about 7 MB.
-- **While the daemon is down,** `devid status` prints nothing and exits 1, and `devid doctor` suggests `devid helper install` for `.test`, when the daemon is the cause.
+- **While the daemon is down,** `devid status` seemed to print nothing and exit 1 (the check script hid its output; it does say so), and `devid doctor` suggests `devid helper install` for `.test`, when the daemon is the cause.
 - **`devid --help`** still says "Local PHP development for macOS" (W6).
 
 ### What this changes
@@ -342,7 +342,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
   - the logon task named per user, and found by that name in `doctor` and `uninstall` (done in W4's first step: `\Devid-<SID>`);
   - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report (done in W4's first step);
   - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION` (done in W4's second step: the window waits up to 20 s for the daemon's stop; `windows-e2e` checks it, and a real database on the VM is still to check);
-  - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down;
+  - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down (done in W4's third step: `status` already said so, as `daemon_lifecycle` checks on the Windows runner, and the VM's check script had hidden it; the doctor's fix now says to start the daemon first);
   - why nginx starts 27 s after the daemon at login.
 - **The owner's calls** (see D-066):
   - **Signing:** an Authenticode signature for `devid.exe` (for example Azure Trusted Signing or SignPath Foundation), and whether Devid also signs the PHP, nginx and Mailpit it ships, or the guide says that Smart App Control must be off. Smart App Control is on only after a clean install, and in evaluation mode it turns itself off on most developers' PCs.
