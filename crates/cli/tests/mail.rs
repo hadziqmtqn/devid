@@ -14,7 +14,8 @@ use std::{fs, net::TcpListener, path::Path};
 fn mailpit_asset(root: &Path, rel: &Path, version: &str) -> Value {
     let stage = root.join(format!("stage-mailpit-{version}"));
     fs::create_dir_all(&stage).unwrap();
-    fake_mailpit(&stage.join("mailpit"), version);
+    // `mailpit.exe` on Windows, as in Mailpit's own archive.
+    fake_mailpit(&stage.join(format!("mailpit{}", std::env::consts::EXE_SUFFIX)), version);
     let name = format!("mailpit-{version}-darwin-x86_64.tar.gz");
     tar_gz(&rel.join(&name), &stage);
     let e = json!({"url": file_url(&rel.join(&name)), "sha256": sha256(&rel.join(&name)), "size": 1});
