@@ -623,7 +623,7 @@ pub fn is_root() -> bool {
 #[cfg(windows)]
 pub fn run_elevated(program: &Path, args: &[OsString], report: &Path, mut print: impl FnMut(&str)) -> io::Result<u32> {
     use io::BufRead;
-    let listener = Listener::bind(report)?;
+    let listener = win32::Listener::bind_for_admins(report)?;
     let (file, parameters) = (nul_terminated(program.as_os_str()), quoted_words(args.iter().map(|a| a.as_os_str())));
     let report_path = report.to_path_buf();
     let elevated = std::thread::spawn(move || {
