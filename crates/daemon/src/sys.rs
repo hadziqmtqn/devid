@@ -487,11 +487,18 @@ pub fn block_stop_signals() {
     }
 }
 
-/// Ctrl+C, Ctrl+Break, the console closing, log-off and shutdown, from a console. Started by the
-/// logon task, the daemon has none, and the system ends it with its job.
+/// Ctrl+C, Ctrl+Break, the console closing, log-off and shutdown from a console, and the session's
+/// end through a hidden window, which is how the logon task's daemon, with no console, hears of it.
 #[cfg(windows)]
 pub fn block_stop_signals() {
     win32::catch_stop_events();
+}
+
+/// The daemon has stopped its services. On Windows, a session that is ending waits for this, so
+/// the databases shut down before the system ends the daemon; elsewhere nothing waits.
+pub fn stopped() {
+    #[cfg(windows)]
+    win32::stopped();
 }
 
 /// Waits for a stop signal and returns it; None if waiting failed.
