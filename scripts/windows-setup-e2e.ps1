@@ -8,7 +8,11 @@
 #   2. PHP and nginx from upstream (no runtime release has Windows builds yet), and a site.
 #   3. https://shop.test/ and its subdomain https://acme.shop.test/ by name, with every check on:
 #      Windows' own curl.exe (Schannel, with the CRL), then headless Chrome and Edge.
-#   4. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, the
+#   4. `devid self-update` while the logon task's daemon runs (W4): a release on disk holds this same
+#      devid.exe, labelled 99.0.0. Its real setup moves the running devid.exe aside, puts itself in
+#      place and restarts the daemon from it: a new file at the same path, a new daemon, and the site
+#      still answers.
+#   5. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, the
 #      user's Path as it was, and nothing of Devid's running.
 #
 #   pwsh -File scripts/windows-setup-e2e.ps1 target\debug\devid.exe
@@ -187,6 +191,38 @@ try {
         if ($doctor -notmatch "(?m)^ok\s+$line") { Fail "doctor's check: $line" }
     }
     Write-Host "ok: the doctor's Windows checks pass"
+
+    Step 'devid self-update while the daemon runs'
+    $latest = Join-Path $work 'release\latest'
+    New-Item -ItemType Directory -Force $latest | Out-Null
+    Copy-Item $Devid (Join-Path $latest 'devid-windows-x86_64.exe')
+    Set-Content (Join-Path $latest 'devid-version.txt') '99.0.0'
+    $hash = (Get-FileHash (Join-Path $latest 'devid-windows-x86_64.exe') -Algorithm SHA256).Hash.ToLower()
+    Set-Content (Join-Path $latest 'checksums.txt') "$hash  devid-windows-x86_64.exe"
+    # The daemon by its command line: the PHP pools run from devid.exe too (`daemon php-pool`).
+    function Daemons([string]$program) {
+        @(Get-CimInstance Win32_Process -Filter "Name LIKE 'devid.exe%'" |
+                Where-Object { $_.ExecutablePath -eq $program -and $_.CommandLine -match ' daemon run$' })
+    }
+    # The file's NTFS ID: the release holds the same bytes, so only the ID shows a new file.
+    function FileId([string]$path) { ((fsutil file queryFileID $path) -join ' ') -replace '^.*: ', '' }
+    $idBefore = FileId $installed
+    $daemonBefore = Daemons $installed
+    if ($daemonBefore.Count -ne 1) { Fail "expected one daemon running $installed, found $($daemonBefore.Count)" }
+    $env:DEVID_RELEASE_BASE = ([Uri](Join-Path $work 'release')).AbsoluteUri
+    # The installed devid.exe runs the update, so it is itself the running program setup moves aside.
+    $out = & $installed self-update 2>&1
+    $code = $LASTEXITCODE
+    Remove-Item Env:DEVID_RELEASE_BASE
+    $out | Write-Host
+    if ($code -ne 0) { Fail "self-update exited $code" }
+    # Setup moved the running devid.exe aside and, at its end, deleted what no longer runs.
+    if ((FileId $installed) -eq $idBefore) { Fail "$installed is still the file that ran before the update ($idBefore)" }
+    if ((Get-FileHash $installed).Hash -ne (Get-FileHash $Devid).Hash) { Fail "$installed is not the release's devid.exe" }
+    WaitFor 'the old daemon to stop' { -not (Get-Process -Id $daemonBefore[0].ProcessId -ErrorAction SilentlyContinue) } 30
+    WaitFor 'a daemon from the new devid.exe' { (Daemons $installed).Count -eq 1 } 60
+    WaitFor 'https://shop.test/ after the update' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    Write-Host 'ok: self-update replaced the running devid.exe and restarted the daemon from the new one'
 
     Step 'devid uninstall --purge'
     # The build under test, not the installed devid.exe, which uninstall deletes.

@@ -1,6 +1,6 @@
 //! The integration tests' stand-in on Windows (Phase 17 W3b, D-066): one program that plays nginx,
-//! Caddy, Apache's httpd, php and php-cgi, Mailpit, cloudflared, and the databases with their
-//! tools, as the shell scripts in `tests/common` do on Unix.
+//! Caddy, Apache's httpd, php and php-cgi, Mailpit, cloudflared, the databases with their tools,
+//! and a released devid (W4's self-update), as the shell scripts in `tests/common` do on Unix.
 //!
 //! `tests/common` builds it with rustc and copies it under each name a test needs, with its role
 //! and settings (`key=value` lines) after a marker at the end of the file. Windows loads a program
@@ -49,6 +49,7 @@ fn main() {
         "mongosh" => client("mongosh", "root", &args),
         "mysqladmin" => mysqladmin(&args),
         "pg_ctl" => pg_ctl(&args),
+        "devid" => devid(&setting("version"), &args),
         other => {
             eprintln!("stand-in: unknown role {other:?}");
             exit(2)
@@ -308,6 +309,25 @@ fn mailpit(version: &str, args: &[String]) {
             fs::write(home().join("mailpit-args"), args.join(" ") + "\n").expect("mailpit-args");
             run("mailpit")
         }
+    }
+}
+
+/// A released devid for `devid self-update`, as tests/self_update.rs's script is on Unix:
+/// `--version` names its version; `setup` writes `setup-marker` and keeps the self-update step it
+/// ran in as `step-seen`, or with `--no-sudo` and `FAKE_NEEDS_SUDO` set, exits 3 as a setup that
+/// skipped its elevated step does.
+fn devid(version: &str, args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("--version") => println!("devid {version}"),
+        Some("setup") => {
+            let flag = args.get(1).map(String::as_str).unwrap_or_default();
+            if flag == "--no-sudo" && env::var_os("FAKE_NEEDS_SUDO").is_some() {
+                exit(3);
+            }
+            fs::write(home().join("setup-marker"), format!("setup by {version} {flag}\n")).expect("setup-marker");
+            fs::copy(home().join("run/self-update.json"), home().join("step-seen")).expect("step-seen");
+        }
+        _ => exit(2),
     }
 }
 
