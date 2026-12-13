@@ -59,7 +59,9 @@ function UserPath {
     finally { $key.Dispose() }
 }
 
-function Task { & schtasks.exe /Query /TN '\Devid' 2>&1 | Out-Null; $LASTEXITCODE -eq 0 }
+# One logon task per user, named by the user's SID (W4).
+$TaskName = '\Devid-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Task { & schtasks.exe /Query /TN $TaskName 2>&1 | Out-Null; $LASTEXITCODE -eq 0 }
 
 # A page through Windows' own curl.exe: no -k, no --resolve, no --ssl-no-revoke.
 function Page([string]$url) {
@@ -86,7 +88,7 @@ $ok = $false
 try {
     Step 'before setup'
     if (Test-Path $home_) { Fail "$home_ is there before setup" }
-    if (Task) { Fail 'a logon task \Devid is there before setup' }
+    if (Task) { Fail "a logon task $TaskName is there before setup" }
     Write-Host "user Path before: $pathBefore"
 
     Step 'downloads: PHP 8.5 and nginx'
@@ -114,7 +116,7 @@ try {
     if ((UserPath) -notlike "$(Join-Path $home_ 'bin');*" -and (UserPath) -ne (Join-Path $home_ 'bin')) {
         Fail "Devid's bin is not first in the user's Path: $(UserPath)"
     }
-    if (-not (Task)) { Fail 'no logon task \Devid' }
+    if (-not (Task)) { Fail "no logon task $TaskName" }
     $config = Get-Content (Join-Path $home_ 'config.toml') -Raw
     if ($config -notmatch '(?m)^http_port = 8088$' -or $config -notmatch '(?m)^https_port = 443$' -or $config -notmatch '(?m)^dns_port = 53$') {
         Fail "config.toml's ports: $config"
@@ -170,7 +172,7 @@ try {
     $doctor = (& $installed doctor 2>&1) -join "`n"
     Write-Host $doctor
     foreach ($line in @(
-            'logon task Devid runs',
+            'logon task runs',
             'daemon answers',
             'DNS listening on 127\.0\.0\.1:53',
             'nginx running',
@@ -203,7 +205,7 @@ try {
     $ok = $true
 } catch {
     Write-Host $_
-    & schtasks.exe /Query /TN '\Devid' /V /FO LIST 2>&1 | Write-Host
+    & schtasks.exe /Query /TN $TaskName /V /FO LIST 2>&1 | Write-Host
     foreach ($log in @(Get-ChildItem (Join-Path $home_ 'log') -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
         Write-Host "--- $log"; Get-Content $log -Tail 40 | Write-Host
     }

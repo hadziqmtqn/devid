@@ -339,8 +339,8 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
   - the logon task's five-minute time trigger, and `devid daemon stop` turning the task off.
 - **W2 (devid-binaries):** each Windows PHP archive carries `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` and `vcomp140.dll` from a redistributable of 14.51 or newer, beside `php.exe`.
 - **W4:**
-  - the logon task named per user, and found by that name in `doctor` and `uninstall`;
-  - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report;
+  - the logon task named per user, and found by that name in `doctor` and `uninstall` (done in W4's first step: `\Devid-<SID>`);
+  - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report (done in W4's first step);
   - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION`;
   - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down;
   - why nginx starts 27 s after the daemon at login.
