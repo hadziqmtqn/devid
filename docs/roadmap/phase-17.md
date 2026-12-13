@@ -341,7 +341,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 - **W4:**
   - the logon task named per user, and found by that name in `doctor` and `uninstall` (done in W4's first step: `\Devid-<SID>`);
   - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report (done in W4's first step);
-  - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION`;
+  - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION` (done in W4's second step: the window waits up to 20 s for the daemon's stop; `windows-e2e` checks it, and a real database on the VM is still to check);
   - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down;
   - why nginx starts 27 s after the daemon at login.
 - **The owner's calls** (see D-066):
