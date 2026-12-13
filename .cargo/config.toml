@@ -1,0 +1,8 @@
+# Phase 17 W4 (D-066): link the C runtime into Devid's Windows programs. Rust's MSVC targets link
+# vcruntime140.dll by default, and a fresh Windows 11 has no Visual C++ runtime, so devid.exe would
+# not start there (0xC0000135). The VM check of 2026-12-13 found exactly that machine.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
