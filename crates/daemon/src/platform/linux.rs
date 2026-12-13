@@ -422,6 +422,11 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
     systemctl_user(&["restart", UNIT])
 }
 
+/// After `devid daemon stop`: nothing to do, since systemd's Restart=on-failure skips a clean exit.
+pub fn keep_stopped() -> Option<String> {
+    None
+}
+
 /// Stop the daemon; `systemctl stop` returns once it has exited.
 pub fn stop_service() {
     let _ = systemctl_user(&["stop", UNIT]);

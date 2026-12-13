@@ -266,6 +266,11 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
     )))
 }
 
+/// After `devid daemon stop`: nothing to do, since launchd's KeepAlive skips a clean exit.
+pub fn keep_stopped() -> Option<String> {
+    None
+}
+
 /// Stop the agent (launchd sends SIGTERM; the daemon stops PHP and nginx cleanly) and wait until
 /// launchd has really released it: `bootout` returns before teardown finishes, and a `bootstrap`
 /// right after it fails (this took the owner's sites down during the first upgrade).

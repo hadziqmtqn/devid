@@ -290,8 +290,17 @@ pub fn service_path() -> PathBuf {
 /// from starting on battery and end it when the PC goes on battery, and run it at priority 7: CPU
 /// below normal, with low I/O and memory priority, which would slow every page while the PC is busy,
 /// as launchd's `ProcessType` Background did (macos.rs). Priority 4 is what a program started from
-/// Explorer gets. It starts again after a failure, if Task Scheduler counts the daemon's exit as
-/// one (the VM checks).
+/// Explorer gets.
+///
+/// Task Scheduler's RestartOnFailure covers a start that failed, not a daemon that ended: on the
+/// owner's VM (2026-12-13) a killed daemon stayed down. So a second trigger fires every five minutes,
+/// which IgnoreNew skips while the daemon runs, and a crashed daemon is back within five minutes, as
+/// launchd's KeepAlive and systemd's Restart=on-failure bring it back on macOS and Linux. It is a
+/// time trigger from a fixed day in the past, not a repetition of the logon trigger: that one starts
+/// repeating only at the next logon, so after `devid setup` a crash would have stayed down until
+/// then (the VM again). With the InteractiveToken it runs only while the user is logged on.
+/// `devid daemon stop` turns the task off (`keep_stopped`), since the trigger cannot tell a clean
+/// stop from a crash.
 pub fn task_xml(sid: &str, bin: &Path) -> String {
     let (sid, bin) = (xml(sid), xml(&bin.display().to_string()));
     format!(
@@ -305,6 +314,14 @@ pub fn task_xml(sid: &str, bin: &Path) -> String {
       <Enabled>true</Enabled>
       <UserId>{sid}</UserId>
     </LogonTrigger>
+    <TimeTrigger>
+      <StartBoundary>2026-01-01T00:00:00Z</StartBoundary>
+      <Enabled>true</Enabled>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -417,6 +434,18 @@ fn stop_daemon(paths: &Paths) {
     let _ = schtasks(&[OsStr::new("/End"), OsStr::new("/TN"), OsStr::new(TASK)]);
 }
 
+/// After `devid daemon stop`: the logon task's repetition would start the daemon again within five
+/// minutes, so the task is turned off until `devid setup` registers it again. None when there is no
+/// task, as for a daemon started with `devid daemon run`.
+pub fn keep_stopped() -> Option<String> {
+    let task = [OsStr::new("/TN"), OsStr::new(TASK)];
+    schtasks(&[&[OsStr::new("/Query")][..], &task].concat()).ok()?;
+    Some(match schtasks(&[&[OsStr::new("/Change")][..], &task, &[OsStr::new("/DISABLE")]].concat()) {
+        Ok(()) => "the logon task is off until `devid setup` turns it on again".to_string(),
+        Err(e) => format!("could not turn the logon task off ({e}); it may start the daemon again within five minutes"),
+    })
+}
+
 /// Stop the daemon; the task stays, so it starts again at the next logon.
 pub fn stop_service() {
     stop_daemon(&Paths::from_env());
@@ -526,6 +555,11 @@ mod tests {
         assert!(task.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(task.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(task.contains("<Priority>4</Priority>"), "a normal priority, not the default 7");
+        assert!(
+            task.contains("<TimeTrigger>") && task.contains("<Interval>PT5M</Interval>"),
+            "back within five minutes"
+        );
+        assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"), "one daemon");
         let file = utf16(&task);
         assert_eq!(file[..4], [0xFF, 0xFE, b'<', 0], "UTF-16 with its byte order mark, as declared");
     }
