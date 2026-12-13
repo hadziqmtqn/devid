@@ -2001,7 +2001,8 @@ fn install_server(
                 .ok_or(format!("the release has no {server} for this computer"))?;
             let dir = releases::download(&state.paths, &artifact).map_err(|e| e.to_string())?;
             on_downloaded();
-            Some(dir.join(server))
+            // The archive's `nginx` or `caddy`, `nginx.exe` or `caddy.exe` on Windows.
+            Some(dir.join(format!("{server}{}", std::env::consts::EXE_SUFFIX)))
         }
     };
     let result = webserver::install(&state.paths, server, bin.as_deref()).map_err(|e| e.to_string());
@@ -2033,7 +2034,8 @@ fn install_mail(state: &State, manifest: Option<&Value>, on_downloaded: &dyn Fn(
     *state.mail_download.lock().unwrap() = None;
     let dir = downloaded?;
     on_downloaded();
-    let result = mail::install(&state.paths, &dir.join("mailpit")).map_err(|e| e.to_string());
+    let result = mail::install(&state.paths, &dir.join(format!("mailpit{}", std::env::consts::EXE_SUFFIX)))
+        .map_err(|e| e.to_string());
     let _ = fs::remove_dir_all(&dir);
     result?;
     state.supervisor.restart(mail::SERVICE);
