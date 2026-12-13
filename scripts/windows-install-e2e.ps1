@@ -36,6 +36,8 @@ function Release([string]$tag, [string]$hash = $null) {
     Set-Content (Join-Path $dir 'checksums.txt') "0000  install.sh`n$hash  devid-windows-x86_64.exe" -NoNewline
 }
 
+function Answers { & $installed status *> $null; $LASTEXITCODE -eq 0 }
+
 $daemon = $null
 try {
     Release 'devid-latest'
@@ -73,15 +75,14 @@ try {
     $daemon = Start-Process -FilePath $installed -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $work 'daemon.out') -RedirectStandardError (Join-Path $work 'daemon.err')
     $deadline = (Get-Date).AddSeconds(30)
-    while (-not ((& $installed status *> $null); $LASTEXITCODE -eq 0)) {
+    while (-not (Answers)) {
         if ((Get-Date) -gt $deadline) { Fail 'the daemon did not start' }
         Start-Sleep -Milliseconds 200
     }
     Invoke-Expression $installer
     if (-not (Test-Path "$installed.old")) { Fail 'the running devid.exe was not moved aside' }
     if (((& $installed --version) -join ' ') -ne $want) { Fail 'the new devid.exe does not run' }
-    & $installed status *> $null
-    if ($LASTEXITCODE -ne 0) { Fail 'the daemon stopped answering during the update' }
+    if (-not (Answers)) { Fail 'the daemon stopped answering during the update' }
     & $installed daemon stop | Write-Host
     if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
     Write-Host 'ok: the running devid.exe moved aside to devid.exe.old'
