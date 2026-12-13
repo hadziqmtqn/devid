@@ -198,7 +198,12 @@ try {
     Set-Content (Join-Path $latest 'devid-version.txt') '99.0.0'
     $hash = (Get-FileHash (Join-Path $latest 'devid-windows-x86_64.exe') -Algorithm SHA256).Hash.ToLower()
     Set-Content (Join-Path $latest 'checksums.txt') "$hash  devid-windows-x86_64.exe"
-    $daemonBefore = @(Get-Process -Name devid -ErrorAction SilentlyContinue | Where-Object Path -eq $installed)
+    # The daemon by its command line: the PHP pools run from devid.exe too (`daemon php-pool`).
+    function Daemons([string]$program) {
+        @(Get-CimInstance Win32_Process -Filter "Name LIKE 'devid.exe%'" |
+                Where-Object { $_.ExecutablePath -eq $program -and $_.CommandLine -match ' daemon run$' })
+    }
+    $daemonBefore = Daemons $installed
     if ($daemonBefore.Count -ne 1) { Fail "expected one daemon running $installed, found $($daemonBefore.Count)" }
     $env:DEVID_RELEASE_BASE = ([Uri](Join-Path $work 'release')).AbsoluteUri
     # The installed devid.exe runs the update, so it is itself the running program setup moves aside.
@@ -209,10 +214,8 @@ try {
     if ($code -ne 0) { Fail "self-update exited $code" }
     if (-not (Test-Path "$installed.old")) { Fail 'the running devid.exe was not moved aside' }
     if ((Get-FileHash $installed).Hash -ne (Get-FileHash $Devid).Hash) { Fail "$installed is not the release's devid.exe" }
-    WaitFor 'the old daemon to stop' { -not (Get-Process -Id $daemonBefore[0].Id -ErrorAction SilentlyContinue) } 30
-    WaitFor 'a daemon from the new devid.exe' {
-        @(Get-Process -Name devid -ErrorAction SilentlyContinue | Where-Object Path -eq $installed).Count -eq 1
-    } 60
+    WaitFor 'the old daemon to stop' { -not (Get-Process -Id $daemonBefore[0].ProcessId -ErrorAction SilentlyContinue) } 30
+    WaitFor 'a daemon from the new devid.exe' { (Daemons $installed).Count -eq 1 } 60
     WaitFor 'https://shop.test/ after the update' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
     Write-Host 'ok: self-update replaced the running devid.exe and restarted the daemon from the new one'
 
