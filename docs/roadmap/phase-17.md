@@ -1,8 +1,8 @@
 # Phase 17 Plan: Windows
 
 > Scope: Devid on Windows 11 x64 (the daemon, the CLI, the TUI and the desktop app), with `.test` DNS and its subdomains, HTTPS and ports 80/443 as on macOS and Linux (D-066)
-> Verified against: 2026-11-30 (Devid 0.23.0, main eff0157; `platform/`, `helper.rs`, `install.rs`, `php.rs`, `supervisor.rs`, `ondemand.rs`, `server.rs`, `db.rs`, `crates/gui`; the web sources in "What others do" and "Sources"; W1's runs 46531834796 to 46542144210 on GitHub's `windows-2025`)
-> Status: accepted 2026-11-30 as a direction (D-066): Windows 11 x64 with the app, starting with a spike. The design under "Proposal" is Claude's; W1 tests it, and the owner confirms it with W1's results. The owner's words are in "Owner's answers". **W1's runner part done 2026-12-01** (see "W1 results"): the design holds with the changes listed there; the VM's questions wait for the VM.
+> Verified against: 2026-11-30 (Devid 0.23.0, main eff0157; `platform/`, `helper.rs`, `install.rs`, `php.rs`, `supervisor.rs`, `ondemand.rs`, `server.rs`, `db.rs`, `crates/gui`; the web sources in "What others do" and "Sources"; W1's runs 46531834796 to 46542144210 on GitHub's `windows-2025`; the owner's Windows 11 VM on 2026-12-13 with PR #203's builds)
+> Status: accepted 2026-11-30 as a direction (D-066): Windows 11 x64 with the app, starting with a spike. The design under "Proposal" is Claude's; W1 tests it, and the owner confirms it with W1's results. The owner's words are in "Owner's answers". **W1's runner part done 2026-12-01** (see "W1 results"): the design holds with the changes listed there. **W1's VM part done 2026-12-13** (see "W1 results on the VM"): PR #203 fixes what it found in Devid's own code, and the rest is W2's and W4's work; the app's question moves to W5.
 
 D-044 orders the platforms: Apple silicon, then Linux, then Windows. Linux shipped in 0.19.0 (Ubuntu) and 0.20.0 (Arch). On 2026-11-28 the owner put subdomains first (Phase 16, 0.23.0). On 2026-11-30 they asked whether Windows, the app included, could come next, and after Claude's answer said "Ya, tulis rencananya". The README and D-019 call Windows the largest platform effort: it needs its own PHP builds and has no php-fpm.
 
@@ -276,7 +276,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 - **Extensions for 8.6:** neither Xdebug, apcu nor imagick has an 8.6 DLL yet. W2 builds them with `php-windows-builder` or waits.
 - **The app** needs `icons/icon.ico` (W5).
 
-### Still open, on the VM
+### Still open, on the VM (answered 2026-12-13 in "W1 results on the VM", except the app)
 
 - The Visual C++ runtime's DLLs beside `php.exe` on a machine without it (question 1).
 - The firewall prompt, and WSL (question 5).
@@ -286,6 +286,67 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
   - Can a user without admin rights register it?
 - Smart App Control (question 11).
 - The app (question 12).
+
+## W1 results on the VM (2026-12-13)
+
+### Setup
+
+- **The VM:** Windows 11 Home 26H2, build 26300.10251, a fresh install in Parallels on the old Intel Mac (2 vCPU i5-8210Y, 6 GB), bridged, reached over OpenSSH. No Visual C++ runtime, Smart App Control in evaluation mode, WSL not installed. A snapshot came first, and the VM went back to it after the Smart App Control check.
+- **What ran:** the runtime release 2026.12.07-23's Windows archives (PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0, nginx 1.30.8, Mailpit 1.34.1, apcu and imagick), and `devid.exe` from PR #203's `windows-release` job at each of its commits.
+- **Who did what:** the owner ran `devid setup` in a normal Terminal, answered UAC, rebooted, signed out, signed in as a standard user and switched Smart App Control on; Claude ran the rest over SSH, and from the console session through interactive scheduled tasks where a window or a prompt mattered.
+
+### Answers
+
+1. **PHP's builds without the Visual C++ runtime:**
+   - The runtime release's `php.exe` does not start: it ends at once with 0xC0000135, since `VCRUNTIME140.dll` is missing. The archives carry no runtime, and Devid's setup then fails with `php.exe -r failed:` and nothing after it.
+   - **The DLLs beside `php.exe` work:** with `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` and `vcomp140.dll` in PHP's folder, 1.1 MB in all, `php.exe` and `php-cgi.exe` of 8.3, 8.4, 8.5 and 8.6 run, and System32 still has no runtime. The four are Microsoft-signed, from `vc_redist.x64.exe` 14.52.37025, and Microsoft lets them ship beside an app.
+   - **8.6 needs 14.51 or newer:** its VS18 build refuses 14.44 ("'…VCRUNTIME140.dll' 14.44 is not compatible with this PHP build linked with 14.51") and exits 1. 14.52 serves all four.
+   - **What imports what:** PHP itself needs `vcruntime140`, `vcruntime140_1` and `msvcp140`; imagick's ImageMagick DLLs add `vcomp140` (OpenMP), which must sit beside `php.exe`, since Windows looks beside the program and on PATH, not beside the DLL.
+   - **Extensions** with the four DLLs: 35 of the build's own, Xdebug 3.5.3, PCOV 1.0.12, apcu 5.1.28 and imagick 3.8.1 (a PNG, 273 formats) on 8.5; intl, gd, curl, pdo_pgsql and imagick on 8.6, which has no Xdebug yet. `pdo_firebird` needs `fbclient.dll`, which PHP does not ship, and `snmp` creates `C:\usr\snmp` when it loads.
+   - **devid.exe had the same fault:** nothing set `+crt-static`, so the MSVC build imported `VCRUNTIME140.dll` too. PR #203 links the C runtime in, and the release `devid.exe` then imports only Windows' own DLLs and runs on the VM.
+5. **The firewall and WSL:**
+   - A process of the user's, not elevated, in the console session listens on `127.0.0.1:80` and `:443` (nginx) and UDP `127.0.0.1:53` (php.exe) and answers there, with no prompt and no firewall rule. The same kind of process on `0.0.0.0:8080` raised the "Windows Defender Firewall has blocked some features" dialog at once, so the check shows a prompt when one is due.
+   - Ports 53, 80 and 443 were free on the fresh install, and ICS was stopped. WSL was not installed, so its NAT and mirrored modes stay unchecked.
+7. **The daemon's start:**
+   - **A console window:** `devid.exe` is a console program, so the logon task's `devid.exe daemon run` got a `conhost.exe` and a Windows Terminal window on the desktop, which showed what the daemon printed; `daemon.log` stayed empty. GitHub's runners have no desktop, so CI never showed it. PR #203 embeds a manifest with `consoleAllocationPolicy` `detached` (build 26100): the task's daemon then has no console and no window, and `devid` still uses the terminal's console when run from one.
+   - **A reboot:** after the owner's reboot and login, the task started the daemon a second after Explorer, with no window, and `https://hello.test/` answered. nginx started 27 s after the daemon, which is still to explain.
+   - **A crash:** after `Stop-Process -Force` on the daemon, its nginx and php-cgi went with it (the job), and Task Scheduler did not start it again in four minutes, despite `RestartOnFailure` (3 times, 1 minute): that setting covers a start that failed, not a program that ended. A five-minute repetition added to the logon trigger did nothing either, since a logon trigger starts repeating only when it fires, at the next logon. A separate time trigger every five minutes brought the daemon back at its next firing, and `IgnoreNew` skips it while the daemon runs. A fixed start in the past (2026-01-01) works too, so the task needs no clock. PR #203 adds that trigger, and `devid daemon stop` turns the task off, since the trigger cannot tell a stop from a crash; `devid setup` turns it on again.
+   - **Sign-out:** the daemon and its children ended and ports 80 and 443 came free. The daemon has no console, so it gets no log-off or shutdown event: Windows ends it with its job, and the databases are killed rather than stopped.
+   - **A standard user:** can register the task. The first try failed with "Access is denied", since the task's name, `\Devid`, is the machine's, and the admin account's task already had it. With that one deleted, the standard user's setup registered `\Devid` as theirs.
+   - **UAC for a standard user** asks for an administrator's name and password. The elevated step then runs as that administrator, who cannot open the report pipe, since its access list names only the user: it exited 1 with no message, and setup said only `helper failed (exit code 1)`. (The admin account on the VM had no password, so Continue went through.)
+   - **Several users on one PC:** the elevated step removes every "Devid Local CA" from the machine's Root store, so a second user's setup would untrust the first one's CA. The NRPT rule and ports 53, 80 and 443 are the machine's, so two signed-in users cannot both serve.
+11. **Smart App Control,** switched on by the owner:
+    - Blocked, with "An Application Control policy has blocked this file" (policy VerifiedAndReputableDesktop, CodeIntegrity events 3033, 3077 and 3118): the official `php.exe` and `php-cgi.exe` of 8.5 and 8.6, which PHP does not sign, and copies of `devid.exe` and `nginx.exe` with a new hash, which no reputation covers.
+    - Allowed: the `devid.exe`, `nginx.exe` and `mailpit.exe` that had already run in evaluation mode, whose verdict Windows keeps on the file.
+    - Windows' notice names the parent: "Part of this app has been blocked. Some features of Windows PowerShell 5.1 may not work because we can't confirm who published php.exe that the app tried to load." With Devid it would name the daemon, `devid.exe`, and `php-cgi.exe`.
+    - So with Smart App Control on, every new Devid release and PHP itself are blocked. `install.ps1` does not exist yet (W4), so its half of question 11 waits.
+12. **The app:** not tried; W5 checks it on the VM.
+
+### What else the VM found
+
+- **Web servers and Mailpit from the release:** `devid server install nginx` failed with "The system cannot find the file specified": the archive holds `nginx.exe` and Devid looked for `nginx`. Caddy and Mailpit had the same fault, and Mailpit's version line names `mailpit.exe`. CI's Windows jobs install with `--from`, so they never saw it. Fixed in PR #203; with it, a site served `https://hello.test/` through Windows' own curl.exe, with the CA trusted and no `-k`.
+- **The nginx worker** gets a `conhost.exe` without a window, about 7 MB.
+- **While the daemon is down,** `devid status` prints nothing and exits 1, and `devid doctor` suggests `devid helper install` for `.test`, when the daemon is the cause.
+- **`devid --help`** still says "Local PHP development for macOS" (W6).
+
+### What this changes
+
+- **Done in PR #203:**
+  - `+crt-static` for the Windows targets, and a `windows-release` CI job that builds the release `devid.exe`, checks it imports no Visual C++ runtime and carries the console policy, and keeps it for a week;
+  - the console allocation policy in `devid.exe`'s manifest;
+  - `nginx.exe`, `caddy.exe` and `mailpit.exe` from the release, and Mailpit's Windows version line;
+  - PHP's failure says why, a missing DLL included;
+  - the logon task's five-minute time trigger, and `devid daemon stop` turning the task off.
+- **W2 (devid-binaries):** each Windows PHP archive carries `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` and `vcomp140.dll` from a redistributable of 14.51 or newer, beside `php.exe`.
+- **W4:**
+  - the logon task named per user, and found by that name in `doctor` and `uninstall`;
+  - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report;
+  - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION`;
+  - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down;
+  - why nginx starts 27 s after the daemon at login.
+- **The owner's calls** (see D-066):
+  - **Signing:** an Authenticode signature for `devid.exe` (for example Azure Trusted Signing or SignPath Foundation), and whether Devid also signs the PHP, nginx and Mailpit it ships, or the guide says that Smart App Control must be off. Smart App Control is on only after a clean install, and in evaluation mode it turns itself off on most developers' PCs.
+  - **One Devid user per PC,** with `devid doctor` naming another user's Devid, or per-user CA names and ports.
 
 ## W3 in steps (2026-12-01)
 
@@ -551,7 +612,7 @@ With it, W3's "Done when" holds on a runner. The VM's questions (UAC's prompt as
 
 | # | Milestone | Done when |
 |---|---|---|
-| W1 | **Spike** on GitHub's Windows runners and the VM | the answers to "W1: what the spike must answer" are in this doc, and D-066 is confirmed or changed to match them (the runners' part done 2026-12-01, see "W1 results"; the VM's part next) |
+| W1 | **Spike** on GitHub's Windows runners and the VM | the answers to "W1: what the spike must answer" are in this doc, and D-066 is confirmed or changed to match them (the runners' part done 2026-12-01, see "W1 results"; the VM's part done 2026-12-13, see "W1 results on the VM", except the app, which W5 checks) |
 | W2 | **Runtime for Windows** (devid-binaries): PHP 8.3–8.6 from the PHP project's NTS builds, and the catalog's DLLs that exist for them; nginx, Caddy and Mailpit; MySQL, PostgreSQL and MongoDB; `windows-x86_64` entries in both manifests | a runtime release and `db-latest` hold Windows builds, and Devid 0.23 on macOS and Linux still updates from them |
 | W3 | **Daemon on Windows:** the workspace builds; the platform interface's Windows side (the elevated step, the logon start, PATH, browser trust); the named pipe; the child processes; the PHP pool; the wake port; `devid doctor` | clippy and the tests pass on a Windows runner; on a runner, `devid setup` serves a site and a subdomain at `https://<site>.test` (curl and headless Chrome and Edge), and `devid uninstall` removes what setup added |
 | W4 | **Install, update and CI:** `install.ps1` and self-update on Windows; a Windows build in `release.yml`; `scripts/windows-e2e.ps1` in CI, with Mail, a database, `devid new` and on-demand | a dry run builds macOS, Linux and Windows and passes the smoke tests on each |

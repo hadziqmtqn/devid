@@ -162,9 +162,20 @@ fn php_version(php: &Path) -> io::Result<String> {
     crate::sys::no_console(&mut cmd);
     let out = cmd.args(["-n", "-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"]).output()?;
     if !out.status.success() {
-        return Err(err(format!("{} -r failed: {}", php.display(), String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(err(format!("{} -r failed: {}", php.display(), failure(&out))));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Why a program failed: what it wrote to stderr, or else how it ended. On Windows a program whose
+/// DLLs are missing ends before it can write anything, with the loader's STATUS_DLL_NOT_FOUND.
+fn failure(out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    match out.status.code().map(|c| c as u32) {
+        _ if !stderr.is_empty() => stderr,
+        Some(0xC000_0135) => "a DLL it needs is missing (0xC0000135); PHP needs the Visual C++ runtime".to_string(),
+        _ => out.status.to_string(),
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
@@ -448,6 +459,21 @@ pub fn set_extension(paths: &Paths, version: &str, ext: &str, enabled: bool) -> 
 
 #[cfg(test)]
 mod tests {
+
+    /// A failure says why even when the program wrote nothing (on Windows, a missing DLL).
+    #[test]
+    fn a_failure_says_why() {
+        use std::process::{ExitStatus, Output};
+        #[cfg(unix)]
+        let status = |code: u32| <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code as i32) << 8);
+        #[cfg(windows)]
+        let status = |code: u32| <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(code);
+        let failed = |code: u32, stderr: &str| Output { status: status(code), stdout: vec![], stderr: stderr.into() };
+        assert_eq!(failure(&failed(1, "PHP Warning: bad ini\n")), "PHP Warning: bad ini");
+        assert!(failure(&failed(1, "")).contains('1'), "{}", failure(&failed(1, "")));
+        #[cfg(windows)]
+        assert!(failure(&failed(0xC000_0135, "")).contains("Visual C++ runtime"));
+    }
     use super::*;
 
     #[test]

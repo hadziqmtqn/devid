@@ -52,10 +52,12 @@ pub fn version(paths: &Paths) -> Option<String> {
 }
 
 /// "1.33.1" from `mailpit version`, whose first word is the path it was started with:
-/// "/Users/x/.devid/mailpit/bin/mailpit v1.33.1 compiled with go1.27.3 on darwin/amd64".
+/// "/Users/x/.devid/mailpit/bin/mailpit v1.33.1 compiled with go1.27.3 on darwin/amd64", or
+/// "C:\Users\x\…\mailpit.exe v1.34.1 …" on Windows.
 fn parse_version(text: &str) -> Option<String> {
     let mut words = text.split_whitespace();
-    if !words.next()?.ends_with("mailpit") {
+    let program = words.next()?.to_ascii_lowercase();
+    if !(program.ends_with("mailpit") || program.ends_with("mailpit.exe")) {
         return None;
     }
     words.next()?.strip_prefix('v').map(String::from)
@@ -485,6 +487,9 @@ mod tests {
         // The real binary starts the line with the path it was run from (found by the smoke test).
         let line = "/tmp/h/downloads/mailpit-1.33.1/mailpit v1.33.1 compiled with go1.27.3 on darwin/amd64\n";
         assert_eq!(parse_version(line).as_deref(), Some("1.33.1"));
+        // Windows (found on the owner's VM): the path ends in `mailpit.exe`.
+        let line = r"C:\w1\mailpit\mailpit.exe v1.34.1 compiled with go1.27.4 on windows/amd64";
+        assert_eq!(parse_version(line).as_deref(), Some("1.34.1"));
         assert_eq!(parse_version("v2.11.9 h1:abc"), None, "Caddy's version line is not Mailpit's");
         assert_eq!(parse_version(""), None);
     }

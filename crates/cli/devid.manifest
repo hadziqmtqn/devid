@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Phase 17 (D-066): devid.exe is a console program, so Windows gives it a console window of its
+     own whenever something starts it without one: the logon task's daemon, the elevated helper.
+     "detached" (Windows 11 24H2, build 26100) gives it none then, and it still uses the console of
+     the terminal it is run from. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
+    </windowsSettings>
+  </application>
+</assembly>

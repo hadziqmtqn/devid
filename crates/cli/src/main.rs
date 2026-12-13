@@ -641,7 +641,12 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
     let send = |req: Request| request(paths, &req);
     match command {
         Command::Daemon { action: DaemonAction::Run } => server::run(paths.clone()).map_err(|e| e.to_string()),
-        Command::Daemon { action: DaemonAction::Stop } => send(Request::Stop).map(|_| println!("daemon stopped")),
+        Command::Daemon { action: DaemonAction::Stop } => send(Request::Stop).map(|_| {
+            println!("daemon stopped");
+            if let Some(note) = devid_daemon::platform::keep_stopped() {
+                println!("{note}");
+            }
+        }),
         Command::Daemon { action: DaemonAction::PhpPool { version } } => devid_daemon::phpcgi::run(paths, &version),
         Command::Status { json } => send(Request::Status).map(|v| print_status(&v, json)),
         Command::Php { action: PhpAction::List } => send(Request::PhpList).map(|v| print_php(&v["php"])),

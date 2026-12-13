@@ -83,6 +83,34 @@ jobs:
       - run: cargo build --bin devid
       - run: pwsh -File scripts/windows-setup-e2e.ps1 target/debug/devid.exe
 
+  windows-release:
+    # Phase 17 W4 (D-066): the optimized devid.exe, as the release will build it, with the C runtime
+    # linked in (.cargo/config.toml), so it starts on a Windows that has no Visual C++ runtime. Kept
+    # for a week, so the owner's VM can run the build of any pull request.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - run: cargo build --release --bin devid
+      - name: No Visual C++ runtime among its imports, and no console window of its own
+        shell: pwsh
+        run: |
+          $hit = Select-String -Path target/release/devid.exe -Pattern 'VCRUNTIME140','MSVCP140' -SimpleMatch -List
+          if ($hit) { throw "devid.exe imports the Visual C++ runtime: $($hit.Pattern -join ', ')" }
+          "devid.exe {0:N0} bytes, no VCRUNTIME140 or MSVCP140" -f (Get-Item target/release/devid.exe).Length
+          # The daemon that the logon task starts opens no console window (crates/cli/devid.manifest).
+          if (-not (Select-String -Path target/release/devid.exe -Pattern '>detached</consoleAllocationPolicy>' -SimpleMatch -List)) { throw 'devid.exe has no console allocation policy' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: devid-windows-x86_64
+          path: target/release/devid.exe
+          retention-days: 7
+
   gui:
     # The desktop app (crates/gui, Phase 7) is not a default member, so the job above skips it.
     # It ships for macOS only, but Linux compiles and lints all of it except a few
