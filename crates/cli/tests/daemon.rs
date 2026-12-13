@@ -21,6 +21,23 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
+/// While the daemon is down, the doctor says so, and its fix for name lookups names the daemon
+/// rather than the helper: Devid's DNS runs in the daemon (W1 on the VM). A TLD that resolves
+/// nowhere, so a Devid running on this machine cannot pass the check. Read-only.
+#[test]
+fn the_doctor_names_a_stopped_daemon() {
+    let home = std::env::temp_dir().join(format!("devid-doctor-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "tld = \"devidnone\"\n").unwrap();
+    let doctor = String::from_utf8_lossy(&devid(&home, &["doctor"]).stdout).into_owned();
+    assert!(doctor.contains("PROBLEM  daemon answers"), "{doctor}");
+    let at = doctor.find("PROBLEM  *.devidnone resolves").expect(&doctor);
+    let fix = doctor[at..].lines().nth(1).unwrap_or_default();
+    assert!(fix.contains("start the daemon first"), "{doctor}");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn daemon_lifecycle() {
     let home = std::env::temp_dir().join(format!("devid-it-{}", std::process::id()));
