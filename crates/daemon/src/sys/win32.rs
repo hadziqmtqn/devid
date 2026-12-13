@@ -202,8 +202,8 @@ pub fn user_sid() -> io::Result<String> {
     })
 }
 
-/// An access list that lets only this user open the pipe. Windows' default one would let any
-/// local user read it (W1).
+/// An access list that lets only this user open the pipe, or also an elevated administrator.
+/// Windows' default one would let any local user read it (W1).
 struct OwnerOnly(PSECURITY_DESCRIPTOR);
 
 // SAFETY: the descriptor is written once, in `new`, and only read after.
@@ -212,8 +212,9 @@ unsafe impl Send for OwnerOnly {}
 unsafe impl Sync for OwnerOnly {}
 
 impl OwnerOnly {
-    fn new() -> io::Result<Self> {
-        let sddl = wide(&format!("D:P(A;;GA;;;{})", user_sid()?));
+    /// `admins` adds the Administrators group, whose members hold it only in an elevated token.
+    fn new(admins: bool) -> io::Result<Self> {
+        let sddl = wide(&owner_only_sddl(&user_sid()?, admins));
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `sddl` is NUL-terminated; the descriptor is freed on drop.
         let made = unsafe {
@@ -237,6 +238,12 @@ impl OwnerOnly {
             bInheritHandle: 0,
         }
     }
+}
+
+/// The access list: protected (`P`, nothing inherited), full access for `sid`, and with `admins` for
+/// the Administrators group (`BA`).
+fn owner_only_sddl(sid: &str, admins: bool) -> String {
+    format!("D:P(A;;GA;;;{sid}){}", if admins { "(A;;GA;;;BA)" } else { "" })
 }
 
 impl Drop for OwnerOnly {
@@ -302,9 +309,19 @@ impl Listener {
     /// that name, and writes `path` as a marker: as with a Unix socket's file, it says a daemon
     /// listens, and a crashed one leaves it behind.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref();
+        Self::bind_with(path.as_ref(), false)
+    }
+
+    /// As `bind`, for the elevated step's report (`sys::run_elevated`): a standard user's UAC
+    /// prompt asks for an administrator's name and password, and the step then runs as that
+    /// administrator, whom an access list of the user alone kept out (W1 on the VM, 2026-12-13).
+    pub fn bind_for_admins(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::bind_with(path.as_ref(), true)
+    }
+
+    fn bind_with(path: &Path, admins: bool) -> io::Result<Self> {
         let name = pipe_name(path);
-        let listener = Self { name: wide(&name), owner: OwnerOnly::new()?, next: Mutex::new(None) };
+        let listener = Self { name: wide(&name), owner: OwnerOnly::new(admins)?, next: Mutex::new(None) };
         let first = listener.instance(true)?;
         *listener.next.lock().unwrap() = Some(first);
         std::fs::write(path, name)?;
@@ -1502,6 +1519,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("devid-pipe-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("devid.sock")
+    }
+
+    /// The daemon's pipe admits its user alone; the elevated step's report also an elevated
+    /// administrator, who may be another account than the user's (W1 on the VM).
+    #[test]
+    fn the_report_pipe_also_admits_administrators() {
+        assert_eq!(owner_only_sddl("S-1-5-21-1-2-3-1001", false), "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)");
+        assert_eq!(owner_only_sddl("S-1-5-21-1-2-3-1001", true), "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;GA;;;BA)");
+        let sock = socket("admins");
+        let listener = Listener::bind_for_admins(&sock).unwrap();
+        let client = std::thread::spawn({
+            let sock = sock.clone();
+            move || Stream::connect(&sock).map(|_| ())
+        });
+        drop(listener.accept().unwrap());
+        client.join().unwrap().unwrap();
+        drop(listener);
+        std::fs::remove_dir_all(sock.parent().unwrap()).unwrap();
     }
 
     /// A line goes each way, the marker is written, and only one daemon can hold the name.

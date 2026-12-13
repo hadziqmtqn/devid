@@ -2124,7 +2124,20 @@ fn elevate(paths: &Paths, mut args: Vec<std::ffi::OsString>) -> Result<(), Strin
     let report = paths.run_dir().join("helper.sock");
     args.extend(["--report".into(), report.clone().into_os_string()]);
     println!("  (Windows asks whether Devid may make these changes)");
-    let code = devid_daemon::sys::run_elevated(&exe, &args, &report, |line| println!("{line}"))
-        .map_err(|e| format!("the system setup did not run: {e}"))?;
-    if code == 0 { Ok(()) } else { Err(format!("helper failed (exit code {code})")) }
+    let mut reported = false;
+    let code = devid_daemon::sys::run_elevated(&exe, &args, &report, |line| {
+        reported = true;
+        println!("{line}")
+    })
+    .map_err(|e| format!("the system setup did not run: {e}"))?;
+    match code {
+        0 => Ok(()),
+        // It ended before it said anything, so it could not reach this terminal, or Windows did
+        // not let it start (Smart App Control, W1 on the VM).
+        _ if !reported => Err(format!(
+            "the system setup ended (exit code {code}) before it reported anything: Windows may have \
+             blocked devid.exe (Smart App Control), or the step could not reach this terminal"
+        )),
+        _ => Err(format!("helper failed (exit code {code})")),
+    }
 }

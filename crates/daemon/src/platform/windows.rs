@@ -18,7 +18,7 @@ use crate::{
     protocol::{self, Request},
 };
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -39,7 +39,7 @@ pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
 /// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
-pub const SERVICE: &str = "logon task Devid";
+pub const SERVICE: &str = "logon task";
 /// The desktop app comes to Windows in W5.
 pub const DESKTOP_APP: bool = false;
 
@@ -277,12 +277,22 @@ pub fn rc_files_for(_shell: &str, _home: &Path) -> Vec<PathBuf> {
     vec![PathBuf::from(crate::install::REGISTRY_PATH)]
 }
 
-/// The logon task's path in Task Scheduler.
-const TASK: &str = r"\Devid";
+/// The logon task's path in Task Scheduler, one per user: `\Devid-<SID>`. Task names are the
+/// machine's, so with a single `\Devid` a second user's setup failed with "Access is denied" (W1 on
+/// the VM, 2026-12-13). The SID, not the account name, since a name can change and may hold
+/// characters a task name cannot.
+fn task_name(sid: &str) -> OsString {
+    OsString::from(format!(r"\Devid-{sid}"))
+}
+
+/// This user's logon task.
+fn task() -> io::Result<OsString> {
+    crate::sys::user_sid().map(|sid| task_name(&sid))
+}
 
 /// The logon task's path, which setup names.
 pub fn service_path() -> PathBuf {
-    PathBuf::from(TASK)
+    PathBuf::from(task().unwrap_or_else(|_| task_name("<your SID>")))
 }
 
 /// The logon task (D-066) in Task Scheduler's XML: `devid daemon run` at the user's logon, as the
@@ -402,7 +412,8 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
             paths.home.display()
         )));
     }
-    let xml = task_xml(&crate::sys::user_sid()?, &install::installed_bin(paths));
+    let sid = crate::sys::user_sid()?;
+    let (xml, task) = (task_xml(&sid, &install::installed_bin(paths)), task_name(&sid));
     fs::create_dir_all(paths.run_dir())?;
     let file = paths.run_dir().join("logon-task.xml");
     fs::write(&file, utf16(&xml))?;
@@ -410,14 +421,14 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
     let created = schtasks(&[
         OsStr::new("/Create"),
         OsStr::new("/TN"),
-        OsStr::new(TASK),
+        &task,
         OsStr::new("/XML"),
         file.as_os_str(),
         OsStr::new("/F"),
     ]);
     let _ = fs::remove_file(&file);
     created?;
-    schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), OsStr::new(TASK)])
+    schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), &task])
 }
 
 /// Asks the daemon to stop over its pipe and waits until it is gone, as `stop` on macOS and Linux
@@ -431,14 +442,17 @@ fn stop_daemon(paths: &Paths) {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    let _ = schtasks(&[OsStr::new("/End"), OsStr::new("/TN"), OsStr::new(TASK)]);
+    if let Ok(task) = task() {
+        let _ = schtasks(&[OsStr::new("/End"), OsStr::new("/TN"), &task]);
+    }
 }
 
 /// After `devid daemon stop`: the logon task's repetition would start the daemon again within five
 /// minutes, so the task is turned off until `devid setup` registers it again. None when there is no
 /// task, as for a daemon started with `devid daemon run`.
 pub fn keep_stopped() -> Option<String> {
-    let task = [OsStr::new("/TN"), OsStr::new(TASK)];
+    let name = task().ok()?;
+    let task = [OsStr::new("/TN"), &name];
     schtasks(&[&[OsStr::new("/Query")][..], &task].concat()).ok()?;
     Some(match schtasks(&[&[OsStr::new("/Change")][..], &task, &[OsStr::new("/DISABLE")]].concat()) {
         Ok(()) => "the logon task is off until `devid setup` turns it on again".to_string(),
@@ -454,13 +468,15 @@ pub fn stop_service() {
 /// Stop the daemon and delete the task, so nothing starts it at the next logon.
 pub fn remove_service() {
     stop_service();
-    let _ = schtasks(&[OsStr::new("/Delete"), OsStr::new("/TN"), OsStr::new(TASK), OsStr::new("/F")]);
+    if let Ok(task) = task() {
+        let _ = schtasks(&[OsStr::new("/Delete"), OsStr::new("/TN"), &task, OsStr::new("/F")]);
+    }
 }
 
 /// Whether the task is there and a daemon holds its pipe. schtasks' word for a running task is in
 /// the PC's language, so the pipe says whether it runs.
 pub fn service_loaded() -> bool {
-    schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(TASK)]).is_ok()
+    task().is_ok_and(|task| schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), &task]).is_ok())
         && crate::sys::Stream::connect(Paths::from_env().socket()).is_ok()
 }
 
@@ -540,6 +556,13 @@ pub fn established(_pgid: i32, _port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each user has a task of their own, since task names are the machine's.
+    #[test]
+    fn the_logon_task_is_named_by_the_user() {
+        assert_eq!(task_name("S-1-5-21-1-2-3-1001"), r"\Devid-S-1-5-21-1-2-3-1001");
+        assert_ne!(task_name("S-1-5-21-1-2-3-1001"), task_name("S-1-5-21-1-2-3-1002"));
+    }
 
     /// The task runs the installed binary as the user at their logon, with nothing that would stop
     /// it or slow it down.
