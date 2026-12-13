@@ -1,15 +1,15 @@
 //! Phase 5 R4: `devid self-update` and install.sh against a local `file://` release (fake devid
 //! binary, real checksums): self-update reads GitHub's Latest (`latest/`, D-038), install.sh the
-//! rolling `devid-latest/`.
-// Unix only until Phase 17 W4, which brings install.ps1 and self-update to Windows.
-#![cfg(unix)]
+//! rolling `devid-latest/`. Self-update also runs on Windows since Phase 17 W4, with the stand-in
+//! as the released devid; install.ps1 has its own test (scripts/windows-install-e2e.ps1).
 
 mod common;
 
 use common::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
-/// This system's binary in a devid release: devid-darwin-<arch> or devid-linux-<arch> (D-057).
+/// This system's binary in a devid release: devid-darwin-<arch>, devid-linux-<arch> (D-057) or
+/// devid-windows-x86_64.exe (D-066).
 const ASSET: &str = devid_daemon::platform::DEVID_ASSET;
 
 /// Publish a fake devid `version` as `<base>/latest` and `<base>/devid-latest`; its `setup`
@@ -23,28 +23,34 @@ fn publish(base: &Path, version: &str, tamper: bool) {
 fn publish_to(rel: &Path, version: &str, tamper: bool) {
     fs::create_dir_all(rel).unwrap();
     let bin = rel.join(ASSET);
+    fake_devid(&bin, version);
+    fs::write(rel.join("devid-version.txt"), format!("{version}\n")).unwrap();
+    let sum = if tamper { "0".repeat(64) } else { sha256(&bin) };
+    fs::write(rel.join("checksums.txt"), format!("{sum}  {ASSET}\n")).unwrap();
+}
+
+/// A released devid: `--version`, and a `setup` that writes a marker file and keeps the self-update
+/// step it was started in (`FAKE_NEEDS_SUDO`: a `--no-sudo` setup that skipped its sudo step).
+#[cfg(unix)]
+fn fake_devid(bin: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
     fs::write(
-        &bin,
+        bin,
         format!(
             "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"devid {version}\" ;;\n  setup) [ \"$2\" = --no-sudo ] && [ -n \"$FAKE_NEEDS_SUDO\" ] && exit 3\n    echo \"setup by {version} $2\" > \"$DEVID_HOME/setup-marker\"\n    cp \"$DEVID_HOME/run/self-update.json\" \"$DEVID_HOME/step-seen\" ;;\nesac\n"
         ),
     )
     .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(rel.join("devid-version.txt"), format!("{version}\n")).unwrap();
-    let sum = String::from_utf8(Command::new("shasum").args(["-a", "256"]).arg(&bin).output().unwrap().stdout).unwrap();
-    let sum = sum.split_whitespace().next().unwrap();
-    let sum = if tamper { "0".repeat(64) } else { sum.to_string() };
-    fs::write(rel.join("checksums.txt"), format!("{sum}  {ASSET}\n")).unwrap();
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(windows)]
+fn fake_devid(bin: &Path, version: &str) {
+    stand_in(bin, "devid", &[("version", version)]);
 }
 
 fn run(home: &Path, base: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(BIN)
-        .args(args)
-        .env("DEVID_HOME", home)
-        .env("DEVID_RELEASE_BASE", format!("file://{}", base.display()))
-        .output()
-        .unwrap()
+    Command::new(BIN).args(args).env("DEVID_HOME", home).env("DEVID_RELEASE_BASE", file_url(base)).output().unwrap()
 }
 
 #[test]
@@ -83,7 +89,7 @@ fn self_update_checks_verifies_and_hands_over() {
     let o = Command::new(BIN)
         .args(["self-update", "--no-sudo"])
         .env("DEVID_HOME", &home)
-        .env("DEVID_RELEASE_BASE", format!("file://{}", base.display()))
+        .env("DEVID_RELEASE_BASE", file_url(&base))
         .env("FAKE_NEEDS_SUDO", "1")
         .output()
         .unwrap();
@@ -107,6 +113,7 @@ fn self_update_checks_verifies_and_hands_over() {
 }
 
 /// install.sh picks the binary for this system from uname: macOS or Linux.
+#[cfg(unix)]
 #[test]
 fn install_sh_downloads_verifies_and_installs() {
     let root = temp_root("devid-install-sh-it");
@@ -116,7 +123,7 @@ fn install_sh_downloads_verifies_and_installs() {
         Command::new("sh")
             .arg(&script)
             .env("DEVID_HOME", &home)
-            .env("DEVID_RELEASE_BASE", format!("file://{}", base.display()))
+            .env("DEVID_RELEASE_BASE", file_url(&base))
             .env("DEVID_NO_SETUP", "1")
             .envs(extra.iter().copied())
             .output()
