@@ -342,7 +342,9 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     );
     check(platform::service_loaded(), &format!("{} runs", platform::SERVICE), "run `devid setup`");
 
-    match request(paths, &Request::Status) {
+    let status = request(paths, &Request::Status);
+    let daemon_up = status.is_ok();
+    match status {
         Ok(s) => {
             check(true, "daemon answers", "");
             check(
@@ -402,11 +404,13 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     }
     let probe = format!("devid-doctor.{}:443", plan.tld);
     let resolves = probe.to_socket_addrs().is_ok_and(|mut a| a.any(|a| a.ip().is_loopback()));
-    check(
-        resolves,
-        &format!("*.{} resolves to 127.0.0.1 through {}", plan.tld, platform::NAME),
-        "run `devid helper install`",
-    );
+    // Devid's DNS answers from the daemon: while it is down, the system's part may be fine.
+    let resolve_fix = if daemon_up {
+        "run `devid helper install`"
+    } else {
+        "start the daemon first (see above): Devid's DNS runs in it"
+    };
+    check(resolves, &format!("*.{} resolves to 127.0.0.1 through {}", plan.tld, platform::NAME), resolve_fix);
     check(ca::ca_cert(paths).is_file(), "Devid CA exists", "start the daemon once");
 
     for version in php::installed(paths) {
