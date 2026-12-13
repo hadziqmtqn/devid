@@ -105,6 +105,13 @@ jobs:
           "devid.exe {0:N0} bytes, no VCRUNTIME140 or MSVCP140" -f (Get-Item target/release/devid.exe).Length
           # The daemon that the logon task starts opens no console window (crates/cli/devid.manifest).
           if (-not (Select-String -Path target/release/devid.exe -Pattern '>detached</consoleAllocationPolicy>' -SimpleMatch -List)) { throw 'devid.exe has no console allocation policy' }
+      # install.ps1 from a release on disk with this devid.exe, in both PowerShells people have.
+      - name: install.ps1 in Windows PowerShell 5.1
+        shell: powershell
+        run: scripts/windows-install-e2e.ps1 target/release/devid.exe
+      - name: install.ps1 in PowerShell 7
+        shell: pwsh
+        run: scripts/windows-install-e2e.ps1 target/release/devid.exe
       - uses: actions/upload-artifact@v7
         with:
           name: devid-windows-x86_64

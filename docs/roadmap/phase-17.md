@@ -560,6 +560,17 @@ CI's `windows-setup` job runs `scripts/windows-setup-e2e.ps1` on a runner, which
 
 With it, W3's "Done when" holds on a runner. The VM's questions (UAC's prompt as a standard user, the logon task after a reboot, the firewall, WSL) wait for the owner's Windows 11 VM.
 
+### W4's install (2026-12-13)
+
+- **`install.ps1`,** beside `install.sh` in every devid release, does on Windows what `install.sh` does elsewhere: it fetches `devid-windows-x86_64.exe` and `checksums.txt`, checks the SHA-256, puts the program at `%USERPROFILE%\.devid\bin\devid.exe` and runs `devid setup`, which asks for administrator rights once (UAC). It needs none itself.
+  - It runs in Windows PowerShell 5.1 and in PowerShell 7: `irm <url> | iex`, or `& ([scriptblock]::Create((irm <url>))) <setup options>` to pass options to setup. `DEVID_VERSION` picks a release, `DEVID_NO_SETUP` stops before setup, and `DEVID_RELEASE_BASE` points at another release, as for `install.sh`.
+  - Piped to `iex`, it runs in the caller's session, so it never calls `exit`, which would close the window, and keeps its variables in a script block.
+  - Over an older devid that is running, as a daemon is, it moves `devid.exe` aside under the names setup uses (`devid.exe.old`, `.old-<n>`), and setup deletes them once nothing runs them.
+  - It refuses a 32-bit or Arm PC (Devid on Windows is x64 only) and any URL but https, or file for the tests. PowerShell 5.1 gets TLS 1.2 and no progress bar, which slows its downloads.
+- **`scripts/windows-install-e2e.ps1`** installs the optimized `devid.exe` from a release on disk, in both PowerShells: `irm | iex` leaves no variables, `DEVID_VERSION` picks a tag, a wrong checksum stops it with the session still running and `devid.exe` untouched, an update while the daemon runs moves the running program aside, and an http URL is refused. CI's `windows-release` job runs it.
+- **`release.yml`'s `build-windows` job** builds `devid-windows-x86_64.exe` on `windows-2025`, runs the tests, checks that it imports no Visual C++ runtime and carries the console policy, then runs `windows-e2e.ps1` and `windows-install-e2e.ps1` on it. `publish` waits for it and adds the program and `install.ps1` to the release and to `checksums.txt`. Its smoke test takes PHP and the web servers from upstream until the runtime release's Windows PHP carries the Visual C++ DLLs (devid-binaries#31).
+- **Not yet:** self-update on Windows, which already names this asset (`platform::DEVID_ASSET`) but whose test stays Unix-only, and the release notes' Windows sentence and the guide (W6).
+
 ## Sources (2026-11-30)
 
 - **NRPT:** https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table and https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule
