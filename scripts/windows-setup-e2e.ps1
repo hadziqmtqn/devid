@@ -10,7 +10,8 @@
 #      Windows' own curl.exe (Schannel, with the CRL), then headless Chrome and Edge.
 #   4. `devid self-update` while the logon task's daemon runs (W4): a release on disk holds this same
 #      devid.exe, labelled 99.0.0. Its real setup moves the running devid.exe aside, puts itself in
-#      place and restarts the daemon from it, and the site still answers.
+#      place and restarts the daemon from it: a new file at the same path, a new daemon, and the site
+#      still answers.
 #   5. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, the
 #      user's Path as it was, and nothing of Devid's running.
 #
@@ -203,6 +204,9 @@ try {
         @(Get-CimInstance Win32_Process -Filter "Name LIKE 'devid.exe%'" |
                 Where-Object { $_.ExecutablePath -eq $program -and $_.CommandLine -match ' daemon run$' })
     }
+    # The file's NTFS ID: the release holds the same bytes, so only the ID shows a new file.
+    function FileId([string]$path) { ((fsutil file queryFileID $path) -join ' ') -replace '^.*: ', '' }
+    $idBefore = FileId $installed
     $daemonBefore = Daemons $installed
     if ($daemonBefore.Count -ne 1) { Fail "expected one daemon running $installed, found $($daemonBefore.Count)" }
     $env:DEVID_RELEASE_BASE = ([Uri](Join-Path $work 'release')).AbsoluteUri
@@ -212,7 +216,8 @@ try {
     Remove-Item Env:DEVID_RELEASE_BASE
     $out | Write-Host
     if ($code -ne 0) { Fail "self-update exited $code" }
-    if (-not (Test-Path "$installed.old")) { Fail 'the running devid.exe was not moved aside' }
+    # Setup moved the running devid.exe aside and, at its end, deleted what no longer runs.
+    if ((FileId $installed) -eq $idBefore) { Fail "$installed is still the file that ran before the update ($idBefore)" }
     if ((Get-FileHash $installed).Hash -ne (Get-FileHash $Devid).Hash) { Fail "$installed is not the release's devid.exe" }
     WaitFor 'the old daemon to stop' { -not (Get-Process -Id $daemonBefore[0].ProcessId -ErrorAction SilentlyContinue) } 30
     WaitFor 'a daemon from the new devid.exe' { (Daemons $installed).Count -eq 1 } 60
