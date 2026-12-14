@@ -30,8 +30,9 @@ fn owner_only(path: &Path) {
 fn program(bin: &Path, name: &str) {
     #[cfg(unix)]
     script(&bin.join(name), &unix_program(name));
+    // `mysqld.exe`, as in the Windows archives.
     #[cfg(windows)]
-    stand_in(&bin.join(name), name, &[]);
+    stand_in(&bin.join(format!("{name}.exe")), name, &[]);
 }
 
 #[cfg(unix)]
@@ -296,7 +297,7 @@ fn databases_install_start_stop_and_come_back() {
     // the main account `root` through the localhost exception.
     let started = devid(&home, &["db", "start", "mongodb"]);
     assert!(started.status.success(), "{}", stderr(&started));
-    assert!(home.join("db/mongosh/bin/mongosh").is_file());
+    assert!(home.join(format!("db/mongosh/bin/mongosh{}", std::env::consts::EXE_SUFFIX)).is_file());
     let log = calls(&home);
     assert!(log.contains("--auth") && log.contains("--wiredTigerCacheSizeGB 0.25"), "{log}");
     assert!(log.contains("createUser({user: 'devid'") && log.contains("createUser({user: 'root'"), "{log}");

@@ -127,7 +127,12 @@ pub fn dir(paths: &Paths, engine: Engine, series: &str) -> PathBuf {
 }
 
 pub fn bin(paths: &Paths, engine: Engine, series: &str, name: &str) -> PathBuf {
-    dir(paths, engine, series).join("bin").join(name)
+    dir(paths, engine, series).join("bin").join(exe(name))
+}
+
+/// A program's file name: `mysqld`, or `mysqld.exe` on Windows, as the archives hold them.
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// Where every database's data lives: `devid uninstall --purge` keeps it (D-061).
@@ -146,7 +151,7 @@ pub fn log(paths: &Paths, engine: Engine) -> PathBuf {
 
 /// mongosh, which MongoDB needs for Devid's own accounts; installed with MongoDB.
 pub fn mongosh(paths: &Paths) -> PathBuf {
-    paths.home.join("db").join("mongosh").join("bin/mongosh")
+    paths.home.join("db").join("mongosh").join("bin").join(exe("mongosh"))
 }
 
 /// The passwords Devid set on a server (Devid's own account, and the main one on MongoDB), in a
@@ -216,7 +221,7 @@ pub fn check_socket(paths: &Paths, engine: Engine, port: u16) -> Result<(), Stri
 /// Put a build in place as `db/<engine>-<series>`, replacing an older build of the series (its data
 /// stays in `data/`), and record its version. `from` is the unpacked archive.
 pub fn install(paths: &Paths, engine: Engine, series: &str, from: &Path, version: &str) -> io::Result<()> {
-    if !from.join("bin").join(engine.server()).is_file() {
+    if !from.join("bin").join(exe(engine.server())).is_file() {
         return Err(err(format!("{} has no bin/{}; not a {} build", from.display(), engine.server(), engine.label())));
     }
     put_in_place(from, &dir(paths, engine, series))?;
@@ -225,7 +230,7 @@ pub fn install(paths: &Paths, engine: Engine, series: &str, from: &Path, version
 
 /// Put mongosh in place as `db/mongosh` and record its version.
 pub fn install_mongosh(paths: &Paths, from: &Path, version: &str) -> io::Result<()> {
-    if !from.join("bin/mongosh").is_file() {
+    if !from.join("bin").join(exe("mongosh")).is_file() {
         return Err(err(format!("{} has no bin/mongosh", from.display())));
     }
     let target = paths.home.join("db").join("mongosh");
@@ -1192,7 +1197,7 @@ mod tests {
         let unpacked = |name: &str, bin: &str| {
             let d = home.join("downloads").join(name);
             fs::create_dir_all(d.join("bin")).unwrap();
-            fs::write(d.join("bin").join(bin), "#!/bin/sh\n").unwrap();
+            fs::write(d.join("bin").join(exe(bin)), "#!/bin/sh\n").unwrap();
             d
         };
         let err = install(&p, Engine::Mysql, "8.4", &unpacked("wrong", "postgres"), "8.4.13").unwrap_err();
