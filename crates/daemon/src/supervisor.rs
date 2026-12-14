@@ -143,6 +143,32 @@ impl Supervisor {
         self.slots.lock().unwrap().insert(name.to_string(), spawn(name.to_string(), spec));
     }
 
+    /// Runs `put`, which puts new binaries for `name` in place, and restarts the service on them if
+    /// it runs. Windows can neither replace nor rename a running program's file or a folder it runs
+    /// from (D-066), so there the service stops first and starts again once `put` is done, whether
+    /// it worked or not. On Unix it keeps running until `put` has worked.
+    pub fn replace<T, E>(&self, name: &str, put: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let _changing = self.changes.lock().unwrap();
+        let take = || {
+            let slot = self.slots.lock().unwrap().remove(name);
+            if let Some(slot) = &slot {
+                stop_slot(slot);
+            }
+            slot
+        };
+        let stopped = if cfg!(windows) { take() } else { None };
+        let result = put();
+        let stopped = match stopped {
+            None if result.is_ok() => take(),
+            None => None,
+            stopped => stopped,
+        };
+        if let Some(slot) = stopped {
+            self.slots.lock().unwrap().insert(name.to_string(), spawn(name.to_string(), slot.spec.clone()));
+        }
+        result
+    }
+
     /// Send a signal to a running service, e.g. SIGHUP for an nginx config reload.
     /// Returns false if it is not running.
     pub fn signal(&self, name: &str, sig: Signal) -> bool {
@@ -458,6 +484,32 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(matches!(eof, Ok(Ok(0))), "the service kept the daemon's pipe open: {eof:?}");
+    }
+
+    /// New binaries go in place with the service stopped on Windows and running on Unix; either way
+    /// it runs on them afterwards, and a failed install restarts it only on Windows, where it had
+    /// stopped.
+    #[test]
+    fn a_service_restarts_on_the_binaries_put_in_place() {
+        let sup = Supervisor::new();
+        sup.reconcile(&BTreeMap::from([("web".to_string(), service("exec sleep 30"))]));
+        let pid = || match sup.state().get("web") {
+            Some(ProcState::Running(pid)) => Some(*pid),
+            _ => None,
+        };
+        wait_until("running", || pid().is_some());
+        let before = pid().unwrap();
+        let during = sup.replace("web", || Ok::<_, ()>(sup.slots.lock().unwrap().contains_key("web")));
+        assert_eq!(during, Ok(!cfg!(windows)), "stopped while the binaries change on Windows only");
+        wait_until("running again", || pid().is_some_and(|p| p != before));
+
+        let before = pid().unwrap();
+        assert_eq!(sup.replace("web", || Err::<(), _>("bad archive")), Err("bad archive"));
+        wait_until("running", || pid().is_some());
+        assert_eq!(pid() != Some(before), cfg!(windows), "a failed install leaves it alone on Unix");
+        assert_eq!(sup.replace("none", || Ok::<_, ()>(1)), Ok(1), "nothing to restart");
+        assert!(!sup.state().contains_key("none"));
+        sup.stop_all();
     }
 
     /// D-061: a database counts as starting until its port answers, and what it prints goes to its

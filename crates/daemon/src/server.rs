@@ -1897,14 +1897,16 @@ fn install_php(
             dir
         }
     };
-    let result = php::install(&state.paths, version, &dir).map_err(|e| e.to_string());
+    // A running master restarts on the new binaries; otherwise apply starts it if wanted.
+    let result = state
+        .supervisor
+        .replace(&php_service(version), || php::install(&state.paths, version, &dir))
+        .map_err(|e| e.to_string());
     if downloaded {
         // The files are copied into ~/.devid/php/<ver>; the unpacked download (~130 MB) is not needed.
         let _ = std::fs::remove_dir_all(&dir);
     }
     result?;
-    // A running master restarts on the new binaries; otherwise apply starts it if wanted.
-    state.supervisor.restart(&php_service(version));
     let config = state.config.lock().unwrap();
     state.apply(&config)?;
     Ok(php::full_version(&state.paths, version).unwrap_or_default())
@@ -2006,13 +2008,15 @@ fn install_server(
             Some(dir.join(format!("{server}{}", std::env::consts::EXE_SUFFIX)))
         }
     };
-    let result = webserver::install(&state.paths, server, bin.as_deref()).map_err(|e| e.to_string());
+    // If it is the active server, it restarts on the new binary.
+    let result = state
+        .supervisor
+        .replace(server, || webserver::install(&state.paths, server, bin.as_deref()))
+        .map_err(|e| e.to_string());
     if let Some(unpacked) = bin.as_deref().filter(|_| downloaded).and_then(std::path::Path::parent) {
         let _ = std::fs::remove_dir_all(unpacked);
     }
     result?;
-    // If it is the active server, restart it on the new binary; otherwise this is a no-op.
-    state.supervisor.restart(server);
     let config = state.config.lock().unwrap();
     state.apply(&config)
 }
@@ -2035,12 +2039,11 @@ fn install_mail(state: &State, manifest: Option<&Value>, on_downloaded: &dyn Fn(
     *state.mail_download.lock().unwrap() = None;
     let dir = downloaded?;
     on_downloaded();
-    let result = mail::install(&state.paths, &dir.join(format!("mailpit{}", std::env::consts::EXE_SUFFIX)))
-        .map_err(|e| e.to_string());
+    let new = dir.join(format!("mailpit{}", std::env::consts::EXE_SUFFIX));
+    let result =
+        state.supervisor.replace(mail::SERVICE, || mail::install(&state.paths, &new)).map_err(|e| e.to_string());
     let _ = fs::remove_dir_all(&dir);
-    result?;
-    state.supervisor.restart(mail::SERVICE);
-    Ok(())
+    result.map(|_| ())
 }
 
 /// Mail requests that need a running Mailpit (D-049; the inbox, Phase 9 M6).
@@ -2175,15 +2178,14 @@ fn install_db(
     if engine == Engine::Mongodb && !db::mongosh(&state.paths).is_file() {
         install_mongosh(state, manifest, &|| {})?;
     }
+    // A running server of the series restarts on the new build; another series' server stays.
+    let in_use = state.config.lock().unwrap().databases.get(engine.name()).is_some_and(|d| d.series == series);
     fetch_db_build(state, engine.name(), &build, on_downloaded, |dir| {
-        db::install(&state.paths, engine, series, dir, &build.version)
+        let put = || db::install(&state.paths, engine, series, dir, &build.version);
+        if in_use { state.supervisor.replace(engine.service(), put) } else { put() }
     })?;
     // D-053: the engine's clients in ~/.devid/bin.
     install::link_clients(&state.paths, engine, true);
-    let in_use = state.config.lock().unwrap().databases.get(engine.name()).is_some_and(|d| d.series == series);
-    if in_use && state.supervisor.state().contains_key(engine.service()) {
-        state.supervisor.restart(engine.service());
-    }
     Ok(build.version)
 }
 
@@ -2846,10 +2848,13 @@ fn apply_updates(
         });
         result = match &p.install {
             Install::Php(version) => install_php(state, version, None, Some(manifest), &installing).map(|_| ()),
-            Install::Ext(version, name) => phpext::install(&state.paths, version, name, manifest, &installing)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            Install::RemoveExt(version, name) => phpext::remove(&state.paths, version, name).map_err(|e| e.to_string()),
+            // Windows cannot replace or delete a DLL php-cgi has loaded, so each change stops PHP.
+            Install::Ext(version, name) => windows_stops(state, version, || {
+                phpext::install(&state.paths, version, name, manifest, &installing).map(|_| ())
+            }),
+            Install::RemoveExt(version, name) => {
+                windows_stops(state, version, || phpext::remove(&state.paths, version, name))
+            }
             Install::Server(server) => install_server(state, server, None, Some(manifest), &installing),
             Install::Mail => install_mail(state, Some(manifest), &installing),
             Install::Db(engine, series) => install_db(state, *engine, series, db_manifest, &installing).map(|_| ()),
@@ -2859,6 +2864,7 @@ fn apply_updates(
             },
         };
         if result.is_ok()
+            && !cfg!(windows)
             && let Some(version) = ext_version(Some(p)).filter(|v| ext_version(plan.get(i + 1)).as_ref() != Some(v))
         {
             update(&|j| j.phase = "restarting");
@@ -2878,6 +2884,13 @@ fn apply_updates(
         j.error = error.clone();
     });
     result
+}
+
+/// Runs `change` on PHP `version`'s extensions, with its php-cgi stopped on Windows and started
+/// again after it; on Unix php-fpm restarts once after a version's changes instead.
+fn windows_stops(state: &State, version: &str, change: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
+    let result = if cfg!(windows) { state.supervisor.replace(&php_service(version), change) } else { change() };
+    result.map_err(|e| e.to_string())
 }
 
 /// Keeps what an update check found, for `status` (D-028). After an update the changes are gone;

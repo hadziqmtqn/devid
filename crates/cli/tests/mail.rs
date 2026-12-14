@@ -148,15 +148,13 @@ fn mail_on_off_settings_and_update() {
     assert_eq!((mail(&home)["notify"].as_bool(), mail(&home)["php_mail"].as_bool()), (Some(true), Some(false)));
 
     // A newer Mailpit in the release is an update like nginx's. Windows cannot replace a running
-    // program's file, which W4 handles for every update there.
+    // program's file, so there Mailpit stops while the new one goes in place (W4).
     publish(&rel, "r2", mailpit_asset(&root, &rel, "1.33.2"));
     let check = out(&devid(&home, &["update", "--check"]));
     assert!(check.contains("mailpit") && check.contains("1.33.1 -> 1.33.2"), "{check}");
-    if cfg!(unix) {
-        let o = devid(&home, &["update"]);
-        assert!(o.status.success(), "{}", stderr(&o));
-        wait_for("mailpit 1.33.2", || mail(&home)["version"] == "1.33.2");
-    }
+    let o = devid(&home, &["update"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    wait_for("mailpit 1.33.2", || mail(&home)["version"] == "1.33.2" && mail(&home)["state"] == "running");
 
     // Off: stopped, PHP untouched, the binary and the mail kept for next time.
     assert!(devid(&home, &["mail", "php-mail", "on"]).status.success());

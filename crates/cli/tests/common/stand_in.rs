@@ -35,7 +35,7 @@ fn main() {
         "php-cgi" => php_cgi(&args),
         "node" => node(),
         "npm" => npm(&args),
-        "nginx" => nginx(&args),
+        "nginx" => nginx(&setting("version"), &args),
         "caddy" => caddy(&args),
         "httpd" => httpd(&args),
         "mailpit" => mailpit(&setting("version"), &args),
@@ -235,12 +235,13 @@ fn php_cgi(_args: &[String]) {
     panic!("php-cgi stands in on Windows only")
 }
 
-/// `-v`, `-t` (refusing a config that names reject.test), `-s quit|reload` to the running nginx,
-/// and running, where a reload appends a line to `<DEVID_HOME>/reloads`.
-fn nginx(args: &[String]) {
+/// `-v` (nginx/`version`, else nginx/fake), `-t` (refusing a config that names reject.test),
+/// `-s quit|reload` to the running nginx, and running, where a reload appends a line to
+/// `<DEVID_HOME>/reloads`.
+fn nginx(version: &str, args: &[String]) {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("-v") {
-        eprintln!("nginx version: nginx/fake");
+        eprintln!("nginx version: nginx/{}", if version.is_empty() { "fake" } else { version });
         exit(0)
     }
     if has("-t") {
