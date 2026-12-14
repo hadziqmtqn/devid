@@ -203,7 +203,8 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
         WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 300
         Devid db create $engine e2e | Write-Host
         $driver = if ($engine -eq 'mysql') { 'mysql' } else { 'pgsql' }
-        Devid db env $engine | Set-Content (Join-Path $public "$driver.env")
+        # Only its KEY=value lines: it also says how to use them.
+        Devid db env $engine | Where-Object { $_ -match '^[A-Z_]+=' } | Set-Content (Join-Path $public "$driver.env")
         $page = Page 'blog.test' "/db.php?e=$driver"
         if ($page -ne "$driver 42") { Fail "PHP through PDO to ${engine}: $page" }
     }

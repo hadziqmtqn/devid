@@ -1111,7 +1111,7 @@ mod tests {
         let p = paths("/h/.devid");
         let slash = |path: &Path| path.to_string_lossy().replace('\\', "/");
         let mysql = spec(&p, Engine::Mysql, "8.4", 3307);
-        assert_eq!(slash(&mysql.program), "/h/.devid/db/mysql-8.4/bin/mysqld");
+        assert_eq!(slash(&mysql.program), format!("/h/.devid/db/mysql-8.4/bin/{}", exe("mysqld")));
         let a: Vec<String> = args(&mysql).iter().map(|x| x.replace('\\', "/")).collect();
         for flag in [
             "--port=3307",
@@ -1292,13 +1292,15 @@ mod tests {
         assert_eq!(client_engine("mongosh"), Some(Engine::Mongodb));
         assert_eq!(client_engine("php"), None);
         let p = paths("/h/.devid");
+        // `mongosh.exe` on Windows, which joins with `\`.
+        let slash = |path: PathBuf| path.to_string_lossy().replace('\\', "/");
         assert_eq!(
-            client_bin(&p, Engine::Mongodb, "8.0", "mongosh"),
-            PathBuf::from("/h/.devid/db/mongosh/bin/mongosh")
+            slash(client_bin(&p, Engine::Mongodb, "8.0", "mongosh")),
+            format!("/h/.devid/db/mongosh/bin/{}", exe("mongosh"))
         );
         assert_eq!(
-            client_bin(&p, Engine::Postgresql, "18", "psql"),
-            PathBuf::from("/h/.devid/db/postgresql-18/bin/psql")
+            slash(client_bin(&p, Engine::Postgresql, "18", "psql")),
+            format!("/h/.devid/db/postgresql-18/bin/{}", exe("psql"))
         );
     }
 
