@@ -116,7 +116,12 @@ fn mail_on_off_settings_and_update() {
         assert!(args.contains(&want), "{want} missing from: {args}");
     }
     let body = fs::read_to_string(&ini).unwrap();
-    assert!(body.contains(&format!("sendmail -S 127.0.0.1:{port}")), "PHP's mail() goes to Mail: {body}");
+    // On Windows mail() speaks SMTP itself, since cmd.exe would run sendmail_path.
+    let to_mail = match cfg!(windows) {
+        true => format!("smtp_port = {port}"),
+        false => format!("sendmail -S 127.0.0.1:{port}"),
+    };
+    assert!(body.contains(&to_mail), "PHP's mail() goes to Mail: {body}");
     wait_for("the pid file the supervisor writes for Mailpit", || home.join("run/mailpit.pid").exists());
     assert!(out(&devid(&home, &["status"])).contains(&format!("mail:        running on 127.0.0.1:{port}")));
 

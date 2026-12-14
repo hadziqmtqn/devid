@@ -7,8 +7,11 @@
 # no UAC prompt), curl.exe reaches a site by name with Schannel's checks, the CRL included, and
 # `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
 # its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
-# upstream until a runtime release carries Windows builds. Last, sign-out: the messages Windows
-# sends then reach the daemon's hidden window, which answers only once everything has stopped.
+# upstream until a runtime release carries Windows builds. Mailpit, MySQL and PostgreSQL come from
+# Devid's own releases, as users get them; PHP's mail() lands in Mail and PDO reaches both
+# databases, and `devid new laravel` makes a project with Composer. Last, sign-out: the messages
+# Windows sends then reach the daemon's hidden window, which answers only once everything,
+# the databases included, has stopped.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -176,6 +179,44 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     WaitFor 'shop.test' { (Page 'shop.test') -eq 'shop cgi-fcgi' }
     Write-Host 'ok: nginx reloaded with the new site'
 
+    Step 'Mail from the release, and PHP''s mail()'
+    Devid mail on | Write-Host
+    WaitFor 'Mailpit running' { (Status).mail.state -eq 'running' } 120
+    Set-Content (Join-Path $public 'mail.php') '<?php echo mail("to@example.com", "devid e2e mail", "from php-cgi", "From: e2e@blog.test") ? "sent" : "failed";'
+    # Mail on writes devid-mail.ini and restarts php-cgi's pool, which then reads it.
+    WaitFor "mail() through Mail's SMTP port" { (TryPage 'blog.test' '/mail.php') -eq 'sent' }
+    WaitFor 'the message in the inbox' { ((& $Devid mail list) -join "`n") -match 'devid e2e mail' }
+    Devid mail test | Write-Host
+    Write-Host "ok: Mailpit from the release runs, and PHP's mail() lands in it"
+
+    Step 'MySQL and PostgreSQL from the database release'
+    Set-Content (Join-Path $public 'db.php') @'
+<?php
+$e = parse_ini_file(__DIR__ . "/{$_GET['e']}.env", false, INI_SCANNER_RAW);
+$pdo = new PDO("{$e['DB_CONNECTION']}:host={$e['DB_HOST']};port={$e['DB_PORT']};dbname=e2e", $e['DB_USERNAME'], $e['DB_PASSWORD']);
+$pdo->exec('CREATE TABLE IF NOT EXISTS t (n int)');
+$pdo->exec('INSERT INTO t VALUES (42)');
+echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn();
+'@
+    foreach ($engine in 'mysql', 'postgresql') {
+        Devid db start $engine | Write-Host
+        WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 300
+        Devid db create $engine e2e | Write-Host
+        $driver = if ($engine -eq 'mysql') { 'mysql' } else { 'pgsql' }
+        Devid db env $engine | Set-Content (Join-Path $public "$driver.env")
+        $page = Page 'blog.test' "/db.php?e=$driver"
+        if ($page -ne "$driver 42") { Fail "PHP through PDO to ${engine}: $page" }
+    }
+    Write-Host "ok: MySQL and PostgreSQL from the release run, and PHP reaches them through PDO"
+
+    Step 'devid new laravel'
+    Devid new laravel hello --path (Join-Path $work 'sites\hello') | Write-Host
+    WaitFor 'hello.test' { (TryPage 'hello.test') -match 'Laravel' } 60
+    if ((& curl.exe -s -o NUL -w '%{http_code}' --resolve 'hello.test:8088:127.0.0.1' 'http://hello.test:8088/') -ne '200') {
+        Fail "hello.test's welcome page"
+    }
+    Write-Host 'ok: devid new made a Laravel project with Composer, and nginx serves it'
+
     Step 'the elevated step: the NRPT rule and the CA'
     Devid helper install | Write-Host
     $status = (& $Devid helper status) -join "`n"
@@ -251,25 +292,27 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Step 'the daemon stops, and everything with it'
     Devid daemon stop | Write-Host
     if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
-    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') -eq 0 } 15
-    Write-Host 'ok: no php-cgi, nginx or Caddy left'
+    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') + (Count 'mailpit') + (Count 'mysqld') + (Count 'postgres') -eq 0 } 30
+    Write-Host 'ok: no php-cgi, nginx, Caddy, Mailpit, MySQL or PostgreSQL left'
 
     Step 'sign-out stops the daemon before Windows ends it'
     $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $work 'daemon2.out') -RedirectStandardError (Join-Path $work 'daemon2.err')
     WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
     WaitFor 'Caddy running' { (Status).server_status -eq 'running' }
+    # The databases that were on start again with the daemon; at sign-out they flush and stop.
+    WaitFor 'the databases running' { @((Status).databases | Where-Object state -eq 'running').Count -eq 2 } 120
     WaitFor 'its window' { [SessionEnd]::Find($daemon.Id) -ne [IntPtr]::Zero }
     $window = [SessionEnd]::Find($daemon.Id)
     if ([SessionEnd]::Send($window) -lt 0) { Fail 'the daemon refused the sign-out' }
     # WM_ENDSESSION has returned, so Windows would end the daemon now: the stop must be done.
-    $left = (Count 'php-cgi') + (Count 'caddy')
-    if ($left -ne 0) { Fail "$left php-cgi or Caddy still running when WM_ENDSESSION returned" }
+    $left = (Count 'php-cgi') + (Count 'caddy') + (Count 'mailpit') + (Count 'mysqld') + (Count 'postgres')
+    if ($left -ne 0) { Fail "$left php-cgi, Caddy, Mailpit or database processes still running when WM_ENDSESSION returned" }
     if (-not $daemon.WaitForExit(10000)) { Fail 'the daemon did not exit after the sign-out' }
     if (-not (Select-String -Quiet -Path (Join-Path $work 'daemon2.err') -Pattern 'received signal 15; stopping')) {
         Fail "the daemon's log does not say it stopped"
     }
-    Write-Host 'ok: sign-out stopped the daemon and its servers first'
+    Write-Host 'ok: sign-out stopped the daemon, its servers and its databases first'
     Write-Host 'windows-e2e: all checks passed'
 } catch {
     Write-Host $_
