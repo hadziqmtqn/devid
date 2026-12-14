@@ -321,21 +321,19 @@ fn databases_install_start_stop_and_come_back() {
     assert!(stderr(&devid(&home, &["db", "stop", "postgresql"])).contains("is not on"));
 
     // A newer build of a series: `devid update` replaces the binaries and restarts the server on
-    // them; the data stays. Windows cannot replace a running program's files, which W4 handles for
-    // every update there.
+    // them; the data stays. Windows cannot replace a running program's files, so there the server
+    // stops while the new build goes in place (W4).
     assert!(out(&devid(&home, &["update", "--check"])).contains("everything is up to date"));
     publish(&root, &rel, "db-test-2", "8.4.14");
     let check = out(&devid(&home, &["update", "--check"]));
     assert!(check.contains("available: mysql 8.4 8.4.13 -> 8.4.14"), "{check}");
-    if cfg!(unix) {
-        let before = pid_of(&home, "mysql");
-        let updated = devid(&home, &["update"]);
-        assert!(updated.status.success(), "{}", stderr(&updated));
-        wait_for("mysql on 8.4.14", || {
-            let d = database(&home, "mysql");
-            d["version"] == "8.4.14" && d["state"] == "running" && d["pid"].as_u64() != Some(before)
-        });
-    }
+    let before = pid_of(&home, "mysql");
+    let updated = devid(&home, &["update"]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    wait_for("mysql on 8.4.14", || {
+        let d = database(&home, "mysql");
+        d["version"] == "8.4.14" && d["state"] == "running" && d["pid"].as_u64() != Some(before)
+    });
     assert!(home.join("data/mysql-8.4/mysql").is_dir() && home.join("data/mysql-8.4/accounts.toml").exists());
 
     // After the daemon restarts, the databases that are on start again with it; the data stays.

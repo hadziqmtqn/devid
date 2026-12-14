@@ -411,7 +411,7 @@ The third pull request brings the integration tests to Windows:
   - `self_update`: W4.
   - Two tests stay Unix-only for good: a broken login shell, and an agent killed with SIGKILL through a fifo. The test that adds Devid to `claude` and `codex` waits for W5.
 - **Updates on Windows:**
-  - Windows cannot replace a running program's file, so `mail` and `db` skip their update step there. W4 handles that for every update.
+  - Windows cannot replace a running program's file, so `mail` and `db` skipped their update step there. W4 handled that for every update; see "W4's updates".
 - **Found on the way, and fixed:**
   - **Paths:** `fs::canonicalize` gives `\\?\C:\…` on Windows. cmd.exe refuses that as a working folder, and it would end up in configs. `paths::canonical` drops the prefix; the CLI and the MCP tools resolve folders with it.
   - **User commands:**
@@ -570,7 +570,8 @@ With it, W3's "Done when" holds on a runner. The VM's questions (UAC's prompt as
 - **`scripts/windows-install-e2e.ps1`** installs the optimized `devid.exe` from a release on disk, in both PowerShells: `irm | iex` leaves no variables, `DEVID_VERSION` picks a tag, a wrong checksum stops it with the session still running and `devid.exe` untouched, an update while the daemon runs moves the running program aside, and an http URL is refused. CI's `windows-release` job runs it.
 - **`release.yml`'s `build-windows` job** builds `devid-windows-x86_64.exe` on `windows-2025`, runs the tests, checks that it imports no Visual C++ runtime and carries the console policy, then runs `windows-e2e.ps1` and `windows-install-e2e.ps1` on it. `publish` waits for it and adds the program and `install.ps1` to the release and to `checksums.txt`. Its smoke test takes PHP and the web servers from upstream until the runtime release's Windows PHP carries the Visual C++ DLLs (devid-binaries#31).
 - **Self-update on Windows** needed no new code: it downloads `devid-windows-x86_64.exe` (`platform::DEVID_ASSET`), checks it, and runs its `setup`, which moves the running `devid.exe` aside, puts itself in place and restarts the logon task's daemon from it. `tests/self_update.rs` now runs on Windows too, with the stand-in as the released devid, and `windows-setup-e2e.ps1` runs a real `devid self-update` while the daemon runs: a release on disk holds the same build labelled 99.0.0, `devid.exe` becomes a new file (its NTFS file ID changes; setup deletes the old one at its end once nothing runs it), the old daemon stops, a daemon from the new file starts, and the site still answers.
-- **Not yet:** `devid update` of Mailpit, the databases and the web servers on Windows, whose tests skip the update step because Windows cannot replace a running program ("W3b's tests"); the release notes' Windows sentence and the guide (W6).
+- **W4's updates (2026-12-14):** `devid update`, and installing again over what is installed, put new files in place through `Supervisor::replace`. Windows can neither replace nor rename a running program's file or a folder it runs from, so there the service stops first and starts again once the files are in place, whether that worked or not; on macOS and Linux it keeps running until the files are in place, as before. It covers PHP (its php-cgi pool), nginx and Caddy, Mailpit, and the database series in use. Changing a catalog extension also stops that version's php-cgi on Windows, since php-cgi holds its DLL. The update steps in `tests/mail.rs` and `tests/db.rs` now run on Windows, and so does `tests/releases.rs`, with the stand-in as PHP and nginx; a unit test checks that the service is stopped while its files change on Windows only.
+- **Not yet:** the release notes' Windows sentence and the guide (W6).
 
 ## Sources (2026-11-30)
 
