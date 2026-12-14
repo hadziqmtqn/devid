@@ -23,8 +23,8 @@ pub const SYSTEM_SETUP: &str = "system setup (.test DNS, ports 80/443, CA trust)
 pub const OPEN_COMMAND: &str = "open";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["pbcopy"]];
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
-pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM or Internet \
-     Sharing); run `devid helper install`";
+pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM, Parallels \
+     Desktop or Internet Sharing); run `devid helper install`";
 pub const SERVICE: &str = "LaunchAgent dev.devid.daemon";
 /// The desktop app (Phase 7) runs here.
 pub const DESKTOP_APP: bool = true;
@@ -67,8 +67,9 @@ fn pf_load_command() -> String {
     format!("/sbin/pfctl -E >/dev/null 2>&1; /sbin/pfctl -a {PF_ANCHOR} -f {PF_FILE}")
 }
 
-/// Another pf client can set `skip on lo0` (macOS Internet Sharing does when OrbStack, Docker or UTM
-/// adds a VM network); the `rdr … on lo0` rules then stop matching and 80/443 refuse connections.
+/// Another pf client can set `skip on lo0` (macOS Internet Sharing does when OrbStack, Docker, UTM
+/// or Parallels Desktop adds a VM network); the `rdr … on lo0` rules then stop matching and 80/443
+/// refuse connections.
 /// Reloading Devid's anchor does not undo it, reloading pf's options from /etc/pf.conf does (D-047).
 /// Only when it is set, so a working setup is left as it is.
 const PF_UNSKIP_LO0: &str = "/sbin/pfctl -s Interfaces -v 2>/dev/null | /usr/bin/grep -q '^lo0 (skip)' \
