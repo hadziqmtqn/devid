@@ -216,6 +216,12 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     Write-Host "ok: MySQL from the release runs, PHP reaches it through PDO, and PostgreSQL says why it cannot run as an administrator"
 
     Step 'devid new laravel'
+    # `devid setup` downloads Composer (windows-setup-e2e.ps1 runs it); this test home has no setup.
+    $composer = Join-Path $env:DEVID_HOME 'composer\composer.phar'
+    New-Item -ItemType Directory -Force (Split-Path $composer) | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://getcomposer.org/download/latest-stable/composer.phar' -OutFile $composer
+    $sum = Get-Content (Download 'https://getcomposer.org/download/latest-stable/composer.phar.sha256sum' 'composer.sha256sum') -Raw
+    if ((Get-FileHash $composer -Algorithm SHA256).Hash -ne ($sum -split '\s+')[0].ToUpper()) { Fail "composer.phar's SHA-256" }
     Devid new laravel hello --path (Join-Path $work 'sites\hello') | Write-Host
     WaitFor 'hello.test' { (TryPage 'hello.test') -match 'Laravel' } 60
     if ((& curl.exe -s -o NUL -w '%{http_code}' --resolve 'hello.test:8088:127.0.0.1' 'http://hello.test:8088/') -ne '200') {

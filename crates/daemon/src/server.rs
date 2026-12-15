@@ -2275,8 +2275,11 @@ fn db_start(state: &State, engine: Engine, series: Option<String>) -> Result<Val
 /// meets by starting it with a restricted token. Devid runs it as the user it runs as, so a daemon
 /// started from an elevated terminal, the built-in Administrator or an administrator with UAC off
 /// cannot run it. The logon task's daemon runs with the user's normal token.
+/// `DEVID_POSTGRES_AS_ADMIN=1` lets the tests' stand-in, which has no such check, run on CI's
+/// runner, where every process is an administrator's.
 fn refused_as_admin(engine: Engine) -> Option<String> {
-    (cfg!(windows) && engine == Engine::Postgresql && crate::sys::is_root()).then(|| {
+    let allowed = std::env::var("DEVID_POSTGRES_AS_ADMIN").is_ok_and(|v| v == "1");
+    (cfg!(windows) && engine == Engine::Postgresql && !allowed && crate::sys::is_root()).then(|| {
         "PostgreSQL does not run as an administrator on Windows, and Devid's daemon runs as one: it was \
          started from a terminal run as administrator, or UAC is off. The daemon Windows starts when you \
          sign in runs with your normal rights"
