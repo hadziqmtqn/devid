@@ -1,7 +1,8 @@
 //! Windows' own API behind `sys` (D-066, Phase 17 W3b and W3c): the daemon's named pipe, the job
 //! objects that hold its children and each user command, process checks, the user's environment,
-//! Ctrl+C, php-cgi on a listening socket, the TCP and UDP tables, the Root stores, the user's PATH,
-//! and W3d's elevated step: UAC and the NRPT rules in the registry. It uses windows-sys and
+//! Ctrl+C, php-cgi on a listening socket, PostgreSQL with a restricted token (W4), the TCP and UDP
+//! tables, the Root stores, the user's PATH, and W3d's elevated step: UAC and the NRPT rules in the
+//! registry. It uses windows-sys and
 //! std's portable parts only, so it also type-checks on macOS and Linux, where windows-sys declares
 //! the calls without linking them.
 
@@ -26,10 +27,11 @@ use windows_sys::Win32::UI::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
-            ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED,
-            ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
-            HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree, STILL_ACTIVE,
+            CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE,
+            ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA,
+            ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+            ERROR_PIPE_NOT_CONNECTED, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
+            HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree, STILL_ACTIVE,
             SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         NetworkManagement::IpHelper::{
@@ -39,16 +41,22 @@ use windows_sys::{
         },
         Networking::WinSock::{AF_INET, AF_INET6, POLLRDNORM, WSAPOLLFD, WSAPoll},
         Security::{
+            ACL,
             Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+                EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1, SetEntriesInAclW,
+                TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
             },
+            CreateRestrictedToken,
             Cryptography::{
                 CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
                 CERT_SYSTEM_STORE_LOCAL_MACHINE, CertCloseStore, CertEnumCertificatesInStore, CertOpenStore,
                 CertOpenSystemStoreW, HCERTSTORE,
             },
-            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE,
-            TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+            DISABLE_MAX_PRIVILEGE, EqualSid, GetTokenInformation, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+            TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
+            TokenElevation, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -83,7 +91,7 @@ use windows_sys::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
-                CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
+                CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
                 INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
                 OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
@@ -797,7 +805,8 @@ pub fn terminate(pid: u32) {
     }
 }
 
-/// A process this one started and ends when it chooses (php-cgi in the PHP pool, W3c).
+/// A process this one started and ends when it chooses (php-cgi in the PHP pool, W3c), or watches
+/// (PostgreSQL, started with a restricted token).
 pub struct Process {
     handle: Handle,
     pub pid: u32,
@@ -814,6 +823,17 @@ impl Process {
         // SAFETY: as above.
         unsafe { GetExitCodeProcess(self.handle.0, &mut code) };
         Some(code)
+    }
+
+    /// Waits for it to exit: its exit code.
+    pub fn wait(&self) -> u32 {
+        let mut code = 0u32;
+        // SAFETY: the handle is open.
+        unsafe {
+            WaitForSingleObject(self.handle.0, INFINITE);
+            GetExitCodeProcess(self.handle.0, &mut code);
+        }
+        code
     }
 
     /// Ends it at once and waits up to 5 s for it to be gone.
@@ -835,7 +855,7 @@ impl Process {
 /// block of `NAME=value` strings, each ending with a NUL, and one more NUL at the end.
 pub fn start_on_socket(
     application: &[u16],
-    mut command_line: Vec<u16>,
+    command_line: Vec<u16>,
     environment: &[u16],
     socket: usize,
 ) -> io::Result<Process> {
@@ -844,6 +864,168 @@ pub fn start_on_socket(
     if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
         return Err(last_error());
     }
+    let stdio = [handle, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE];
+    create_process(None, application, command_line, environment, stdio, &[handle])
+}
+
+/// Starts `command_line` as `start_on_socket` does, with `input` as its standard input and `output`
+/// as its standard output and error, and with this process's token restricted as pg_ctl restricts
+/// PostgreSQL's (`src/common/restricted_token.c`): the Administrators and Power Users groups only
+/// deny, and no privilege is left but the one every process has. PostgreSQL refuses to run with an
+/// administrator's token, which a daemon started from an elevated terminal, or with UAC off, has.
+/// The child inherits copies of `input` and `output` and no other handle.
+pub fn start_restricted(
+    application: &[u16],
+    command_line: Vec<u16>,
+    environment: &[u16],
+    input: HANDLE,
+    output: HANDLE,
+) -> io::Result<Process> {
+    let token = restricted_token()?;
+    let input = inheritable_copy(input)?;
+    let output = inheritable_copy(output)?;
+    let stdio = [input.0, output.0, output.0];
+    create_process(Some(&token), application, command_line, environment, stdio, &[input.0, output.0])
+}
+
+/// This process's token, with the Administrators and Power Users groups for denying access only
+/// and every privilege removed but `SeChangeNotifyPrivilege` (`DISABLE_MAX_PRIVILEGE`).
+fn restricted_token() -> io::Result<Handle> {
+    let mut token = null_mut();
+    // The restricted token gets the same rights: CreateProcessAsUser's, and changing its default DACL.
+    let access = TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT;
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut token) } == 0 {
+        return Err(last_error());
+    }
+    let token = Handle(token);
+    // BUILTIN\Administrators and BUILTIN\Power Users.
+    let admins = Sid::parse("S-1-5-32-544")?;
+    let power_users = Sid::parse("S-1-5-32-547")?;
+    let disabled =
+        [SID_AND_ATTRIBUTES { Sid: admins.0, Attributes: 0 }, SID_AND_ATTRIBUTES { Sid: power_users.0, Attributes: 0 }];
+    let mut restricted = null_mut();
+    // SAFETY: the SIDs live through the call; no privileges or restricting SIDs are given.
+    let made = unsafe {
+        CreateRestrictedToken(
+            token.0,
+            DISABLE_MAX_PRIVILEGE,
+            disabled.len() as u32,
+            disabled.as_ptr(),
+            0,
+            null(),
+            0,
+            null(),
+            &mut restricted,
+        )
+    };
+    if made == 0 {
+        return Err(last_error());
+    }
+    let restricted = Handle(restricted);
+    add_user_to_default_dacl(&restricted)?;
+    Ok(restricted)
+}
+
+/// Gives this process's user every right in `token`'s default DACL, as pg_ctl does
+/// (`AddUserToTokenDacl`). An elevated administrator's default DACL grants the Administrators group,
+/// which only denies in the restricted token, so without this PostgreSQL could not open what it
+/// makes itself, such as its shared memory and its backends.
+fn add_user_to_default_dacl(token: &Handle) -> io::Result<()> {
+    let mut len = 0u32;
+    // SAFETY: a size query; it fails and sets `len`.
+    unsafe { GetTokenInformation(token.0, TokenDefaultDacl, null_mut(), 0, &mut len) };
+    // u64s keep TOKEN_DEFAULT_DACL's pointer aligned.
+    let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+    // SAFETY: `buf` holds `len` bytes.
+    if unsafe { GetTokenInformation(token.0, TokenDefaultDacl, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
+        return Err(last_error());
+    }
+    // SAFETY: the call above wrote a TOKEN_DEFAULT_DACL at the start of `buf`, which outlives its use.
+    let old = unsafe { &*buf.as_ptr().cast::<TOKEN_DEFAULT_DACL>() }.DefaultDacl;
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+    with_token_user(unsafe { GetCurrentProcess() }, |user| {
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: GENERIC_ALL,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_USER,
+                ptstrName: user.cast(),
+            },
+        };
+        let mut new: *mut ACL = null_mut();
+        // SAFETY: `entry`, its SID and the old DACL live through the call; `new` is freed below.
+        let code = unsafe { SetEntriesInAclW(1, &entry, old, &mut new) };
+        if code != 0 {
+            return Err(os_error(code));
+        }
+        let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: new };
+        // SAFETY: `dacl` is the structure this class takes, with its size; the token was made with
+        // the rights it needs.
+        let set = unsafe {
+            SetTokenInformation(
+                token.0,
+                TokenDefaultDacl,
+                (&raw const dacl).cast(),
+                size_of::<TOKEN_DEFAULT_DACL>() as u32,
+            )
+        };
+        let result = if set == 0 { Err(last_error()) } else { Ok(()) };
+        // SAFETY: SetEntriesInAclW allocated it with LocalAlloc; the token keeps a copy.
+        unsafe { LocalFree(new.cast()) };
+        result
+    })
+}
+
+/// A SID from its string form, freed when dropped.
+struct Sid(PSID);
+
+impl Sid {
+    fn parse(text: &str) -> io::Result<Self> {
+        let mut sid = null_mut();
+        // SAFETY: the string ends with a NUL; `sid` is freed in Drop.
+        if unsafe { ConvertStringSidToSidW(wide(text).as_ptr(), &mut sid) } == 0 {
+            return Err(last_error());
+        }
+        Ok(Self(sid))
+    }
+}
+
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: ConvertStringSidToSidW allocated it with LocalAlloc.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// An inheritable copy of `handle`, so that the original stays out of other children's reach.
+fn inheritable_copy(handle: HANDLE) -> io::Result<Handle> {
+    let mut copy = null_mut();
+    // SAFETY: both process handles are this process's pseudo handle; `copy` is owned below.
+    let copied = unsafe {
+        DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &mut copy, 0, 1, DUPLICATE_SAME_ACCESS)
+    };
+    if copied == 0 {
+        return Err(last_error());
+    }
+    Ok(Handle(copy))
+}
+
+/// Creates a process with no console, with `stdio` as its standard input, output and error and
+/// `inherited`, which are inheritable, as the only handles it inherits; as this process's user, or
+/// with `token`.
+fn create_process(
+    token: Option<&Handle>,
+    application: &[u16],
+    mut command_line: Vec<u16>,
+    environment: &[u16],
+    stdio: [HANDLE; 3],
+    inherited: &[HANDLE],
+) -> io::Result<Process> {
     let mut size = 0usize;
     // SAFETY: a null list asks for the size a list of one attribute needs; that call fails by design.
     unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
@@ -853,16 +1035,15 @@ pub fn start_on_socket(
     if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) } == 0 {
         return Err(last_error());
     }
-    let inherited = [handle];
     let started = (|| {
-        // SAFETY: `inherited` outlives the list's use in CreateProcessW.
+        // SAFETY: `inherited` outlives the list's use in CreateProcess.
         let updated = unsafe {
             UpdateProcThreadAttribute(
                 attributes,
                 0,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                 inherited.as_ptr().cast(),
-                size_of_val(&inherited),
+                size_of_val(inherited),
                 null_mut(),
                 null(),
             )
@@ -873,26 +1054,41 @@ pub fn start_on_socket(
         let mut info = STARTUPINFOEXW::default();
         info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        info.StartupInfo.hStdInput = handle;
-        info.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
-        info.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+        [info.StartupInfo.hStdInput, info.StartupInfo.hStdOutput, info.StartupInfo.hStdError] = stdio;
         info.lpAttributeList = attributes;
+        let flags = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
         let mut process = PROCESS_INFORMATION::default();
         // SAFETY: the strings end with NULs, the environment block with two, and every structure
-        // lives through the call.
+        // and handle lives through the call.
         let created = unsafe {
-            CreateProcessW(
-                application.as_ptr(),
-                command_line.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
-                environment.as_ptr().cast(),
-                null(),
-                &info.StartupInfo,
-                &mut process,
-            )
+            match token {
+                None => CreateProcessW(
+                    application.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    environment.as_ptr().cast(),
+                    null(),
+                    &info.StartupInfo,
+                    &mut process,
+                ),
+                // A restricted copy of this process's own token needs no privilege to assign.
+                Some(token) => CreateProcessAsUserW(
+                    token.0,
+                    application.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    environment.as_ptr().cast(),
+                    null(),
+                    &info.StartupInfo,
+                    &mut process,
+                ),
+            }
         };
         if created == 0 {
             return Err(last_error());

@@ -2230,9 +2230,6 @@ fn db_taken(config: &Config, sites: &[Site]) -> Vec<u16> {
 /// if needed, outside the config lock (MySQL's setup takes seconds); the first start picks its
 /// port. Then it waits for the server to answer and gives Devid its own way in.
 fn db_start(state: &State, engine: Engine, series: Option<String>) -> Result<Value, String> {
-    if let Some(why) = refused_as_admin(engine) {
-        return Err(why);
-    }
     let current = state.config.lock().unwrap().databases.get(engine.name()).cloned().unwrap_or_default();
     let series = series
         .or_else(|| Some(current.series.clone()).filter(|s| !s.is_empty()))
@@ -2269,22 +2266,6 @@ fn db_start(state: &State, engine: Engine, series: Option<String>) -> Result<Val
     let sock = db::socket(&state.paths, engine, port);
     reply["socket"] = json!(db::socket_fits(&sock).then(|| sock.display().to_string()));
     Ok(reply)
-}
-
-/// PostgreSQL on Windows refuses to run with an administrator's token: its own check, which pg_ctl
-/// meets by starting it with a restricted token. Devid runs it as the user it runs as, so a daemon
-/// started from an elevated terminal, the built-in Administrator or an administrator with UAC off
-/// cannot run it. The logon task's daemon runs with the user's normal token.
-/// `DEVID_POSTGRES_AS_ADMIN=1` lets the tests' stand-in, which has no such check, run on CI's
-/// runner, where every process is an administrator's.
-fn refused_as_admin(engine: Engine) -> Option<String> {
-    let allowed = std::env::var("DEVID_POSTGRES_AS_ADMIN").is_ok_and(|v| v == "1");
-    (cfg!(windows) && engine == Engine::Postgresql && !allowed && crate::sys::is_root()).then(|| {
-        "PostgreSQL does not run as an administrator on Windows, and Devid's daemon runs as one: it was \
-         started from a terminal run as administrator, or UAC is off. The daemon Windows starts when you \
-         sign in runs with your normal rights"
-            .to_string()
-    })
 }
 
 /// Why a database did not start: the end of its log.
@@ -2587,7 +2568,6 @@ fn db_status(state: &State, config: &Config) -> Value {
                 None => ("stopped", None),
             };
             let error = (status == "failed").then(|| match ports::in_use(d.port) {
-                _ if refused_as_admin(engine).is_some() => refused_as_admin(engine).unwrap_or_default(),
                 true => format!(
                     "port {} is in use by {}",
                     d.port,

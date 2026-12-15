@@ -127,6 +127,7 @@ pub fn spec(paths: &Paths, mail: &Mail) -> Spec {
         ready_port: None,
         ready_file: None,
         ready_in_pid_file: false,
+        restricted: false,
     }
 }
 
