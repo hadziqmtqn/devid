@@ -772,6 +772,7 @@ See ARCHITECTURE, "PHP runtime".
     - `devid setup` checks before it restarts the daemon, and runs its sudo step when port 80 does not answer.
 - **Not now:**
   - **Repairing on its own:** a root job woken by macOS's network-change notification could clear the skip at no idle cost. Whether that notification comes every time needs a spike on a Mac with OrbStack or Docker.
+  - **Parallels Desktop (2026-12-14):** the owner's Intel Mac with Parallels Desktop showed the app's warning; `devid helper install` alone brought 80/443 back. The warning, `doctor` and `status` now name Parallels Desktop among the apps that switch the redirect off.
   - **Dropping pf:**
     - nginx could listen on `*:80`, which a user process may bind on macOS 14 (unlike `127.0.0.1:80`; checked with port 81), but it would then also face the LAN and the firewall prompt;
     - handing sockets over from a root helper is a larger change.

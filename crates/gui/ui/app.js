@@ -3159,7 +3159,7 @@ function portsBanner() {
   if (S.status?.standard_ports_ok !== false) return null;
   return h('div.dv-banner.warn', { role: 'status' }, h('span.dv-dot.warn'),
     text(h('span.dv-strong', {}, 'Sites do not answer on ports 80 and 443'),
-      'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM or Internet Sharing. Run devid helper install in Terminal to restore it.'));
+      'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM, Parallels Desktop or Internet Sharing. Run devid helper install in Terminal to restore it.'));
 }
 
 function go(key) {
