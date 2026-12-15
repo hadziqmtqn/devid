@@ -8,8 +8,9 @@
 # `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
 # its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
 # upstream until a runtime release carries Windows builds. Mailpit, MySQL and PostgreSQL come from
-# Devid's own releases, as users get them; PHP's mail() lands in Mail and PDO reaches both
-# databases, and `devid new laravel` makes a project with Composer. Last, sign-out: the messages
+# Devid's own releases, as users get them; PHP's mail() lands in Mail and PDO reaches MySQL, while
+# PostgreSQL, which refuses an administrator's token, says so (the runner's daemon is one), and
+# `devid new laravel` makes a project with Composer. Last, sign-out: the messages
 # Windows sends then reach the daemon's hidden window, which answers only once everything,
 # the databases included, has stopped.
 #
@@ -189,7 +190,7 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     Devid mail test | Write-Host
     Write-Host "ok: Mailpit from the release runs, and PHP's mail() lands in it"
 
-    Step 'MySQL and PostgreSQL from the database release'
+    Step 'MySQL from the database release, and PostgreSQL refused as an administrator'
     Set-Content (Join-Path $public 'db.php') @'
 <?php
 $e = parse_ini_file(__DIR__ . "/{$_GET['e']}.env", false, INI_SCANNER_RAW);
@@ -198,7 +199,11 @@ $pdo->exec('CREATE TABLE IF NOT EXISTS t (n int)');
 $pdo->exec('INSERT INTO t VALUES (42)');
 echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn();
 '@
-    foreach ($engine in 'mysql', 'postgresql') {
+    # PostgreSQL refuses an administrator's token, which the runner's daemon has (UAC is off).
+    $refused = (& $Devid db start postgresql 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -or $refused -notmatch 'PostgreSQL does not run as an administrator') { Fail "PostgreSQL as an administrator: $refused" }
+    if (Test-Path (Join-Path $env:DEVID_HOME 'db\postgresql-18')) { Fail 'PostgreSQL was downloaded before the refusal' }
+    foreach ($engine in 'mysql') {
         Devid db start $engine | Write-Host
         WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 300
         Devid db create $engine e2e | Write-Host
@@ -208,7 +213,7 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
         $page = Page 'blog.test' "/db.php?e=$driver"
         if ($page -ne "$driver 42") { Fail "PHP through PDO to ${engine}: $page" }
     }
-    Write-Host "ok: MySQL and PostgreSQL from the release run, and PHP reaches them through PDO"
+    Write-Host "ok: MySQL from the release runs, PHP reaches it through PDO, and PostgreSQL says why it cannot run as an administrator"
 
     Step 'devid new laravel'
     Devid new laravel hello --path (Join-Path $work 'sites\hello') | Write-Host
@@ -302,7 +307,7 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
     WaitFor 'Caddy running' { (Status).server_status -eq 'running' }
     # The databases that were on start again with the daemon; at sign-out they flush and stop.
-    WaitFor 'the databases running' { @((Status).databases | Where-Object state -eq 'running').Count -eq 2 } 120
+    WaitFor 'MySQL running' { ((Status).databases | Where-Object engine -eq 'mysql').state -eq 'running' } 120
     WaitFor 'its window' { [SessionEnd]::Find($daemon.Id) -ne [IntPtr]::Zero }
     $window = [SessionEnd]::Find($daemon.Id)
     if ([SessionEnd]::Send($window) -lt 0) { Fail 'the daemon refused the sign-out' }
