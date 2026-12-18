@@ -1,6 +1,7 @@
 # Devid on Windows end to end, as far as Phase 17 W3d goes (D-066): PHP answers through nginx and
 # through Caddy, and an on-demand site's first request wakes its dev server through the daemon's
-# wake port (with the runner's own Node). The daemon runs in a test home, its web server on 8088 and
+# wake port (with the runner's own Node); the dev server stops once idle and wakes again, a slow
+# start gets the Starting page and a command that exits its failure page. The daemon runs in a test home, its web server on 8088 and
 # 8443 (HTTP.sys holds port 80 on the runner), and its DNS on 53, where the NRPT rule sends .test.
 # Until the elevated step runs, curl names the sites with --resolve and skips the certificate check.
 # Then `devid helper install` adds the rule and the CA (the runner is an administrator, so there is
@@ -279,6 +280,51 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     } 60
     if ($script:page -ne 'node on demand') { Fail "app.test's first request through nginx: $($script:page)" }
     Write-Host "ok: the first request woke the site's dev server through 127.0.0.1:9080"
+    if (-not ((Devid cmd app) -match 'on demand: running')) { Fail "dev is not running on demand: $(Devid cmd app)" }
+    $log = Join-Path $env:DEVID_HOME 'log\app-app-dev.log'
+    if (-not (Select-String -Quiet -SimpleMatch 'started by a request to app.test' $log)) { Fail "dev's log does not say a request started it" }
+    Write-Host 'ok: status and log say a request started it'
+
+    Step 'an idle dev server stops, and the next request wakes it'
+    # The idle check runs every 30 s and finds no open connection in the TCP table of the command's
+    # job, so with --idle 1 the dev server stops 60 to 90 s after the last request.
+    Devid cmd on-demand app dev --idle 1 | Write-Host
+    WaitFor 'app.test with the new config' { (TryPage 'app.test') -eq 'node on demand' } 60
+    WaitFor 'the idle dev server to stop' { -not (Listening 3456) } 150
+    if (-not ((Devid cmd app) -match 'on demand: sleeping')) { Fail "dev is not sleeping: $(Devid cmd app)" }
+    if ((Page 'app.test') -ne 'node on demand') { Fail 'the request after the idle stop did not wake it' }
+    Write-Host 'ok: it stopped once idle and woke again'
+
+    # A browser's page load (Accept: text/html): the body, then the status code on the last line.
+    function BrowserPage([string]$site) {
+        $body = & curl.exe -s -k -m 30 -H 'Accept: text/html' -w "`n%{http_code}" --resolve "${site}:8088:127.0.0.1" "http://${site}:8088/"
+        ($body -join "`n")
+    }
+
+    Step 'the Starting page, and the page of a command that exits'
+    Set-Content (Join-Path $app 'slow.js') @'
+console.log('e2e-compiling');
+setTimeout(() => require('http').createServer((q, s) => s.end('node slow')).listen(process.env.PORT, '127.0.0.1'), 8000);
+'@
+    Set-Content (Join-Path $app 'broken.js') "console.log('e2e-broken'); process.exit(3);"
+    Devid cmd add app slow '--' node slow.js | Write-Host
+    Devid cmd add app broken '--' node broken.js | Write-Host
+    Devid cmd stop app dev | Write-Host
+    WaitFor 'the dev server to stop' { -not (Listening 3456) }
+    Devid cmd on-demand app slow | Write-Host
+    # nginx's config stays the same (the same upstream, on demand): the daemon picks the command.
+    $page = BrowserPage 'app.test'
+    if ($page -notmatch '(?s)<title>Starting app\.test.*e2e-compiling.*\n503$') { Fail "no Starting page: $page" }
+    WaitFor 'the slow command to answer' { (TryPage 'app.test') -eq 'node slow' } 60
+    Devid cmd stop app slow | Write-Host
+    WaitFor 'the slow command to stop' { -not (Listening 3456) }
+    Devid cmd on-demand app broken | Write-Host
+    WaitFor 'the failure page' { (BrowserPage 'app.test') -match '\n500$' } 60
+    $page = BrowserPage 'app.test'
+    if ($page -notmatch '(?s)exited with code 3.*e2e-broken.*\n500$') { Fail "no failure page: $page" }
+    Write-Host 'ok: a slow start gets the Starting page, and a command that exits gets its exit code and log'
+    Devid cmd on-demand app dev --idle 10 | Write-Host
+    WaitFor 'app.test on dev again' { (TryPage 'app.test') -eq 'node on demand' } 60
 
     Step 'Caddy'
     Devid server install caddy --from $caddy | Write-Host
