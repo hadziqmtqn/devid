@@ -233,6 +233,7 @@ fn watch(name: &str, slot: &Slot) {
         if let Some(file) = &slot.spec.ready_file {
             let _ = fs::remove_file(file);
         }
+        let spawning = Instant::now();
         let mut child = match start(&slot.spec) {
             Ok(child) => child,
             Err(e) => {
@@ -241,12 +242,13 @@ fn watch(name: &str, slot: &Slot) {
                 return;
             }
         };
+        crate::timing::took(&format!("{name} spawned"), spawning);
         slot.pid.store(child.id(), Ordering::SeqCst);
         if slot.spec.write_pid {
             let _ = fs::write(&slot.spec.pid_file, child.id().to_string());
         }
         let status = match slot.spec.waits() {
-            true => wait_ready(slot, &mut child),
+            true => wait_ready(name, spawning, slot, &mut child),
             false => child.wait(),
         };
         slot.pid.store(0, Ordering::SeqCst);
@@ -270,7 +272,7 @@ fn watch(name: &str, slot: &Slot) {
 
 /// Mark the service ready once its port answers, its ready file exists and its pid file says ready
 /// (each when the spec asks for it), unless it exits or is stopped first; then wait for it to exit.
-fn wait_ready(slot: &Slot, child: &mut Running) -> io::Result<ExitStatus> {
+fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) -> io::Result<ExitStatus> {
     let spec = &slot.spec;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -284,6 +286,7 @@ fn wait_ready(slot: &Slot, child: &mut Running) -> io::Result<ExitStatus> {
             && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
         {
             slot.ready.store(true, Ordering::SeqCst);
+            crate::timing::took(&format!("{name} ready"), spawned);
             break;
         }
         thread::sleep(Duration::from_millis(100));
