@@ -93,12 +93,11 @@ use windows_sys::{
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-                GetProcessShutdownParameters, INFINITE, InitializeProcThreadAttributeList,
-                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken, OpenThread,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
-                STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessShutdownParameters, THREAD_SUSPEND_RESUME,
-                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+                INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+                OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessShutdownParameters,
+                THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -1672,7 +1671,10 @@ mod tests {
         end_before_children().unwrap();
         let (mut level, mut flags) = (0u32, 0u32);
         // SAFETY: two valid out values.
-        assert_ne!(unsafe { GetProcessShutdownParameters(&mut level, &mut flags) }, 0);
+        assert_ne!(
+            unsafe { windows_sys::Win32::System::Threading::GetProcessShutdownParameters(&mut level, &mut flags) },
+            0
+        );
         assert_eq!((level, flags), (SHUTDOWN_LEVEL, 0));
         assert!(level > 0x280, "above the default of the processes it starts");
     }
