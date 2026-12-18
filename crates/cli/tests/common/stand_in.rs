@@ -87,12 +87,22 @@ fn value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(name)?.strip_prefix('='))
 }
 
-/// Runs until the daemon ends it, writing its pid where `pid_of` in tests/common looks.
-fn run(role: &str) -> ! {
+/// Writes this process's pid where `pid_of` in tests/common looks.
+fn write_pid(role: &str) {
     fs::write(home().join(format!("{role}.stand-in-pid")), std::process::id().to_string()).expect("pid");
+}
+
+/// Runs until the daemon ends it.
+fn idle() -> ! {
     loop {
         thread::sleep(Duration::from_secs(3600));
     }
+}
+
+/// Runs until the daemon ends it, with its pid written first.
+fn run(role: &str) -> ! {
+    write_pid(role);
+    idle()
 }
 
 /// The command-line PHP (W3c): Composer and artisan as `tests/new.rs`'s fake plays them; `-m`
@@ -235,9 +245,12 @@ fn php_cgi(_args: &[String]) {
     panic!("php-cgi stands in on Windows only")
 }
 
-/// Listens on the HTTP port in `<DEVID_HOME>/config.toml` on a thread of its own, as a web server
-/// opens its ports, once `<DEVID_HOME>/web.hold` is gone (tests/common's `WEB_HOLD`).
-fn serve_http() {
+/// Writes the pid of `role`, then listens on the HTTP port in `<DEVID_HOME>/config.toml` on a
+/// thread of its own, as a web server opens its ports, once `<DEVID_HOME>/web.hold` is gone
+/// (tests/common's `WEB_HOLD`). The pid comes first: the daemon calls a web server running once its
+/// port answers, and a test that then reads the pid must find it.
+fn serve_http(role: &str) {
+    write_pid(role);
     let config = fs::read_to_string(home().join("config.toml")).expect("config.toml");
     let port: u16 = config
         .lines()
@@ -282,9 +295,7 @@ fn nginx(version: &str, args: &[String]) {
         exit(0)
     }
     let _ = fs::remove_file(&control);
-    let pid_file = home().join("nginx.stand-in-pid");
-    fs::write(pid_file, std::process::id().to_string()).expect("pid");
-    serve_http();
+    serve_http("nginx");
     loop {
         if let Ok(signal) = fs::read_to_string(&control) {
             let _ = fs::remove_file(&control);
@@ -312,8 +323,8 @@ fn caddy(args: &[String]) {
             }
         }
         _ => {
-            serve_http();
-            run("caddy")
+            serve_http("caddy");
+            idle()
         }
     }
 }
@@ -323,8 +334,8 @@ fn httpd(args: &[String]) {
         Some("-v") => println!("Server version: Apache/2.4.99 (Win64)"),
         Some("-t") => {}
         _ => {
-            serve_http();
-            run("httpd")
+            serve_http("httpd");
+            idle()
         }
     }
 }
