@@ -266,8 +266,6 @@ pub fn start_daemon_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
         static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
         let base = 20_000 + 100 * NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         daemon.env("DEVID_PORT_BASE", base.to_string());
-        // The stand-in PostgreSQL runs as the runner's administrator, which the real one refuses.
-        daemon.env("DEVID_POSTGRES_AS_ADMIN", "1");
     }
     let child = daemon.envs(env.iter().copied()).spawn().unwrap();
     let daemon = Daemon { home: home.to_path_buf(), child };

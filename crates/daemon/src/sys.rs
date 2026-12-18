@@ -831,6 +831,33 @@ impl FastCgiPort {
     }
 }
 
+/// Starts a service (`supervisor::Spec::restricted`) as `program args`, with `env` over the daemon's
+/// environment, no standard input, `output` as its standard output and error, and no console, with
+/// a restricted token: without an administrator's rights, as pg_ctl starts PostgreSQL. It joins the
+/// daemon's job, as every child does.
+#[cfg(windows)]
+pub fn start_restricted(
+    program: &Path,
+    args: &[OsString],
+    env: &[(String, OsString)],
+    output: &fs::File,
+) -> io::Result<Process> {
+    use std::os::windows::io::AsRawHandle;
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    for (name, value) in env {
+        vars.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        vars.push((name.into(), value.clone()));
+    }
+    let input = fs::File::open("NUL")?;
+    win32::start_restricted(
+        &nul_terminated(program.as_os_str()),
+        command_line(program, args),
+        &environment_block(&vars),
+        input.as_raw_handle(),
+        output.as_raw_handle(),
+    )
+}
+
 /// Whether a process in the job of user command `pgid` has an established TCP connection on its
 /// local port `port`: on-demand's open-connection check (D-054) on Windows, from the TCP table and
 /// the command's job, as libproc and `/proc` serve it elsewhere.

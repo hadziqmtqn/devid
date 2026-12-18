@@ -285,6 +285,7 @@ pub fn spec(paths: &Paths) -> Spec {
         ready_redirect: None,
         ready_file: None,
         ready_in_pid_file: false,
+        restricted: false,
     }
 }
 

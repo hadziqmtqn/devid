@@ -373,6 +373,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
             ready_redirect: None,
             ready_file: Some(socket(paths, version)),
             ready_in_pid_file: false,
+            restricted: false,
         };
     }
     let etc = etc(paths, version);
@@ -398,6 +399,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
         ready_redirect: None,
         ready_file: None,
         ready_in_pid_file: false,
+        restricted: false,
     }
 }
 

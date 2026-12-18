@@ -36,7 +36,13 @@ function Release([string]$tag, [string]$hash = $null) {
     Set-Content (Join-Path $dir 'checksums.txt') "0000  install.sh`n$hash  devid-windows-x86_64.exe" -NoNewline
 }
 
-function Answers { & $installed status *> $null; $LASTEXITCODE -eq 0 }
+# Windows PowerShell 5.1 turns a native command's redirected stderr into an error, which 'Stop'
+# throws: a daemon that has no socket yet would end the script instead of being waited for.
+function Answers {
+    $ErrorActionPreference = 'Continue'
+    & $installed status *> $null
+    $LASTEXITCODE -eq 0
+}
 
 $daemon = $null
 try {

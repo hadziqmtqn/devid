@@ -22,5 +22,5 @@ PR #214 measured on the Win11 VM that, after a login, nginx's master made its wo
 
 ## Checks
 
-- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` on macOS (M1).
+- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` on macOS (M1), before and after merging main with #213 and #214 (2026-12-18).
 - Not yet run: the Windows and Linux CI jobs, and a login on the Win11 VM.
