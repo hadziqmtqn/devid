@@ -309,7 +309,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
    - Ports 53, 80 and 443 were free on the fresh install, and ICS was stopped. WSL was not installed, so its NAT and mirrored modes stay unchecked.
 7. **The daemon's start:**
    - **A console window:** `devid.exe` is a console program, so the logon task's `devid.exe daemon run` got a `conhost.exe` and a Windows Terminal window on the desktop, which showed what the daemon printed; `daemon.log` stayed empty. GitHub's runners have no desktop, so CI never showed it. PR #203 embeds a manifest with `consoleAllocationPolicy` `detached` (build 26100): the task's daemon then has no console and no window, and `devid` still uses the terminal's console when run from one.
-   - **A reboot:** after the owner's reboot and login, the task started the daemon a second after Explorer, with no window, and `https://hello.test/` answered. nginx started 27 s after the daemon, which is still to explain.
+   - **A reboot:** after the owner's reboot and login, the task started the daemon a second after Explorer, with no window, and `https://hello.test/` answered. nginx started 27 s after the daemon; the start-timing logs of PR #214 measured why (see "The start at a login" below).
    - **A crash:** after `Stop-Process -Force` on the daemon, its nginx and php-cgi went with it (the job), and Task Scheduler did not start it again in four minutes, despite `RestartOnFailure` (3 times, 1 minute): that setting covers a start that failed, not a program that ended. A five-minute repetition added to the logon trigger did nothing either, since a logon trigger starts repeating only when it fires, at the next logon. A separate time trigger every five minutes brought the daemon back at its next firing, and `IgnoreNew` skips it while the daemon runs. A fixed start in the past (2026-01-01) works too, so the task needs no clock. PR #203 adds that trigger, and `devid daemon stop` turns the task off, since the trigger cannot tell a stop from a crash; `devid setup` turns it on again.
    - **Sign-out:** the daemon and its children ended and ports 80 and 443 came free. The daemon has no console, so it gets no log-off or shutdown event: Windows ends it with its job, and the databases are killed rather than stopped.
    - **A standard user:** can register the task. The first try failed with "Access is denied", since the task's name, `\Devid`, is the machine's, and the admin account's task already had it. With that one deleted, the standard user's setup registered `\Devid` as theirs.
@@ -329,6 +329,17 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 - **While the daemon is down,** `devid status` seemed to print nothing and exit 1 (the check script hid its output; it does say so), and `devid doctor` suggests `devid helper install` for `.test`, when the daemon is the cause.
 - **`devid --help`** still says "Local PHP development for macOS" (W6).
 
+### The start at a login (2026-12-17)
+
+PR #214 makes the daemon log each stage of its start (`devid: start +<since start>s: <stage> took <s>s`) and each service's spawn and readiness. The release `devid.exe` from its CI ran on the VM (2 vCPU, 6 GB, Smart App Control in evaluation, Defender on) after `devid setup` with PHP 8.5 and nginx, and three reboots and logins.
+
+- **The daemon's stages are not the delay.** Started by hand they take 0.1 s in all, and `nginx -t` 0.09 s. At a login every stage is 10 to 40 times slower: reading the config 0.8 to 2.4 s, the socket 0.2 to 1.1 s, the CA 0.8 to 2.8 s, `nginx -t` 0.14 to 0.96 s. The daemon answered 5 to 14 s after its first line, and that first line came 3 to 9 s after Windows created its process.
+- **nginx's master is where the most time goes.** Its worker, which serves ports 80 and 443, was created 25 s, 25.4 s and 17.7 s after the master. Started by hand, both start in the same second. With nginx's log at `notice` for one login (a temporary commit, reverted), the master wrote its first line ("using the "select" event method") 14 s after Windows created it, and made its worker 4 s after that.
+- **Not a fixed wait:** the time changes from one login to the next, and the CodeIntegrity, AppLocker and SmartScreen logs had no event in the gap; Defender logged only configuration changes, and Windows' own services (Software Protection) were still starting. nginx's log has whole seconds, so what the master waits for inside its 14 s is not known.
+- **A site could answer 42 to 53 s after the login:** 6 to 11 s until the logon task started the daemon, its start, then nginx's.
+- **`devid status` says nginx is running** as soon as its master exists, before port 80 answers, since nginx has no ready port in the supervisor. A follow-up can wait for the port before calling it running.
+- **A login probe** (a task at logon that polled port 80) started 64 s after the login, too late to see any of it; it was removed.
+
 ### What this changes
 
 - **Done in PR #203:**
@@ -343,7 +354,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
   - the helper's report pipe also open to an elevated administrator, and a reason left when it cannot report (done in W4's first step);
   - the databases stopped cleanly at sign-out and shutdown, through a hidden window that gets `WM_QUERYENDSESSION` and `WM_ENDSESSION` (done in W4's second step: the window waits up to 20 s for the daemon's stop; `windows-e2e` checks it, and a real database on the VM is still to check);
   - `devid status` says the daemon is down, and the doctor's `.test` fix names the daemon when it is down (done in W4's third step: `status` already said so, as `daemon_lifecycle` checks on the Windows runner, and the VM's check script had hidden it; the doctor's fix now says to start the daemon first);
-  - why nginx starts 27 s after the daemon at login.
+  - why nginx starts 27 s after the daemon at login (measured in PR #214: Windows' load after a login, not a step of Devid's; see "The start at a login").
 - **The owner's calls** (see D-066):
   - **Signing:** an Authenticode signature for `devid.exe` (for example Azure Trusted Signing or SignPath Foundation), and whether Devid also signs the PHP, nginx and Mailpit it ships, or the guide says that Smart App Control must be off. Smart App Control is on only after a clean install, and in evaluation mode it turns itself off on most developers' PCs.
   - **One Devid user per PC,** with `devid doctor` naming another user's Devid, or per-user CA names and ports.

@@ -14,7 +14,7 @@ use crate::{
     sites::{self, Mode, Site},
     supervisor::{ProcState, Spec, Supervisor},
     sys::{self, Listener, Stream},
-    webserver,
+    timing, webserver,
 };
 use serde_json::{Value, json};
 use std::{
@@ -179,6 +179,7 @@ impl State {
     /// Fails without changing anything if nginx rejects the new config.
     fn apply(&self, config: &Config) -> Result<(), String> {
         let mut sites = sites::resolve(config);
+        let stage = Instant::now();
         // D-037: a local port another program listens on is left out of the web server's config,
         // so it can never stop the web server and every other site with it. Ports the running server
         // already holds are its own.
@@ -195,6 +196,7 @@ impl State {
                 site.port = None;
             }
         }
+        timing::took("sites and their ports", stage);
         let installed = php::installed(&self.paths);
         // Static and proxy sites need no php-fpm (D-035).
         let versions: BTreeSet<&str> = sites
@@ -211,17 +213,21 @@ impl State {
 
         // Every site gets a certificate from the Devid CA (issued once, renewed before expiry, and
         // reissued once with its subdomains, D-065). A web server only reads it at a reload.
+        let stage = Instant::now();
         let mut reissued = false;
         for site in &sites {
             reissued |= ca::ensure_site_cert(&self.paths, &site.host)
                 .map_err(|e| format!("certificate for {}: {e}", site.host))?;
         }
+        timing::took("site certificates", stage);
 
         // Only the active server is wanted, so switching servers stops the old one (D-005).
         let server = config.server.as_str();
         let mut reload = None;
         if webserver::installed(&self.paths, server) {
+            let stage = Instant::now();
             let changed = webserver::write_config(&self.paths, server, config, &sites).map_err(|e| e.to_string())?;
+            timing::took(&format!("{server}'s config, checked"), stage);
             let running = matches!(self.supervisor.state().get(server), Some(ProcState::Running(_)));
             // Reload only a server that is already up; a fresh one reads the new config anyway.
             if (changed || reissued) && running {
@@ -251,7 +257,9 @@ impl State {
             let paused = self.paused.lock().unwrap();
             wanted.retain(|name, _| !paused.contains(name));
         }
+        let stage = Instant::now();
         self.supervisor.reconcile(&wanted);
+        timing::took("reconcile", stage);
         // php-fpm reads conf.d only when it starts, so one that already ran restarts.
         for name in ini_changed.iter().map(|v| php_service(v)) {
             if wanted.contains_key(&name) && matches!(states.get(&name), Some(ProcState::Running(_))) {
@@ -260,13 +268,15 @@ impl State {
         }
         // A just-started php-fpm needs a moment to create its socket, and Windows' PHP pool its
         // port; reloading nginx or replying before that gives the first request a 502.
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let stage = Instant::now();
+        let deadline = stage + std::time::Duration::from_secs(5);
         for name in wanted.keys().filter_map(|n| n.strip_prefix("php-")) {
             let sock = php::socket(&self.paths, name);
             while !sock.exists() && Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
+        timing::took("PHP's socket or port", stage);
         match reload {
             Some(webserver::Reload::Signal(sig)) => {
                 self.supervisor.signal(server, sig);
@@ -491,11 +501,13 @@ fn spawn_signal_thread(state: Arc<State>) {
 pub fn run(paths: Paths) -> io::Result<()> {
     // On Windows a daemon started without a console (the logon task, the app) prints to its log.
     let _ = sys::print_to_log_without_console(&paths.log_dir().join("daemon.log"));
+    timing::begin();
     // Before any other thread exists, so that only the signal thread gets them.
     sys::block_stop_signals();
     if let Err(e) = sys::contain_children() {
         eprintln!("devid: services may outlive the daemon: {e}");
     }
+    let stage = Instant::now();
     let mut config = Config::load_or_create(&paths.config())?;
     // D-042: projects added while the daemon was stopped.
     let moved = sites::spread_ports(&config.clone(), &mut config, ports::in_use);
@@ -503,13 +515,19 @@ pub fn run(paths: Paths) -> io::Result<()> {
         config.save(&paths.config())?;
         log_moved(moved);
     }
+    timing::took("config and ports", stage);
+    let stage = Instant::now();
     fs::create_dir_all(paths.run_dir())?;
     let listener = bind(&paths)?;
+    timing::took("socket", stage);
+    let stage = Instant::now();
     if ca::ensure_ca(&paths, &config.tld)? {
         eprintln!("devid: created the Devid CA at {}", ca::ca_cert(&paths).display());
     }
     ca::write_cacert(&paths)?;
+    timing::took("CA", stage);
 
+    let stage = Instant::now();
     let dns = match dns::spawn(config.dns_port, config.tld.clone()) {
         Ok(()) => format!("listening on 127.0.0.1:{}", config.dns_port),
         Err(e) => {
@@ -517,8 +535,13 @@ pub fn run(paths: Paths) -> io::Result<()> {
             format!("failed: {e}")
         }
     };
+    timing::took("DNS", stage);
     #[cfg(windows)]
-    listen_crl(&paths);
+    {
+        let stage = Instant::now();
+        listen_crl(&paths);
+        timing::took("CRL", stage);
+    }
     let commands = Commands::new(paths.clone());
     let state = Arc::new(State {
         dns,
@@ -554,16 +577,19 @@ pub fn run(paths: Paths) -> io::Result<()> {
         // D-031: nginx and php-fpm wait for `start all`; the daemon and DNS run as usual.
         *state.paused.lock().unwrap() = state.services();
     }
+    let stage = Instant::now();
     if let Err(e) = state.apply(&config) {
         // Keep the daemon reachable so `devid status` can show the problem.
         eprintln!("devid: {e}");
     }
+    timing::took("services", stage);
     // D-040: the commands a Devid-made restart (an update) interrupted run again; off the main
     // thread, since reading the login shell's environment can take a few seconds.
     let resuming = Arc::clone(&state);
     std::thread::spawn(move || resume_commands(&resuming));
     // D-054: sites on demand can wake from now on.
     sync_on_demand(&state);
+    timing::mark("the daemon answers");
 
     for stream in listener.incoming() {
         if state.stopping.load(Ordering::SeqCst) {
