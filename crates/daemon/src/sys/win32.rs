@@ -1720,9 +1720,12 @@ mod tests {
 
         let pipe = format!(r"\\.\pipe\devid-test-signal-{}", std::process::id());
         let wide_pipe = wide(&pipe);
+        // CallNamedPipe needs a message pipe, as PostgreSQL's signal pipe is.
+        let message = windows_sys::Win32::System::Pipes::PIPE_TYPE_MESSAGE
+            | windows_sys::Win32::System::Pipes::PIPE_READMODE_MESSAGE;
         // SAFETY: a NUL-terminated name; default security.
         let server = Handle(unsafe {
-            CreateNamedPipeW(wide_pipe.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 16, 16, 0, null())
+            CreateNamedPipeW(wide_pipe.as_ptr(), PIPE_ACCESS_DUPLEX, message | PIPE_WAIT, 1, 16, 16, 0, null())
         });
         assert_ne!(server.0, INVALID_HANDLE_VALUE);
         let raw = server.0 as usize;
