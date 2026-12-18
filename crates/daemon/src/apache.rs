@@ -345,6 +345,7 @@ pub fn spec(paths: &Paths) -> Spec {
         ready_port: None,
         ready_file: None,
         ready_in_pid_file: false,
+        restricted: false,
     }
 }
 

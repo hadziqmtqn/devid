@@ -62,6 +62,10 @@ pub struct Spec {
     /// service also counts as starting until `pid_file` names the child and says `ready` on its
     /// eighth line, which is what `pg_ctl -w` waits for.
     pub ready_in_pid_file: bool,
+    /// Windows: start it with a restricted token, as pg_ctl starts PostgreSQL, which refuses to run
+    /// with an administrator's token (`sys::start_restricted`). A daemon started from an elevated
+    /// terminal, or with UAC off as on CI's runner, has one. Unix starts every service alike.
+    pub restricted: bool,
 }
 
 impl Spec {
@@ -268,7 +272,7 @@ fn watch(name: &str, slot: &Slot) {
 
 /// Mark the service ready once its port answers, its ready file exists and its pid file says ready
 /// (each when the spec asks for it), unless it exits or is stopped first; then wait for it to exit.
-fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Child) -> io::Result<ExitStatus> {
+fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) -> io::Result<ExitStatus> {
     let spec = &slot.spec;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -290,21 +294,74 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Child) -> i
     child.wait()
 }
 
-fn start(spec: &Spec) -> io::Result<Child> {
+/// A started service: std's child, or on Windows one started with a restricted token.
+enum Running {
+    Child(Child),
+    #[cfg(windows)]
+    Restricted(sys::Process),
+}
+
+impl Running {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Child(child) => child.id(),
+            #[cfg(windows)]
+            Self::Restricted(process) => process.pid,
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Child(child) => child.try_wait(),
+            #[cfg(windows)]
+            Self::Restricted(process) => Ok(process.exit_code().map(exit_status)),
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        match self {
+            Self::Child(child) => child.wait(),
+            #[cfg(windows)]
+            Self::Restricted(process) => Ok(exit_status(process.wait())),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn exit_status(code: u32) -> ExitStatus {
+    std::os::windows::process::ExitStatusExt::from_raw(code)
+}
+
+fn start(spec: &Spec) -> io::Result<Running> {
+    let log = match &spec.log {
+        Some(log) => {
+            if let Some(dir) = log.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            Some(fs::OpenOptions::new().create(true).append(true).open(log)?)
+        }
+        None => None,
+    };
+    #[cfg(windows)]
+    {
+        if spec.restricted {
+            let output = match log {
+                Some(file) => file,
+                None => fs::OpenOptions::new().write(true).open("NUL")?,
+            };
+            return sys::start_restricted(&spec.program, &spec.args, &spec.env, &output).map(Running::Restricted);
+        }
+    }
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args).stdin(Stdio::null());
     for (key, value) in &spec.env {
         cmd.env(key, value);
     }
-    if let Some(log) = &spec.log {
-        if let Some(dir) = log.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let file = fs::OpenOptions::new().create(true).append(true).open(log)?;
+    if let Some(file) = log {
         cmd.stdout(file.try_clone()?).stderr(file);
     }
     sys::service_child(&mut cmd);
-    cmd.spawn()
+    cmd.spawn().map(Running::Child)
 }
 
 /// The pid on a pid file's first line.
@@ -446,7 +503,38 @@ mod tests {
             ready_port: None,
             ready_file: None,
             ready_in_pid_file: false,
+            restricted: false,
         }
+    }
+
+    /// On CI's runner, whose processes are an administrator's: a restricted service is not one, as
+    /// PostgreSQL needs, and any other service still is. `net session` needs an administrator.
+    #[cfg(windows)]
+    #[test]
+    fn a_restricted_service_runs_without_an_administrators_rights() {
+        if !sys::is_root() {
+            eprintln!("skipped: only as an administrator");
+            return;
+        }
+        let dir = temp_dir("restricted");
+        let rights = |restricted: bool| {
+            let log = dir.join(format!("{restricted}.log"));
+            let spec = Spec {
+                program: PathBuf::from(std::env::var_os("ComSpec").unwrap()),
+                args: ["/d", "/s", "/c", "net session >nul 2>&1 && echo admin || echo user"]
+                    .map(OsString::from)
+                    .to_vec(),
+                log: Some(log.clone()),
+                restricted,
+                ..service("")
+            };
+            let status = start(&spec).unwrap().wait().unwrap();
+            assert!(status.success(), "{status:?}");
+            fs::read_to_string(&log).unwrap().trim().to_string()
+        };
+        assert_eq!(rights(false), "admin");
+        assert_eq!(rights(true), "user");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
@@ -484,7 +572,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || tx.send(read_end.read_to_end(&mut Vec::new()).map_err(|e| e.to_string())));
         let eof = rx.recv_timeout(Duration::from_secs(5));
-        let _ = child.kill();
+        sys::signal(child.id() as i32, sys::SIGKILL);
         let _ = child.wait();
         assert!(matches!(eof, Ok(Ok(0))), "the service kept the daemon's pipe open: {eof:?}");
     }
