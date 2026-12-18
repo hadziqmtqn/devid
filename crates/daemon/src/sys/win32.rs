@@ -91,14 +91,14 @@ use windows_sys::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
-                CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
-                DeleteProcThreadAttributeList, EVENT_MODIFY_STATE, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-                GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-                OpenEventW, OpenProcess, OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-                QueryFullProcessImageNameW, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent,
-                SetProcessShutdownParameters, THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute,
-                WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW,
+                DETACHED_PROCESS, DeleteProcThreadAttributeList, EVENT_MODIFY_STATE, EXTENDED_STARTUPINFO_PRESENT,
+                GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+                LPPROC_THREAD_ATTRIBUTE_LIST, OpenEventW, OpenProcess, OpenProcessToken, OpenThread,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+                STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, SetProcessShutdownParameters, THREAD_SUSPEND_RESUME,
+                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -1057,7 +1057,10 @@ fn create_process(
         info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         [info.StartupInfo.hStdInput, info.StartupInfo.hStdOutput, info.StartupInfo.hStdError] = stdio;
         info.lpAttributeList = attributes;
-        let flags = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
+        // With a token, PostgreSQL: a console without a window, which its backends inherit
+        // (`Spec::console`). Without, php-cgi, which starts nothing: no console, no conhost.exe.
+        let console = if token.is_some() { CREATE_NO_WINDOW } else { DETACHED_PROCESS };
+        let flags = EXTENDED_STARTUPINFO_PRESENT | console | CREATE_UNICODE_ENVIRONMENT;
         let mut process = PROCESS_INFORMATION::default();
         // SAFETY: the strings end with NULs, the environment block with two, and every structure
         // and handle lives through the call.

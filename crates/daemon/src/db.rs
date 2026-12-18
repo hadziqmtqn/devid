@@ -439,6 +439,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         // PostgreSQL refuses an administrator's token on Windows; pg_ctl starts it with a
         // restricted one, and so does the supervisor (D-066).
         restricted: engine == Engine::Postgresql,
+        console: engine != Engine::Mongodb,
     }
 }
 

@@ -73,6 +73,12 @@ pub struct Spec {
     /// with an administrator's token (`sys::start_restricted`). A daemon started from an elevated
     /// terminal, or with UAC off as on CI's runner, has one. Unix starts every service alike.
     pub restricted: bool,
+    /// Windows: the service starts processes of its own (PostgreSQL's backends, MySQL's server
+    /// under its monitor, nginx's worker), so it gets a console without a window, which they share;
+    /// without one, each of them would open a console window of its own (on the VM, 2026-12-18).
+    /// The others start with no console, which spares them a `conhost.exe` (W1: 6.9 MB). A
+    /// restricted service always gets one. Unix ignores it.
+    pub console: bool,
 }
 
 impl Spec {
@@ -377,7 +383,7 @@ fn start(spec: &Spec) -> io::Result<Running> {
     if let Some(file) = log {
         cmd.stdout(file.try_clone()?).stderr(file);
     }
-    sys::service_child(&mut cmd);
+    sys::service_child(&mut cmd, spec.console);
     cmd.spawn().map(Running::Child)
 }
 
@@ -417,7 +423,7 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
         Some(StopCommand::Program(program, args)) => {
             let mut cmd = Command::new(program);
             cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            sys::service_child(&mut cmd);
+            sys::service_child(&mut cmd, false);
             thread::spawn(move || {
                 let _ = cmd.status();
             });
@@ -527,6 +533,7 @@ mod tests {
             ready_file: None,
             ready_in_pid_file: false,
             restricted: false,
+            console: false,
         }
     }
 
