@@ -1455,8 +1455,12 @@ unsafe extern "system" fn on_window_message(window: HWND, message: u32, wparam: 
         WM_ENDSESSION => {
             if wparam != 0 {
                 let logoff = (lparam as u32) & ENDSESSION_LOGOFF != 0;
+                crate::timing::stop_begins();
+                crate::timing::stop_mark(if logoff { "the session ends (sign-out)" } else { "the session ends" });
                 stop_event(if logoff { CTRL_LOGOFF_EVENT } else { CTRL_SHUTDOWN_EVENT });
-                wait_stopped(SESSION_STOP_WAIT);
+                if !wait_stopped(SESSION_STOP_WAIT) {
+                    crate::timing::stop_mark("Windows goes on before the stop is done");
+                }
             }
             // SAFETY: as above; the session goes on when `wparam` is 0.
             unsafe { ShutdownBlockReasonDestroy(window) };

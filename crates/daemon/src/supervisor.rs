@@ -227,8 +227,20 @@ impl Supervisor {
         slots.get(name).is_some_and(|s| !s.failed.load(Ordering::SeqCst) && s.pid.load(Ordering::SeqCst) != 0)
     }
 
+    /// Every service, as the daemon stops: all at once, each with a line in the log for how long
+    /// it took (`timing::stop_took`).
     pub fn stop_all(&self) {
-        self.reconcile(&BTreeMap::new());
+        let _changing = self.changes.lock().unwrap();
+        let slots = std::mem::take(&mut *self.slots.lock().unwrap());
+        thread::scope(|scope| {
+            for (name, slot) in &slots {
+                scope.spawn(move || {
+                    let since = Instant::now();
+                    stop_slot(slot);
+                    crate::timing::stop_took(&format!("{name} stopped"), since);
+                });
+            }
+        });
     }
 }
 
@@ -302,11 +314,14 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) ->
         if slot.stop.load(Ordering::SeqCst) {
             break;
         }
+        // The port last: each connection costs PostgreSQL a backend, which on Windows is a new
+        // process with a console of its own. While it started up (19 s on the VM) a check of the
+        // port every 100 ms left about 70 of them waiting at once (2026-12-18).
         if spec.ready_file.as_ref().is_none_or(|f| f.exists())
+            && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
             && spec
                 .ready_port
                 .is_none_or(|port| spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port))
-            && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
         {
             slot.ready.store(true, Ordering::SeqCst);
             crate::timing::took(&format!("{name} ready"), spawned);
