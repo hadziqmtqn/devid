@@ -423,6 +423,11 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
             });
         }
         Some(StopCommand::Database { home, engine, series, port }) => {
+            // Without a new process first: at a sign-out, mysqladmin and pg_ctl never reached
+            // the databases before Windows ended them.
+            if crate::db::Admin::signal_shutdown(engine, pid as u32).is_ok() {
+                return;
+            }
             thread::spawn(move || {
                 let paths = crate::paths::Paths { home };
                 let _ = crate::db::Admin::new(&paths, engine, &series, port).shutdown();

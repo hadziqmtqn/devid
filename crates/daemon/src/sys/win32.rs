@@ -81,7 +81,7 @@ use windows_sys::{
             },
             LibraryLoader::GetModuleHandleW,
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+                CallNamedPipeW, ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Registry::{
@@ -92,12 +92,13 @@ use windows_sys::{
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
-                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-                INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-                OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessShutdownParameters,
-                THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+                DeleteProcThreadAttributeList, EVENT_MODIFY_STATE, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+                GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+                OpenEventW, OpenProcess, OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent,
+                SetProcessShutdownParameters, THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute,
+                WaitForSingleObject,
             },
         },
     },
@@ -1536,6 +1537,45 @@ fn end_before_children() -> io::Result<()> {
     Ok(())
 }
 
+/// Sets the named event `name`, looked up in this session's namespace as the program that made it.
+pub fn set_named_event(name: &str) -> io::Result<()> {
+    let wide_name = wide(name);
+    // SAFETY: a NUL-terminated name; the handle is closed when dropped.
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide_name.as_ptr()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let event = Handle(event);
+    // SAFETY: an event handle opened with EVENT_MODIFY_STATE.
+    if unsafe { SetEvent(event.0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Writes `byte` to the named pipe `name` and reads one byte back, waiting up to a second for it.
+pub fn call_pipe(name: &str, byte: u8) -> io::Result<()> {
+    let wide_name = wide(name);
+    let mut answer = 0u8;
+    let mut read = 0u32;
+    // SAFETY: a NUL-terminated name and one-byte buffers that outlive the call.
+    let ok = unsafe {
+        CallNamedPipeW(
+            wide_name.as_ptr(),
+            (&byte as *const u8).cast(),
+            1,
+            (&mut answer as *mut u8).cast(),
+            1,
+            &mut read,
+            1000,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Sends the console's stop events, and the session's end, to `wait_stop_event` from now on.
 pub fn catch_stop_events() {
     let handler: unsafe extern "system" fn(u32) -> BOOL = on_console_event;
@@ -1663,6 +1703,45 @@ pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    /// A database's stop without a new process: the named event MySQL waits on is set, and a pipe
+    /// that answers as PostgreSQL's signal pipe gets the byte.
+    #[test]
+    fn a_database_is_asked_to_stop_without_a_process() {
+        let name = format!("devid-test-{}_shutdown", std::process::id());
+        let wide_name = wide(&name);
+        // SAFETY: a NUL-terminated name; auto-reset, not set.
+        let event = Handle(unsafe { CreateEventW(null(), 0, 0, wide_name.as_ptr()) });
+        assert!(!event.0.is_null());
+        set_named_event(&name).unwrap();
+        // SAFETY: our own event handle.
+        assert_eq!(unsafe { WaitForSingleObject(event.0, 0) }, 0, "the event is set");
+        assert!(set_named_event("devid-test-no-such-event").is_err());
+
+        let pipe = format!(r"\\.\pipe\devid-test-signal-{}", std::process::id());
+        let wide_pipe = wide(&pipe);
+        // SAFETY: a NUL-terminated name; default security.
+        let server = Handle(unsafe {
+            CreateNamedPipeW(wide_pipe.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 16, 16, 0, null())
+        });
+        assert_ne!(server.0, INVALID_HANDLE_VALUE);
+        let raw = server.0 as usize;
+        let reader = std::thread::spawn(move || {
+            let server = raw as HANDLE;
+            // SAFETY: the pipe above, kept open by the test until this thread is joined.
+            unsafe { ConnectNamedPipe(server, null_mut()) };
+            let mut got = 0u8;
+            let mut n = 0u32;
+            // SAFETY: as above, with a one-byte buffer.
+            unsafe { ReadFile(server, (&mut got as *mut u8).cast(), 1, &mut n, null_mut()) };
+            // SAFETY: as above.
+            unsafe { WriteFile(server, (&got as *const u8).cast(), 1, &mut n, null_mut()) };
+            got
+        });
+        call_pipe(&pipe, 2).unwrap();
+        assert_eq!(reader.join().unwrap(), 2, "the fast-shutdown byte, as pg_ctl sends it");
+        assert!(call_pipe(r"\\.\pipe\devid-test-no-such-pipe", 2).is_err());
+    }
 
     /// The daemon hears of a session's end before php-cgi and the databases, which keep the
     /// default shutdown level.

@@ -63,6 +63,25 @@ pub fn signal(pid: i32, sig: Signal) {
     }
 }
 
+/// Windows: sets the named event `name` in this session, as a database's own stop asks (MySQL's
+/// `mysqld<pid>_shutdown`), without starting a process. Elsewhere it is not supported.
+pub fn set_named_event(name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return win32::set_named_event(name);
+    #[cfg(not(windows))]
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("no named event {name} here")))
+}
+
+/// Windows: writes `byte` to the named pipe `name` and reads its one-byte answer, as `pg_ctl`
+/// signals PostgreSQL through `\\.\pipe\pgsignal_<pid>`, without starting a process. Elsewhere it
+/// is not supported.
+pub fn call_pipe(name: &str, byte: u8) -> io::Result<()> {
+    #[cfg(windows)]
+    return win32::call_pipe(name, byte);
+    #[cfg(not(windows))]
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("no pipe {name} {byte} here")))
+}
+
 /// Whether process `pid` exists.
 #[cfg(unix)]
 pub fn alive(pid: i32) -> bool {
