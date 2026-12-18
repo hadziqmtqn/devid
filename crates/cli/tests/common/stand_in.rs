@@ -235,6 +235,31 @@ fn php_cgi(_args: &[String]) {
     panic!("php-cgi stands in on Windows only")
 }
 
+/// Listens on the HTTP port in `<DEVID_HOME>/config.toml` on a thread of its own, as a web server
+/// opens its ports, once `<DEVID_HOME>/web.hold` is gone (tests/common's `WEB_HOLD`).
+fn serve_http() {
+    let config = fs::read_to_string(home().join("config.toml")).expect("config.toml");
+    let port: u16 = config
+        .lines()
+        .find_map(|l| l.strip_prefix("http_port = "))
+        .and_then(|p| p.trim().parse().ok())
+        .expect("an http_port line");
+    thread::spawn(move || {
+        while home().join("web.hold").exists() {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => break listener,
+                Err(_) => thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        for conn in listener.incoming() {
+            drop(conn);
+        }
+    });
+}
+
 /// `-v` (nginx/`version`, else nginx/fake), `-t` (refusing a config that names reject.test),
 /// `-s quit|reload` to the running nginx, and running, where a reload appends a line to
 /// `<DEVID_HOME>/reloads`.
@@ -259,6 +284,7 @@ fn nginx(version: &str, args: &[String]) {
     let _ = fs::remove_file(&control);
     let pid_file = home().join("nginx.stand-in-pid");
     fs::write(pid_file, std::process::id().to_string()).expect("pid");
+    serve_http();
     loop {
         if let Ok(signal) = fs::read_to_string(&control) {
             let _ = fs::remove_file(&control);
@@ -285,7 +311,10 @@ fn caddy(args: &[String]) {
                 exit(1)
             }
         }
-        _ => run("caddy"),
+        _ => {
+            serve_http();
+            run("caddy")
+        }
     }
 }
 
@@ -293,7 +322,10 @@ fn httpd(args: &[String]) {
     match args.first().map(String::as_str) {
         Some("-v") => println!("Server version: Apache/2.4.99 (Win64)"),
         Some("-t") => {}
-        _ => run("httpd"),
+        _ => {
+            serve_http();
+            run("httpd")
+        }
     }
 }
 

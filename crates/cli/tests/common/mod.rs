@@ -156,9 +156,39 @@ pub fn pid_of(home: &Path, role: &str) -> Option<u64> {
     alive(pid).then_some(pid)
 }
 
+/// While this file is in a Devid home, its fake web server runs without listening on the HTTP
+/// port, as nginx on Windows can for 15 to 25 s after a login (Phase 17).
+pub const WEB_HOLD: &str = "web.hold";
+
+/// What a fake web server runs once it starts: it writes its pid to
+/// `$DEVID_HOME/<role>.stand-in-pid`, appends "reload" to `reloads` on the signal `reload` (HUP,
+/// USR1), exits on SIGQUIT or SIGTERM, and listens on the HTTP port in config.toml unless
+/// `WEB_HOLD` is there, as the real one opens its ports.
+#[cfg(unix)]
+fn serve_http(role: &str, reload: Option<(&str, &Path)>) -> String {
+    let (signal, reloads) = reload.map_or((String::new(), String::new()), |(s, p)| (s.into(), p.display().to_string()));
+    format!(
+        r#"port=$(sed -n 's/^http_port = //p' "$DEVID_HOME/config.toml")
+exec perl -MIO::Socket::INET -e '
+my ($port, $pidfile, $signal, $reloads, $hold) = @ARGV;
+$SIG{{QUIT}} = $SIG{{TERM}} = sub {{ exit 0 }};
+$SIG{{$signal}} = sub {{ open(my $r, ">>", $reloads) or die; print $r "reload
+"; close $r }} if $signal;
+open(my $p, ">", $pidfile) or die; print $p "$$
+"; close $p;
+select(undef, undef, undef, 0.05) while -e $hold;
+my $s;
+select(undef, undef, undef, 0.1)
+    until $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1);
+while (1) {{ my $c = $s->accept; close $c if $c; }}
+' "$port" "$DEVID_HOME/{role}.stand-in-pid" "{signal}" "{reloads}" "$DEVID_HOME/{WEB_HOLD}"
+"#
+    )
+}
+
 /// A fake nginx: `-v` prints a version, `-t` rejects configs that mention `reject.test`, and a
 /// running instance appends "reload" to `<home>/reloads` on a reload: SIGHUP on Unix, `nginx -s
-/// reload` on Windows, which also takes `-s quit`.
+/// reload` on Windows, which also takes `-s quit`. It listens on the HTTP port (`WEB_HOLD`).
 #[cfg(unix)]
 pub fn fake_nginx(root: &Path, home: &Path) -> PathBuf {
     let path = root.join("fake-nginx");
@@ -169,11 +199,8 @@ pub fn fake_nginx(root: &Path, home: &Path) -> PathBuf {
            *-t*) conf=$(echo \"$*\" | sed 's/.*-c //; s/ .*//'); \
                  if grep -q reject.test \"$conf\"; then echo 'emerg: fake rejection' >&2; exit 1; fi; exit 0 ;;\n\
          esac\n\
-         echo $$ > \"$DEVID_HOME/nginx.stand-in-pid\"\n\
-         trap 'echo reload >> {reloads}' HUP\n\
-         trap 'exit 0' QUIT TERM\n\
-         while :; do sleep 0.1; done\n",
-        reloads = home.join("reloads").display()
+         {}",
+        serve_http("nginx", Some(("HUP", &home.join("reloads"))))
     );
     script(&path, &body);
     path
@@ -193,13 +220,26 @@ pub struct Daemon {
     child: std::process::Child,
 }
 
-/// Ports for test daemons: never the real ones (8088/8443/53535), so a Devid running on this Mac
-/// (or its pf redirect) cannot interfere.
-pub const TEST_HTTP_PORT: u16 = 18088;
+/// The HTTPS port of test daemons: never the real one (8443), so a Devid running on this Mac (or
+/// its pf redirect) cannot interfere. Nothing listens on it in tests.
 pub const TEST_HTTPS_PORT: u16 = 18443;
 
 pub fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The web server lines of a test daemon's config.toml. Each daemon gets an HTTP port of its own,
+/// since the fake web servers listen on it (the daemon calls a web server running only once it
+/// answers there) and tests run side by side.
+pub fn test_ports() -> String {
+    let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    format!("http_port = {http}\nhttps_port = {TEST_HTTPS_PORT}\n")
+}
+
+/// The HTTP port in `home`'s config.toml.
+pub fn http_port(home: &Path) -> u16 {
+    let config = fs::read_to_string(home.join("config.toml")).unwrap();
+    config.lines().find_map(|l| l.strip_prefix("http_port = ")).expect("an http_port line").trim().parse().unwrap()
 }
 
 pub fn start_daemon(home: &Path) -> Daemon {
@@ -214,10 +254,7 @@ pub fn start_daemon_env(home: &Path, env: &[(&str, &str)]) -> Daemon {
         fs::write(
             &config,
             // No automatic update checks (D-028): tests never reach the network on their own.
-            format!(
-                "http_port = {TEST_HTTP_PORT}\nhttps_port = {TEST_HTTPS_PORT}\ndns_port = {}\nupdate_check_minutes = 0\n",
-                free_udp_port()
-            ),
+            format!("{}dns_port = {}\nupdate_check_minutes = 0\n", test_ports(), free_udp_port()),
         )
         .unwrap();
     }
@@ -278,19 +315,21 @@ pub fn temp_root(name: &str) -> PathBuf {
 }
 
 /// A fake Caddy: `version` says v2, `validate` rejects configs mentioning `reject.test`, and a
-/// running instance exits on SIGTERM (Caddy reloads by restart, so no reload signal).
+/// running instance exits on SIGTERM (Caddy reloads by restart, so no reload signal). It listens on
+/// the HTTP port (`WEB_HOLD`).
 #[cfg(unix)]
 pub fn fake_caddy(root: &Path) -> PathBuf {
     let path = root.join("fake-caddy");
-    let body = "#!/bin/sh\n\
+    let body = format!(
+        "#!/bin/sh\n\
          case \"$1\" in\n\
            version) echo 'v2.99.0 fake'; exit 0 ;;\n\
-           validate) grep -q reject.test \"$5\" && { echo 'Error: fake rejection' >&2; exit 1; }; exit 0 ;;\n\
+           validate) grep -q reject.test \"$5\" && {{ echo 'Error: fake rejection' >&2; exit 1; }}; exit 0 ;;\n\
          esac\n\
-         echo $$ > \"$DEVID_HOME/caddy.stand-in-pid\"\n\
-         trap 'exit 0' TERM\n\
-         while :; do sleep 0.1; done\n";
-    script(&path, body);
+         {}",
+        serve_http("caddy", None)
+    );
+    script(&path, &body);
     path
 }
 
@@ -302,7 +341,8 @@ pub fn fake_caddy(root: &Path) -> PathBuf {
 }
 
 /// A fake httpd: `-v` says Apache/2.4, `-t` accepts, a running instance appends "reload" to
-/// `<home>/apache-reloads` on SIGUSR1 (graceful restart) and exits on SIGTERM.
+/// `<home>/apache-reloads` on SIGUSR1 (graceful restart), exits on SIGTERM and listens on the HTTP
+/// port (`WEB_HOLD`).
 #[cfg(unix)]
 pub fn fake_httpd(root: &Path, home: &Path) -> PathBuf {
     let path = root.join("fake-httpd");
@@ -312,10 +352,8 @@ pub fn fake_httpd(root: &Path, home: &Path) -> PathBuf {
            -v) echo 'Server version: Apache/2.4.99 (Unix)'; exit 0 ;;\n\
            -t) exit 0 ;;\n\
          esac\n\
-         trap 'echo reload >> {reloads}' USR1\n\
-         trap 'exit 0' TERM\n\
-         while :; do sleep 0.1; done\n",
-        reloads = home.join("apache-reloads").display()
+         {}",
+        serve_http("httpd", Some(("USR1", &home.join("apache-reloads"))))
     );
     script(&path, &body);
     path

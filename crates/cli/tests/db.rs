@@ -217,8 +217,9 @@ fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 3], [(Stri
     fs::write(
         home.join("config.toml"),
         format!(
-            "http_port = {TEST_HTTP_PORT}\nhttps_port = {TEST_HTTPS_PORT}\ndns_port = {}\nupdate_check_minutes = 0\n\
+            "{}dns_port = {}\nupdate_check_minutes = 0\n\
              [databases.mysql]\nport = {}\n[databases.postgresql]\nport = {}\n[databases.mongodb]\nport = {}\n",
+            test_ports(),
             free_udp_port(),
             ports[0],
             ports[1],
@@ -245,8 +246,9 @@ fn databases_install_start_stop_and_come_back() {
     fs::write(
         home.join("config.toml"),
         format!(
-            "http_port = {TEST_HTTP_PORT}\nhttps_port = {TEST_HTTPS_PORT}\ndns_port = {}\nupdate_check_minutes = 0\n\
+            "{}dns_port = {}\nupdate_check_minutes = 0\n\
              [databases.mysql]\nport = {my}\n[databases.postgresql]\nport = {pg}\n[databases.mongodb]\nport = {mongo}\n",
+            test_ports(),
             free_udp_port()
         ),
     )

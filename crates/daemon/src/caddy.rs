@@ -282,6 +282,7 @@ pub fn spec(paths: &Paths) -> Spec {
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,
+        ready_redirect: None,
         ready_file: None,
         ready_in_pid_file: false,
         restricted: false,

@@ -184,7 +184,7 @@ impl State {
         // so it can never stop the web server and every other site with it. Ports the running server
         // already holds are its own.
         let states = self.supervisor.state();
-        let serving = webserver::SERVERS.iter().any(|s| matches!(states.get(*s), Some(ProcState::Running(_))));
+        let serving = webserver::SERVERS.iter().any(|s| self.supervisor.spawned(s));
         let own = if serving { self.own_ports.lock().unwrap().clone() } else { BTreeSet::new() };
         let mut busy = BTreeMap::new();
         for site in &mut sites {
@@ -228,12 +228,13 @@ impl State {
             let stage = Instant::now();
             let changed = webserver::write_config(&self.paths, server, config, &sites).map_err(|e| e.to_string())?;
             timing::took(&format!("{server}'s config, checked"), stage);
-            let running = matches!(self.supervisor.state().get(server), Some(ProcState::Running(_)));
-            // Reload only a server that is already up; a fresh one reads the new config anyway.
-            if (changed || reissued) && running {
+            // Reload only a server that already runs, ready or not; a fresh one reads the new
+            // config anyway.
+            if (changed || reissued) && self.supervisor.spawned(server) {
                 reload = Some(webserver::reload(&self.paths, server));
             }
-            wanted.insert(server.into(), webserver::spec(&self.paths, server));
+            let redirected = standard_ports(config, &self.paths);
+            wanted.insert(server.into(), webserver::spec(&self.paths, server, config.http_port, redirected));
         }
         // Mail (D-049): Mailpit while it is on, and PHP's mail() into it.
         let mail_on = config.mail.enabled && mail::installed(&self.paths);

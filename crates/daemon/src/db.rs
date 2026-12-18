@@ -430,6 +430,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         stop_timeout: STOP_TIMEOUT,
         log: Some(log),
         ready_port: Some(port),
+        ready_redirect: None,
         // Its own socket shows that the server on the port is Devid's (D1: DBngin's MySQL could
         // hold a port), when the path fits.
         ready_file: sockets.then_some(sock),
