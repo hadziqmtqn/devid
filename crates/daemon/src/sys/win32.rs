@@ -93,11 +93,12 @@ use windows_sys::{
             Threading::{
                 CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-                INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-                OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
-                UpdateProcThreadAttribute, WaitForSingleObject,
+                GetProcessShutdownParameters, INFINITE, InitializeProcThreadAttributeList,
+                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken, OpenThread,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+                STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessShutdownParameters, THREAD_SUSPEND_RESUME,
+                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -1519,11 +1520,31 @@ fn dispatch_messages() {
     }
 }
 
+/// The daemon's shutdown level: the top of the range for applications that end first (0x300 to
+/// 0x3FF). At a sign-out or shutdown Windows goes through a session's processes from the highest
+/// level down, and ends a process without a window or a console when its turn comes. php-cgi,
+/// MySQL and PostgreSQL keep the default 0x280, so at the same level as the daemon they could be
+/// ended before its hidden window heard of the session's end (on the VM, 2026-12-18: the databases
+/// never logged a shutdown). Above them, the daemon stops them first.
+const SHUTDOWN_LEVEL: u32 = 0x3FF;
+
+/// Asks Windows to tell this process of a session's end before the processes it starts.
+fn end_before_children() -> io::Result<()> {
+    // SAFETY: plain values; no flags.
+    if unsafe { SetProcessShutdownParameters(SHUTDOWN_LEVEL, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Sends the console's stop events, and the session's end, to `wait_stop_event` from now on.
 pub fn catch_stop_events() {
     let handler: unsafe extern "system" fn(u32) -> BOOL = on_console_event;
     // SAFETY: the handler is a plain function that lives as long as the process.
     unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+    if let Err(e) = end_before_children() {
+        eprintln!("devid: Windows may end the databases before the daemon at sign-out: {e}");
+    }
     std::thread::spawn(|| match open_session_window() {
         Ok(_) => dispatch_messages(),
         Err(e) => eprintln!("devid: the databases may not stop cleanly at sign-out: {e}"),
@@ -1643,6 +1664,18 @@ pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    /// The daemon hears of a session's end before php-cgi and the databases, which keep the
+    /// default shutdown level.
+    #[test]
+    fn the_daemon_ends_before_its_children() {
+        end_before_children().unwrap();
+        let (mut level, mut flags) = (0u32, 0u32);
+        // SAFETY: two valid out values.
+        assert_ne!(unsafe { GetProcessShutdownParameters(&mut level, &mut flags) }, 0);
+        assert_eq!((level, flags), (SHUTDOWN_LEVEL, 0));
+        assert!(level > 0x280, "above the default of the processes it starts");
+    }
 
     /// Sign-out reaches the hidden window: it asks for the stop as a log-off, and Windows may end
     /// the process only once the daemon says it has stopped. The only test that uses the process's
