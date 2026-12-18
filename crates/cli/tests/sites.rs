@@ -65,7 +65,7 @@ fn park_link_isolate_and_nginx() {
     let full = request_json(&home, r#"{"cmd":"sites"}"#);
     assert_eq!(full["parked"], serde_json::json!([s(&projects)]), "sites reply lists parked folders (TUI unpark)");
     assert_eq!(site(&sites, "blog")["url"], format!("https://blog.test:{TEST_HTTPS_PORT}"));
-    assert_eq!(site(&sites, "blog")["http_url"], format!("http://blog.test:{TEST_HTTP_PORT}"));
+    assert_eq!(site(&sites, "blog")["http_url"], format!("http://blog.test:{}", http_port(&home)));
     // Every site has a certificate from the Devid CA, and PHP trusts that CA.
     for host in ["blog.test", "api.test", "shop.test"] {
         assert!(home.join(format!("certs/{host}.crt")).exists(), "{host} certificate");
@@ -220,7 +220,7 @@ fn app_types_and_overrides() {
     assert!(text.contains("type:     Vite (detected)") && text.contains("serve as: proxy to localhost:5173"), "{text}");
 
     // Validation.
-    let port = TEST_HTTP_PORT.to_string();
+    let port = http_port(&home).to_string();
     assert!(
         stderr(&devid(&home, &["app", "set", "web", "--upstream", &port])).contains("cannot be a dev server's port")
     );
@@ -285,7 +285,7 @@ fn local_port() {
     let p = picked.to_string();
     assert!(stderr(&devid(&home, &["app", "port", "shop", &p])).contains("blog.test already uses port"));
     assert!(stderr(&devid(&home, &["app", "port", "shop", "80"])).contains("needs root"));
-    let own = TEST_HTTP_PORT.to_string();
+    let own = http_port(&home).to_string();
     assert!(stderr(&devid(&home, &["app", "port", "shop", &own])).contains("Devid's own ports"));
     assert!(stderr(&devid(&home, &["app", "port", "blog", "5173"])).contains("dev server port of web.test"));
     assert!(stderr(&devid(&home, &["app", "port", "web", "5173"])).contains("this site's own dev server port"));

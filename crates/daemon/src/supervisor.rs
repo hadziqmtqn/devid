@@ -51,8 +51,15 @@ pub struct Spec {
     /// A file for what the service prints; None leaves it in the daemon's log (the services before
     /// the databases write logs of their own).
     pub log: Option<PathBuf>,
-    /// The service counts as starting until this port on 127.0.0.1 answers (D-061: a database).
+    /// The service counts as starting until this port on 127.0.0.1 answers: a database's (D-061),
+    /// or the web server's HTTP port, which nginx on Windows can take 15 to 25 s to open after a
+    /// login (Phase 17).
     pub ready_port: Option<u16>,
+    /// A port that a redirect forwards to `ready_port` (pf's or nftables' 80); an answer there
+    /// counts too. On macOS new direct connections to pf's redirect target can hang while port 80
+    /// answers (seen 2026-11-09 and again on 2026-12-17), and with pf off on loopback (D-047) the
+    /// target answers instead.
+    pub ready_redirect: Option<u16>,
     /// A file the service creates once it takes connections (a database's socket), so another
     /// program on `ready_port` never counts as this service. Removed before each start, so a file
     /// left by a crash does not count either.
@@ -202,6 +209,14 @@ impl Supervisor {
             .collect()
     }
 
+    /// Whether `name` has a process, ready or not. A web server that still starts may already
+    /// have read its config and hold its ports, so a config change reloads it and its ports count
+    /// as its own.
+    pub fn spawned(&self, name: &str) -> bool {
+        let slots = self.slots.lock().unwrap();
+        slots.get(name).is_some_and(|s| !s.failed.load(Ordering::SeqCst) && s.pid.load(Ordering::SeqCst) != 0)
+    }
+
     pub fn stop_all(&self) {
         self.reconcile(&BTreeMap::new());
     }
@@ -276,7 +291,9 @@ fn wait_ready(slot: &Slot, child: &mut Child) -> io::Result<ExitStatus> {
             break;
         }
         if spec.ready_file.as_ref().is_none_or(|f| f.exists())
-            && spec.ready_port.is_none_or(crate::ports::in_use)
+            && spec
+                .ready_port
+                .is_none_or(|port| spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port))
             && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
         {
             slot.ready.store(true, Ordering::SeqCst);
@@ -441,6 +458,7 @@ mod tests {
             stop_timeout: STOP_TIMEOUT,
             log: None,
             ready_port: None,
+            ready_redirect: None,
             ready_file: None,
             ready_in_pid_file: false,
         }
@@ -539,6 +557,29 @@ mod tests {
         drop(listener);
         assert!(sup.state().is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The web server counts as starting until its HTTP port answers, or the port a redirect
+    /// forwards to it (pf's 80 on macOS, where a direct connection to the target can hang); its
+    /// process counts as spawned all along, so a config change reloads it meanwhile.
+    #[test]
+    fn a_web_server_is_ready_once_its_port_or_the_redirect_answers() {
+        let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (http, redirect) = (free(), free());
+        let mut spec = service("exec sleep 30");
+        spec.ready_port = Some(http);
+        spec.ready_redirect = Some(redirect);
+        let sup = Supervisor::new();
+        sup.reconcile(&BTreeMap::from([("nginx".to_string(), spec)]));
+        wait_until("spawned", || sup.spawned("nginx"));
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(sup.state()["nginx"], ProcState::Starting, "neither port answers yet");
+        assert!(!sup.spawned("apache"), "not a service here");
+        let listener = TcpListener::bind(("127.0.0.1", redirect)).unwrap();
+        wait_until("running through the redirect", || matches!(sup.state()["nginx"], ProcState::Running(_)));
+        sup.stop_all();
+        drop(listener);
+        assert!(!sup.spawned("nginx"));
     }
 
     /// PostgreSQL answers on its port while it still starts up and turns connections away; it

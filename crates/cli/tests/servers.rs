@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{fs, path::Path, thread::sleep, time::Duration};
 
 fn server(home: &Path) -> (String, String) {
     let s = json(home, &["status", "--json"]);
@@ -84,6 +84,33 @@ fn switch_between_nginx_caddy_and_apache() {
     assert!(listing.contains("* nginx") && listing.contains("caddy"), "{listing}");
     assert_eq!(listing.contains("apache"), apache, "Linux and Windows list only the servers they run: {listing}");
 
+    daemon.stop();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Phase 17: nginx on Windows can run for 15 to 25 s after a login before it opens its ports. The
+/// web server counts as starting until its HTTP port answers, and a site change meanwhile still
+/// reloads it.
+#[test]
+fn a_web_server_counts_as_starting_until_its_port_answers() {
+    let root = temp_root("devid-ready-it");
+    let home = root.join("home");
+    fs::create_dir_all(root.join("blog")).unwrap();
+    let nginx = fake_nginx(&root, &home);
+    let manifest = file_url(&root.join("no-release").join("manifest.json"));
+    let daemon = start_daemon_env(&home, &[("DEVID_MANIFEST_URL", &manifest)]);
+
+    fs::write(home.join(WEB_HOLD), "").unwrap();
+    assert!(devid(&home, &["server", "install", "nginx", "--from", nginx.to_str().unwrap()]).status.success());
+    wait_for("nginx spawned", || pid_of(&home, "nginx").is_some());
+    sleep(Duration::from_millis(500));
+    assert_eq!(server(&home), ("nginx".into(), "starting".into()), "its port does not answer yet");
+    assert!(devid(&home, &["link", "--path", root.join("blog").to_str().unwrap()]).status.success());
+    wait_for("a reload while it starts", || home.join("reloads").exists());
+    assert_eq!(server(&home).1, "starting");
+
+    fs::remove_file(home.join(WEB_HOLD)).unwrap();
+    wait_for("nginx running", || server(&home) == ("nginx".into(), "running".into()));
     daemon.stop();
     fs::remove_dir_all(&root).unwrap();
 }

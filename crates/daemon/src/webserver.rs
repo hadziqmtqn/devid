@@ -59,12 +59,18 @@ pub fn write_config(paths: &Paths, name: &str, config: &Config, sites: &[Site]) 
     }
 }
 
-pub fn spec(paths: &Paths, name: &str) -> Spec {
-    match name {
+/// How to run `name`. It counts as starting until its HTTP port answers, or port 80 when the
+/// redirect (`redirected`: pf, or nftables on Linux) forwards that to it: nginx on Windows can take
+/// 15 to 25 s after a login to open its ports while its process already runs (Phase 17).
+pub fn spec(paths: &Paths, name: &str, http_port: u16, redirected: bool) -> Spec {
+    let mut spec = match name {
         "caddy" => caddy::spec(paths),
         "apache" => apache::spec(paths),
         _ => nginx::spec(paths),
-    }
+    };
+    spec.ready_port = Some(http_port);
+    spec.ready_redirect = (redirected && http_port != 80).then_some(80);
+    spec
 }
 
 pub fn reload(paths: &Paths, name: &str) -> Reload {
@@ -180,6 +186,22 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    /// Each web server counts as starting until its own HTTP port answers, or port 80 when the
+    /// redirect forwards it there; with no redirect, or on port 80 itself (Windows), only that port.
+    #[test]
+    fn a_web_server_waits_for_its_http_port() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let ready = |name, port, redirected| {
+            let s = spec(&paths, name, port, redirected);
+            (s.ready_port, s.ready_redirect)
+        };
+        for name in SERVERS {
+            assert_eq!(ready(name, 8088, true), (Some(8088), Some(80)), "{name}");
+            assert_eq!(ready(name, 18088, false), (Some(18088), None), "{name}");
+        }
+        assert_eq!(ready("nginx", 80, true), (Some(80), None), "Windows' nginx listens on 80 itself");
+    }
 
     /// A one-request HTTP server on a free port that replies 404 with `body`.
     fn serve(body: &'static str) -> u16 {

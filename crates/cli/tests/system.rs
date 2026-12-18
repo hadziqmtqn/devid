@@ -29,11 +29,7 @@ fn dns_and_helper_without_root() {
     let home = root.join("home");
     let port = free_udp_port();
     fs::create_dir_all(&home).unwrap();
-    fs::write(
-        home.join("config.toml"),
-        format!("dns_port = {port}\nhttp_port = {TEST_HTTP_PORT}\nhttps_port = {TEST_HTTPS_PORT}\n"),
-    )
-    .unwrap();
+    fs::write(home.join("config.toml"), format!("dns_port = {port}\n{}", test_ports())).unwrap();
 
     // Before the daemon ever ran there is no CA, and the dry runs still show their plans (0.19
     // stopped with "no Devid CA yet", Phase 13 A1). A HOME of the test's own, though nothing is written.

@@ -45,11 +45,13 @@ fn publish(rel: &Path, tag: &str, mailpit: Value) {
     fs::write(rel.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
 }
 
-/// An SMTP port whose next port is free too, so the test never meets a Mail running on this Mac.
-fn free_pair() -> u16 {
+/// An SMTP port whose next port is free too, so the test never meets a Mail running on this Mac,
+/// and neither is a port in `config` (`test_ports`: free ports come one after another on macOS).
+fn free_pair(config: &str) -> u16 {
     loop {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        if port < u16::MAX && TcpListener::bind(("127.0.0.1", port + 1)).is_ok() {
+        let taken = |p: u16| config.contains(&format!(" = {p}\n"));
+        if port < u16::MAX && !taken(port) && !taken(port + 1) && TcpListener::bind(("127.0.0.1", port + 1)).is_ok() {
             return port;
         }
     }
@@ -70,11 +72,12 @@ fn mail_on_off_settings_and_update() {
     let rel = root.join("release");
     fs::create_dir_all(&rel).unwrap();
     fs::create_dir_all(&home).unwrap();
-    let port = free_pair();
+    let ports = test_ports();
+    let port = free_pair(&ports);
     fs::write(
         home.join("config.toml"),
         format!(
-            "http_port = {TEST_HTTP_PORT}\nhttps_port = {TEST_HTTPS_PORT}\ndns_port = {}\nupdate_check_minutes = 0\n\
+            "{ports}dns_port = {}\nupdate_check_minutes = 0\n\
              [mail]\nport = {port}\n",
             free_udp_port()
         ),
@@ -132,8 +135,9 @@ fn mail_on_off_settings_and_update() {
     wait_for("mail running again", || mail(&home)["state"] == "running");
 
     // Ports it may not take, and settings it refuses.
-    let o = devid(&home, &["mail", "port", &(TEST_HTTP_PORT - 1).to_string()]);
-    assert!(stderr(&o).contains(&format!("port {TEST_HTTP_PORT} is Devid's HTTP port")), "{}", stderr(&o));
+    let http = http_port(&home);
+    let o = devid(&home, &["mail", "port", &(http - 1).to_string()]);
+    assert!(stderr(&o).contains(&format!("port {http} is Devid's HTTP port")), "{}", stderr(&o));
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = busy.local_addr().unwrap().port();
     let o = devid(&home, &["mail", "port", &taken.to_string()]);

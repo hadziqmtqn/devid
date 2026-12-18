@@ -156,7 +156,7 @@ fn share_runs_cloudflared_and_reads_its_url() {
     let args = fs::read_to_string(home.join("cloudflared-args")).unwrap();
     assert_eq!(
         args.trim(),
-        format!("tunnel --no-autoupdate --url http://127.0.0.1:{TEST_HTTP_PORT} --http-host-header app.test")
+        format!("tunnel --no-autoupdate --url http://127.0.0.1:{} --http-host-header app.test", http_port(&home))
     );
     let share = site(&home)["share"].clone();
     assert_eq!((share["state"].as_str(), share["log"].as_str()), (Some("running"), Some("share-app.log")));
