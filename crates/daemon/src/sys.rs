@@ -150,12 +150,16 @@ pub fn service_child(cmd: &mut Command) {
     keep_no_fds(cmd);
 }
 
-/// No console, and so no `conhost.exe` of its own (W1). It joins the daemon's job, as every child
-/// does (`contain_children`).
+/// A console without a window, which the console programs a service starts inherit (PostgreSQL's
+/// backends, nginx's worker, MySQL's server under its monitor). With no console at all, as before,
+/// each of those got a console window of its own: on the VPS a PostgreSQL after a login opened
+/// hundreds, its backends hung and the desktop crashed (phase-17.md). The console's `conhost.exe`
+/// costs about 1.5 MB of private memory. It joins the daemon's job, as every child does
+/// (`contain_children`).
 #[cfg(windows)]
 pub fn service_child(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS);
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Prepares a user command (D-036) to start in a session and process group of its own, so a stop
@@ -190,8 +194,6 @@ pub fn command_child(cmd: &mut Command) {
 #[cfg(windows)]
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 #[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A short-lived tool whose output the daemon reads through pipes, such as `mysqladmin`. Unix needs
@@ -199,12 +201,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(unix)]
 pub fn no_console(_cmd: &mut Command) {}
 
-/// No console, so the tool opens no console window when the daemon has none (W3b's database tools;
-/// W3c's web server checks).
+/// A console without a window, so neither the tool nor a console program it starts opens a console
+/// window when the daemon has none (W3b's database tools; W3c's web server checks).
 #[cfg(windows)]
 pub fn no_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS);
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// A user command's processes, which a stop reaches together: on Unix its session's process group,

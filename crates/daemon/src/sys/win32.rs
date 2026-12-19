@@ -91,7 +91,7 @@ use windows_sys::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
-                CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
                 INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
                 OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
@@ -1056,7 +1056,8 @@ fn create_process(
         info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         [info.StartupInfo.hStdInput, info.StartupInfo.hStdOutput, info.StartupInfo.hStdError] = stdio;
         info.lpAttributeList = attributes;
-        let flags = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
+        // A console without a window, which PostgreSQL's backends inherit (`service_child`).
+        let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
         let mut process = PROCESS_INFORMATION::default();
         // SAFETY: the strings end with NULs, the environment block with two, and every structure
         // and handle lives through the call.
@@ -1451,8 +1452,13 @@ unsafe extern "system" fn on_window_message(window: HWND, message: u32, wparam: 
         WM_ENDSESSION => {
             if wparam != 0 {
                 let logoff = (lparam as u32) & ENDSESSION_LOGOFF != 0;
+                eprintln!("devid: the session ends ({}); stopping", if logoff { "sign-out" } else { "shutdown" });
                 stop_event(if logoff { CTRL_LOGOFF_EVENT } else { CTRL_SHUTDOWN_EVENT });
-                wait_stopped(SESSION_STOP_WAIT);
+                let start = std::time::Instant::now();
+                match wait_stopped(SESSION_STOP_WAIT) {
+                    true => eprintln!("devid: stopped in {:.2}s; the session may end", start.elapsed().as_secs_f64()),
+                    false => eprintln!("devid: not stopped after {SESSION_STOP_WAIT:?}; the session ends anyway"),
+                }
             }
             // SAFETY: as above; the session goes on when `wparam` is 0.
             unsafe { ShutdownBlockReasonDestroy(window) };
