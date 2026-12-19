@@ -491,6 +491,7 @@ fn log_moved(moved: Vec<(String, u16)>) {
 fn spawn_signal_thread(state: Arc<State>) {
     std::thread::spawn(move || {
         if let Some(sig) = sys::wait_stop_signal() {
+            crate::timing::stop_begins();
             eprintln!("devid: received signal {sig}; stopping");
             state.stopping.store(true, Ordering::SeqCst);
             let _ = Stream::connect(state.paths.socket());
@@ -608,10 +609,20 @@ pub fn run(paths: Paths) -> io::Result<()> {
             Err(e) => eprintln!("devid: accept failed: {e}"),
         }
     }
-    state.commands.stop_all();
-    state.supervisor.stop_all();
+    timing::stop_begins();
+    timing::stop_mark("the daemon no longer answers");
+    // Together: a command may take seconds to end on Unix, and the databases need the time too.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let since = Instant::now();
+            state.commands.stop_all();
+            timing::stop_took("site commands stopped", since);
+        });
+        state.supervisor.stop_all();
+    });
     let _ = fs::remove_file(state.paths.socket());
     let _ = fs::remove_file(state.paths.wake_socket());
+    timing::stop_mark("stopped");
     sys::stopped();
     Ok(())
 }

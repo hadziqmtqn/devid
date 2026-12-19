@@ -73,6 +73,12 @@ pub struct Spec {
     /// with an administrator's token (`sys::start_restricted`). A daemon started from an elevated
     /// terminal, or with UAC off as on CI's runner, has one. Unix starts every service alike.
     pub restricted: bool,
+    /// Windows: the service starts processes of its own (PostgreSQL's backends, MySQL's server
+    /// under its monitor, nginx's worker), so it gets a console without a window, which they share;
+    /// without one, each of them would open a console window of its own (on the VM, 2026-12-18).
+    /// The others start with no console, which spares them a `conhost.exe` (W1: 6.9 MB). A
+    /// restricted service always gets one. Unix ignores it.
+    pub console: bool,
 }
 
 impl Spec {
@@ -85,8 +91,13 @@ impl Spec {
 /// A service's own stop on Windows (D-066), where Unix sends its stop signal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StopCommand {
-    /// A program that asks the service to stop, and its arguments: `nginx -s quit`.
+    /// A program that asks the service to stop, and its arguments.
     Program(PathBuf, Vec<OsString>),
+    /// The service's own named event, its pid appended, which a program would set: nginx's
+    /// `Global\ngx_quit_<pid>`, which `nginx -s quit` sets. A program started at the end of a
+    /// session may never run, and nginx then waited out `STOP_TIMEOUT` (on the VM, 2026-12-18). The
+    /// program runs if the event cannot be set.
+    Event(&'static str, PathBuf, Vec<OsString>),
     /// A database's own shutdown (`db::Admin::shutdown`): `mysqladmin shutdown`, `pg_ctl stop`
     /// in fast mode, and MongoDB's `shutdown` command, since `mongod --shutdown` is Linux-only.
     Database { home: PathBuf, engine: crate::db::Engine, series: String, port: u16 },
@@ -221,8 +232,20 @@ impl Supervisor {
         slots.get(name).is_some_and(|s| !s.failed.load(Ordering::SeqCst) && s.pid.load(Ordering::SeqCst) != 0)
     }
 
+    /// Every service, as the daemon stops: all at once, each with a line in the log for how long
+    /// it took (`timing::stop_took`).
     pub fn stop_all(&self) {
-        self.reconcile(&BTreeMap::new());
+        let _changing = self.changes.lock().unwrap();
+        let slots = std::mem::take(&mut *self.slots.lock().unwrap());
+        thread::scope(|scope| {
+            for (name, slot) in &slots {
+                scope.spawn(move || {
+                    let since = Instant::now();
+                    stop_slot(slot);
+                    crate::timing::stop_took(&format!("{name} stopped"), since);
+                });
+            }
+        });
     }
 }
 
@@ -296,11 +319,14 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) ->
         if slot.stop.load(Ordering::SeqCst) {
             break;
         }
+        // The port last: each connection costs PostgreSQL a backend, which on Windows is a new
+        // process with a console of its own. While it started up (19 s on the VM) a check of the
+        // port every 100 ms left about 70 of them waiting at once (2026-12-18).
         if spec.ready_file.as_ref().is_none_or(|f| f.exists())
+            && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
             && spec
                 .ready_port
                 .is_none_or(|port| spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port))
-            && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
         {
             slot.ready.store(true, Ordering::SeqCst);
             crate::timing::took(&format!("{name} ready"), spawned);
@@ -377,7 +403,7 @@ fn start(spec: &Spec) -> io::Result<Running> {
     if let Some(file) = log {
         cmd.stdout(file.try_clone()?).stderr(file);
     }
-    sys::service_child(&mut cmd);
+    sys::service_child(&mut cmd, spec.console);
     cmd.spawn().map(Running::Child)
 }
 
@@ -414,17 +440,18 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
     }
     match spec.stop_command.clone() {
         None => sys::signal(pid, sys::SIGKILL),
-        Some(StopCommand::Program(program, args)) => {
-            let mut cmd = Command::new(&program);
-            cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            sys::service_child(&mut cmd);
-            thread::spawn(move || match cmd.status() {
-                Ok(status) if !status.success() => eprintln!("devid: {program:?}'s stop command ended with {status}"),
-                Err(e) => eprintln!("devid: {program:?}'s stop command: {e}"),
-                Ok(_) => {}
-            });
+        Some(StopCommand::Event(prefix, program, args)) => {
+            if sys::set_named_event(&format!("{prefix}{pid}")).is_err() {
+                run_stop_program(program, args);
+            }
         }
+        Some(StopCommand::Program(program, args)) => run_stop_program(program, args),
         Some(StopCommand::Database { home, engine, series, port }) => {
+            // Without a new process first: at a sign-out, mysqladmin and pg_ctl never reached
+            // the databases before Windows ended them.
+            if crate::db::Admin::signal_shutdown(engine, pid as u32).is_ok() {
+                return;
+            }
             thread::spawn(move || {
                 let paths = crate::paths::Paths { home };
                 if let Err(e) = crate::db::Admin::new(&paths, engine, &series, port).shutdown() {
@@ -433,6 +460,18 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
             });
         }
     }
+}
+
+/// Runs a stop program, such as `nginx -s quit`, without waiting for it.
+fn run_stop_program(program: PathBuf, args: Vec<OsString>) {
+    let mut cmd = Command::new(&program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    sys::service_child(&mut cmd, false);
+    thread::spawn(move || match cmd.status() {
+        Ok(status) if !status.success() => eprintln!("devid: {program:?}'s stop command ended with {status}"),
+        Err(e) => eprintln!("devid: {program:?}'s stop command: {e}"),
+        Ok(_) => {}
+    });
 }
 
 /// A service left over from a daemon that died would hold its socket, port or data folder; stop it
@@ -531,6 +570,7 @@ mod tests {
             ready_file: None,
             ready_in_pid_file: false,
             restricted: false,
+            console: false,
         }
     }
 
