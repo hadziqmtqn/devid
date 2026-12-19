@@ -134,11 +134,17 @@ fn shutdown_service_dir() -> PathBuf {
     PathBuf::from(root).join("Devid")
 }
 
+/// The service if it is installed, else nothing. Not `Get-Service -Name`, whose error for a
+/// missing service, even silenced, makes Windows PowerShell exit with 1 (the VPS, 2026-12-19).
+fn find_shutdown_service() -> String {
+    format!("Get-Service | Where-Object Name -eq '{SHUTDOWN_SERVICE}'")
+}
+
 /// Stops the service if it runs, so its program can be replaced or removed.
 fn stop_shutdown_service() -> String {
     format!(
-        "$s = Get-Service -Name {SHUTDOWN_SERVICE} -ErrorAction SilentlyContinue; \
-         if ($s -and $s.Status -ne 'Stopped') {{ Stop-Service -Name {SHUTDOWN_SERVICE} -Force }}"
+        "$s = {}; if ($s -and $s.Status -ne 'Stopped') {{ Stop-Service -Name {SHUTDOWN_SERVICE} -Force }}",
+        find_shutdown_service()
     )
 }
 
@@ -181,12 +187,13 @@ fn shutdown_service_actions() -> Vec<Action> {
 fn remove_shutdown_service() -> Action {
     let dir = ps_quote(&shutdown_service_dir().display().to_string());
     powershell_step(&format!(
-        "{}; if (Get-Service -Name {SHUTDOWN_SERVICE} -ErrorAction SilentlyContinue) {{ \
+        "{}; if ({}) {{ \
          & {} delete {SHUTDOWN_SERVICE} | Out-Null }}; \
          for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath {dir}); $i++) {{ \
          Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
          if (Test-Path -LiteralPath {dir}) {{ Start-Sleep -Milliseconds 250 }} }}",
         stop_shutdown_service(),
+        find_shutdown_service(),
         ps_quote(&system32("sc.exe").display().to_string())
     ))
 }
