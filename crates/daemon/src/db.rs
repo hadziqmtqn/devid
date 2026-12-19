@@ -439,6 +439,7 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         // PostgreSQL refuses an administrator's token on Windows; pg_ctl starts it with a
         // restricted one, and so does the supervisor (D-066).
         restricted: engine == Engine::Postgresql,
+        console: engine != Engine::Mongodb,
     }
 }
 
@@ -732,6 +733,18 @@ impl<'a> Admin<'a> {
         });
         let _ = fs::remove_file(&cnf);
         out
+    }
+
+    /// Ask the server started as `pid` to stop cleanly without starting a process, which may fail
+    /// while Windows ends the session (on the VM, 2026-12-18): MySQL's event `mysqld<pid>_shutdown`
+    /// (the pid is its monitor's, the process Devid starts) and PostgreSQL's signal pipe, which gets
+    /// SIGINT (2), a fast shutdown, as `pg_ctl stop -m fast` sends it. MongoDB has neither.
+    pub fn signal_shutdown(engine: Engine, pid: u32) -> io::Result<()> {
+        match engine {
+            Engine::Mysql => crate::sys::set_named_event(&format!("mysqld{pid}_shutdown")),
+            Engine::Postgresql => crate::sys::call_pipe(&format!(r"\\.\pipe\pgsignal_{pid}"), 2),
+            Engine::Mongodb => Err(io::Error::new(io::ErrorKind::Unsupported, "MongoDB stops through mongosh")),
+        }
     }
 
     /// Ask the server to stop cleanly, where no signal can (Windows, D-066): `mysqladmin shutdown`

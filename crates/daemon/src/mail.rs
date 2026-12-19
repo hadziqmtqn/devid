@@ -129,6 +129,7 @@ pub fn spec(paths: &Paths, mail: &Mail) -> Spec {
         ready_file: None,
         ready_in_pid_file: false,
         restricted: false,
+        console: false,
     }
 }
 

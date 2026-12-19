@@ -63,6 +63,25 @@ pub fn signal(pid: i32, sig: Signal) {
     }
 }
 
+/// Windows: sets the named event `name` in this session, as a database's own stop asks (MySQL's
+/// `mysqld<pid>_shutdown`), without starting a process. Elsewhere it is not supported.
+pub fn set_named_event(name: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return win32::set_named_event(name);
+    #[cfg(not(windows))]
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("no named event {name} here")))
+}
+
+/// Windows: writes `byte` to the named pipe `name` and reads its one-byte answer, as `pg_ctl`
+/// signals PostgreSQL through `\\.\pipe\pgsignal_<pid>`, without starting a process. Elsewhere it
+/// is not supported.
+pub fn call_pipe(name: &str, byte: u8) -> io::Result<()> {
+    #[cfg(windows)]
+    return win32::call_pipe(name, byte);
+    #[cfg(not(windows))]
+    Err(io::Error::new(io::ErrorKind::Unsupported, format!("no pipe {name} {byte} here")))
+}
+
 /// Whether process `pid` exists.
 #[cfg(unix)]
 pub fn alive(pid: i32) -> bool {
@@ -136,7 +155,7 @@ pub fn exit_signal(_status: &ExitStatus) -> Option<i32> {
 /// Prepares a long-lived service (php-fpm, a web server, a database) to start. On Unix it gets the
 /// stop signals the daemon blocks, and none of the daemon's file descriptors.
 #[cfg(unix)]
-pub fn service_child(cmd: &mut Command) {
+pub fn service_child(cmd: &mut Command, _console: bool) {
     use std::os::unix::process::CommandExt;
     // The daemon blocks its stop signals (server.rs) and children inherit the mask; without this
     // nginx would never see SIGHUP (reload) and php-fpm/nginx would ignore launchd's SIGTERM.
@@ -150,12 +169,13 @@ pub fn service_child(cmd: &mut Command) {
     keep_no_fds(cmd);
 }
 
-/// No console, and so no `conhost.exe` of its own (W1). It joins the daemon's job, as every child
-/// does (`contain_children`).
+/// With `console`, a console without a window, which the processes the service starts inherit
+/// (`Spec::console`); without, no console, and so no `conhost.exe` of its own (W1). It joins the
+/// daemon's job, as every child does (`contain_children`).
 #[cfg(windows)]
-pub fn service_child(cmd: &mut Command) {
+pub fn service_child(cmd: &mut Command, console: bool) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS);
+    cmd.creation_flags(if console { CREATE_NO_WINDOW } else { DETACHED_PROCESS });
 }
 
 /// Prepares a user command (D-036) to start in a session and process group of its own, so a stop
@@ -199,12 +219,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(unix)]
 pub fn no_console(_cmd: &mut Command) {}
 
-/// No console, so the tool opens no console window when the daemon has none (W3b's database tools;
-/// W3c's web server checks).
+/// A console without a window, so neither the tool nor what it starts opens one when the daemon has
+/// no console (W3b's database tools, initdb's own postgres included; W3c's web server checks).
 #[cfg(windows)]
 pub fn no_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS);
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// A user command's processes, which a stop reaches together: on Unix its session's process group,
