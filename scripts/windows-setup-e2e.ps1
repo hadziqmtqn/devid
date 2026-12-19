@@ -125,7 +125,9 @@ try {
     }
     if (-not (Task)) { Fail "no task $TaskName" }
     $xml = [xml](& schtasks.exe /Query /TN $TaskName /XML)
-    if ($xml.Task.Principals.Principal.LogonType -ne 'S4U' -or -not $xml.Task.Triggers.BootTrigger) {
+    # An empty <BootTrigger /> reads as an empty string, so the trigger is looked for by its name.
+    $boot = $xml.Task.Triggers.ChildNodes | Where-Object LocalName -eq 'BootTrigger'
+    if ($xml.Task.Principals.Principal.LogonType -ne 'S4U' -or -not $boot) {
         Fail "the task is not an S4U task at boot: $($xml.OuterXml)"
     }
     $daemon = Get-CimInstance Win32_Process -Filter "Name = 'devid.exe'" | Where-Object CommandLine -match ' daemon run$'

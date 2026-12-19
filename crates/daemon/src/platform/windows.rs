@@ -966,16 +966,22 @@ mod tests {
         let plan = plan("devid-it", &ca::ca_cert(&paths));
         crate::helper::validate(&plan).unwrap();
         let ours = |rules: &[Rule]| rules.iter().filter(|(names, _)| names.iter().any(|n| n == ".devid-it")).count();
-        assert_eq!(system_status(&plan), [("NRPT rule", false), ("CA trusted", false)]);
+        // The CA and the rule only: the shutdown service would run this test's own program. The
+        // setup end to end (scripts/windows-setup-e2e.ps1) installs and removes it with devid.exe.
+        let status = || system_status(&plan)[..2].to_vec();
+        let without_service = |actions: Vec<Action>, service: usize| actions[..actions.len() - service].to_vec();
+        let install = without_service(install_actions(&plan), shutdown_service_actions().len());
+        let uninstall = without_service(uninstall_actions(&plan), 1);
+        assert_eq!(status(), [("NRPT rule", false), ("CA trusted", false)]);
         for _ in 0..2 {
-            crate::helper::apply(&install_actions(&plan), |line| eprintln!("{line}")).unwrap();
-            assert_eq!(system_status(&plan), [("NRPT rule", true), ("CA trusted", true)]);
+            crate::helper::apply(&install, |line| eprintln!("{line}")).unwrap();
+            assert_eq!(status(), [("NRPT rule", true), ("CA trusted", true)]);
             let (local, _) = nrpt_rules().unwrap();
             assert_eq!(ours(&local), 1, "{local:?}");
             assert!(local.iter().any(|(names, servers)| names == &[".devid-it"] && servers == &["127.0.0.1"]));
         }
-        crate::helper::apply(&uninstall_actions(&plan), |line| eprintln!("{line}")).unwrap();
-        assert_eq!(system_status(&plan), [("NRPT rule", false), ("CA trusted", false)]);
+        crate::helper::apply(&uninstall, |line| eprintln!("{line}")).unwrap();
+        assert_eq!(status(), [("NRPT rule", false), ("CA trusted", false)]);
         assert_eq!(ours(&nrpt_rules().unwrap().0), 0);
         fs::remove_dir_all(&home).unwrap();
     }

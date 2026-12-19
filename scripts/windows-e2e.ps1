@@ -228,10 +228,12 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     }
     Write-Host 'ok: devid new made a Laravel project with Composer, and nginx serves it'
 
-    Step 'the elevated step: the NRPT rule and the CA'
+    Step 'the elevated step: the NRPT rule, the CA and the shutdown service'
     Devid helper install | Write-Host
     $status = (& $Devid helper status) -join "`n"
-    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted') { Fail "helper status: $status" }
+    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted' -or $status -notmatch 'ok\s+shutdown service') {
+        Fail "helper status: $status"
+    }
     foreach ($name in 'blog.test', 'acme.blog.test') {
         $answer = Resolve-DnsName -Name $name -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress
         if (@($answer).IPAddress -ne '127.0.0.1') { Fail "$name through the NRPT rule: $($answer | Out-String)" }
@@ -255,10 +257,12 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     Devid helper uninstall | Write-Host
     if (Get-DnsClientNrptRule | Where-Object Comment -eq 'Devid') { Fail 'the NRPT rule is still there' }
     if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*CN=Devid Local CA*') { Fail 'the CA is still trusted' }
+    if (Get-Service | Where-Object Name -eq 'DevidShutdown') { Fail 'the shutdown service is still there' }
+    if (Test-Path (Join-Path $env:ProgramFiles 'Devid')) { Fail 'the shutdown service''s folder is still there' }
     if (Resolve-DnsName -Name 'blog.test' -Type A -ErrorAction SilentlyContinue | Where-Object IPAddress) {
         Fail 'blog.test still resolves'
     }
-    Write-Host 'ok: the rule and the CA are gone'
+    Write-Host 'ok: the rule, the CA and the shutdown service are gone'
 
     Step 'a dev server on demand, through the wake port'
     $app = Join-Path $work 'sites\app'
