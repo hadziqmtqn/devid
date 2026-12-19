@@ -320,7 +320,18 @@ fn run(cmd: &mut Command, what: &str) -> io::Result<()> {
     }
     let text = String::from_utf8_lossy(&out.stderr).trim().to_string();
     let text = if text.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { text };
-    Err(err(format!("{what} failed ({}): {}", out.status, tail(&text, 600))))
+    Err(err(failure(what, &out.status.to_string(), out.status.code(), &text)))
+}
+
+/// What `run` says when a program fails. On Windows a program whose DLLs are missing ends before it
+/// can write anything, with the loader's STATUS_DLL_NOT_FOUND (0xC0000135).
+fn failure(what: &str, status: &str, code: Option<i32>, text: &str) -> String {
+    if text.is_empty() && code.map(|c| c as u32) == Some(0xC000_0135) {
+        return format!(
+            "{what} failed: a DLL it needs is missing (0xC0000135); the database needs the Visual C++ runtime"
+        );
+    }
+    format!("{what} failed ({status}): {}", tail(text, 600))
 }
 
 /// The last `n` characters of `text`.
@@ -389,15 +400,19 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
                 "--bind_ip".into(),
                 "127.0.0.1".into(),
             ];
+            // mongod on Windows has no Unix socket and refuses both options ("unrecognised option").
             if sockets {
                 args.extend(["--unixSocketPrefix".into(), run_dir.clone().into()]);
-            } else {
+            } else if cfg!(unix) {
                 args.push("--nounixsocket".into());
             }
+            // On Windows mongod opens its --logpath without sharing it, so it could not open the
+            // file the supervisor already writes its output to (`FileNotOpen`); there it logs to
+            // its standard output, which the supervisor puts in the same file.
+            if cfg!(unix) {
+                args.extend(["--logpath".into(), log.clone().into(), "--logappend".into()]);
+            }
             args.extend([
-                "--logpath".into(),
-                log.clone().into(),
-                "--logappend".into(),
                 "--auth".into(),
                 "--wiredTigerCacheSizeGB".into(),
                 "0.25".into(),
@@ -1102,6 +1117,16 @@ pub fn client_bin(paths: &Paths, engine: Engine, series: &str, name: &str) -> Pa
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_missing_dll_is_named() {
+        let code = Some(0xC000_0135_u32 as i32);
+        let msg = failure("initdb", "exit code: 0xc0000135", code, "");
+        assert!(msg.contains("a DLL it needs is missing") && msg.contains("Visual C++ runtime"), "{msg}");
+        let msg = failure("initdb", "exit code: 0xc0000135", code, "initdb: error");
+        assert!(msg.ends_with("initdb: error"), "{msg}");
+        assert_eq!(failure("initdb", "exit status: 1", Some(1), "boom"), "initdb failed (exit status: 1): boom");
+    }
+
     fn paths(home: &str) -> Paths {
         Paths { home: PathBuf::from(home) }
     }
@@ -1166,8 +1191,11 @@ mod tests {
         assert!(
             a.contains("--bind_ip 127.0.0.1") && a.contains("--auth") && a.contains("--wiredTigerCacheSizeGB 0.25")
         );
-        let sockets = if cfg!(unix) { "--unixSocketPrefix /h/.devid/run" } else { "--nounixsocket" };
-        assert!(a.contains("diagnosticDataCollectionEnabled=false") && a.contains(sockets), "{a}");
+        assert!(a.contains("diagnosticDataCollectionEnabled=false"), "{a}");
+        assert_eq!(a.contains("--unixSocketPrefix /h/.devid/run"), cfg!(unix), "{a}");
+        assert!(!a.contains("--nounixsocket"), "Windows' mongod refuses it: {a}");
+        assert_eq!(a.contains("--logpath"), cfg!(unix), "Windows: mongod logs to the supervisor's file: {a}");
+        assert_eq!(slash(mongo.log.as_deref().expect("a log file")), "/h/.devid/log/mongodb.log");
         let libs = mongo.env.iter().find(|(k, _)| k == "LD_LIBRARY_PATH");
         assert_eq!(libs.is_some(), cfg!(target_os = "linux"), "only Linux needs the bundled OpenSSL 3 (D-058)");
     }
@@ -1184,7 +1212,9 @@ mod tests {
         }
         assert!(check_socket(&p, Engine::Postgresql, 5432).is_ok());
         assert!(args(&spec(&p, Engine::Postgresql, "18", 5432)).contains(&"unix_socket_directories=".to_string()));
-        assert!(args(&spec(&p, Engine::Mongodb, "8.0", 27017)).contains(&"--nounixsocket".to_string()));
+        let mongo = args(&spec(&p, Engine::Mongodb, "8.0", 27017));
+        assert_eq!(mongo.contains(&"--nounixsocket".to_string()), cfg!(unix), "{mongo:?}");
+        assert!(!mongo.contains(&"--unixSocketPrefix".to_string()), "{mongo:?}");
         assert!(check_socket(&paths("/Users/someone/.devid"), Engine::Mysql, 3306).is_ok());
     }
 

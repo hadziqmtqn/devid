@@ -170,8 +170,11 @@ pub fn service_child(cmd: &mut Command, _console: bool) {
 }
 
 /// With `console`, a console without a window, which the processes the service starts inherit
-/// (`Spec::console`); without, no console, and so no `conhost.exe` of its own (W1). It joins the
-/// daemon's job, as every child does (`contain_children`).
+/// (`Spec::console`: PostgreSQL's backends, nginx's worker, MySQL's server under its monitor);
+/// without, no console, and so no `conhost.exe` (about 1.5 MB) of its own (W1). With no console, a
+/// console program the service starts gets a console window of its own: on the VPS a PostgreSQL
+/// after a login opened hundreds, its backends hung and the desktop crashed (phase-17.md). It joins
+/// the daemon's job, as every child does (`contain_children`).
 #[cfg(windows)]
 pub fn service_child(cmd: &mut Command, console: bool) {
     use std::os::windows::process::CommandExt;

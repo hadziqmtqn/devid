@@ -454,7 +454,9 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
             }
             thread::spawn(move || {
                 let paths = crate::paths::Paths { home };
-                let _ = crate::db::Admin::new(&paths, engine, &series, port).shutdown();
+                if let Err(e) = crate::db::Admin::new(&paths, engine, &series, port).shutdown() {
+                    eprintln!("devid: {engine:?}'s shutdown failed: {e}");
+                }
             });
         }
     }
@@ -462,11 +464,13 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
 
 /// Runs a stop program, such as `nginx -s quit`, without waiting for it.
 fn run_stop_program(program: PathBuf, args: Vec<OsString>) {
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(&program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     sys::service_child(&mut cmd, false);
-    thread::spawn(move || {
-        let _ = cmd.status();
+    thread::spawn(move || match cmd.status() {
+        Ok(status) if !status.success() => eprintln!("devid: {program:?}'s stop command ended with {status}"),
+        Err(e) => eprintln!("devid: {program:?}'s stop command: {e}"),
+        Ok(_) => {}
     });
 }
 
@@ -515,6 +519,7 @@ fn stop_slot(slot: &Slot) {
     let Some(handle) = slot.handle.lock().unwrap().take() else { return };
     let start = Instant::now();
     let mut last_quit: Option<Instant> = None;
+    let name = slot.spec.program.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     while !handle.is_finished() {
         let pid = slot.pid.load(Ordering::SeqCst) as i32;
         if pid != 0 {
@@ -529,6 +534,10 @@ fn stop_slot(slot: &Slot) {
         thread::sleep(Duration::from_millis(50));
     }
     let _ = handle.join();
+    if !sys::SIGNALS {
+        // Windows: how each service ended when the daemon stopped (a sign-out has only 20 s).
+        eprintln!("devid: {name} stopped in {:.2}s", start.elapsed().as_secs_f64());
+    }
 }
 
 #[cfg(test)]
