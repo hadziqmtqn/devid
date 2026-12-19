@@ -603,6 +603,9 @@ enum DaemonAction {
     /// service manager runs it.
     #[command(hide = true)]
     ShutdownService,
+    /// Windows: start the daemon outside Task Scheduler's job (D-068). The background task runs it.
+    #[command(hide = true)]
+    Launch,
 }
 
 fn main() -> ExitCode {
@@ -652,6 +655,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
             }
         }),
         Command::Daemon { action: DaemonAction::PhpPool { version } } => devid_daemon::phpcgi::run(paths, &version),
+        Command::Daemon { action: DaemonAction::Launch } => devid_daemon::platform::windows::launch(paths),
         Command::Daemon { action: DaemonAction::ShutdownService } => {
             devid_daemon::sys::run_shutdown_service().map_err(|e| e.to_string())
         }

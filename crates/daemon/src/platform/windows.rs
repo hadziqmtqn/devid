@@ -406,8 +406,8 @@ pub fn service_path() -> PathBuf {
     PathBuf::from(task().unwrap_or_else(|_| task_name("<your SID>")))
 }
 
-/// The daemon's task (D-068) in Task Scheduler's XML: `devid daemon run` at boot, as the user, in
-/// the background. An S4U logon gives the task the user's identity without a password, in session
+/// The daemon's task (D-068) in Task Scheduler's XML: `devid daemon launch` at boot, as the user, in
+/// the background, which starts the daemon outside Task Scheduler's job (`launch`). An S4U logon gives the task the user's identity without a password, in session
 /// 0: it runs whether or not the user is signed in, a sign-out leaves it alone, and no console
 /// program it starts can open a window on the user's desktop (the VPS checks, phase-17.md). The
 /// preshutdown service stops it cleanly when the PC shuts down. Task Scheduler's defaults would end
@@ -418,7 +418,7 @@ pub fn service_path() -> PathBuf {
 ///
 /// Task Scheduler's RestartOnFailure covers a start that failed, not a daemon that ended: on the
 /// owner's VM (2026-12-13) a killed daemon stayed down. So a second trigger fires every five minutes,
-/// which IgnoreNew skips while the daemon runs, and a crashed daemon is back within five minutes, as
+/// whose launch does nothing while a daemon answers, and a crashed daemon is back within five minutes, as
 /// launchd's KeepAlive and systemd's Restart=on-failure bring it back on macOS and Linux. It is a
 /// time trigger from a fixed day in the past, which also starts the daemon within five minutes of
 /// `devid setup` should its own start fail. `devid daemon stop` turns the task off (`keep_stopped`),
@@ -477,12 +477,52 @@ pub fn task_xml(sid: &str, bin: &Path) -> String {
   <Actions Context="Author">
     <Exec>
       <Command>"{bin}"</Command>
-      <Arguments>daemon run</Arguments>
+      <Arguments>daemon launch</Arguments>
     </Exec>
   </Actions>
 </Task>
 "#
     )
+}
+
+/// `devid daemon launch`, the task's action (D-068): starts `devid daemon run` outside Task
+/// Scheduler's job and returns, so the task's instance ends and Task Scheduler no longer holds the
+/// daemon. At shutdown it ends whatever its job holds at once, before any service hears of it: the
+/// databases died within 0.1 s on the VPS (2026-12-19), with or without AllowHardTerminate. Outside
+/// the job, the daemon lives until the preshutdown service's signal stops it. When a daemon already
+/// answers, as when the five-minute trigger fires, it does nothing. Should Windows refuse to let the
+/// daemon leave the job, it runs here, as before.
+pub fn launch(paths: &Paths) -> Result<(), String> {
+    if protocol::request(paths, &Request::Status).is_ok() {
+        return Ok(());
+    }
+    let log = paths.log_dir().join("daemon.log");
+    fs::create_dir_all(paths.log_dir()).map_err(|e| e.to_string())?;
+    let open = || fs::OpenOptions::new().create(true).append(true).open(&log);
+    let (out, err) = (open().map_err(|e| e.to_string())?, open().map_err(|e| e.to_string())?);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["daemon", "run"]).stdin(Stdio::null()).stdout(out).stderr(err);
+    #[cfg(windows)]
+    crate::sys::daemon_child(&mut cmd);
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline && protocol::request(paths, &Request::Status).is_err() {
+                if child.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!(
+                "devid: the daemon could not leave Task Scheduler's job ({e}); it may not stop cleanly at shutdown"
+            );
+            crate::server::run(paths.clone()).map_err(|e| e.to_string())
+        }
+    }
 }
 
 /// Text for an XML element.
@@ -687,7 +727,7 @@ mod tests {
         assert!(!task.contains("LogonTrigger") && !task.contains("InteractiveToken"), "not in the user's session");
         assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>"), "never elevated");
         assert!(task.contains(r#"<Command>"C:\Users\Ana &amp; Bo\.devid\bin\devid.exe"</Command>"#), "{task}");
-        assert!(task.contains("<Arguments>daemon run</Arguments>"));
+        assert!(task.contains("<Arguments>daemon launch</Arguments>"), "outside Task Scheduler's job");
         assert!(task.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"), "no 72-hour limit");
         assert!(task.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(task.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));

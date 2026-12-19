@@ -191,6 +191,19 @@ pub fn command_child(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
 }
 
+/// D-068: the daemon, started by the task's launcher outside Task Scheduler's job, which Task
+/// Scheduler ends the moment Windows starts to shut down, before any service hears of it (the VPS,
+/// 2026-12-19). With no console, as the task's own process had none.
+#[cfg(windows)]
+pub fn daemon_child(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS);
+}
+
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 #[cfg(windows)]
