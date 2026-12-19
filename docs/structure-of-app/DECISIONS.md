@@ -45,6 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
+| D-068 | 2026-12-19 | accepted 2026-12-19 (Phase 17; supersedes D-066's logon task) | On Windows the daemon runs in the background, in session 0: a Task Scheduler task with an S4U logon (the user's identity, no password stored) at boot, instead of the logon task in the user's session; a small Windows service as LocalService, from a copy under Program Files, signals the daemon at preshutdown so the databases stop cleanly; setup grants the user "Log on as a batch job" in its UAC step |
 | D-067 | 2026-12-01 | accepted 2026-12-01 (Phase 18; builds on D-012, D-052, D-055 and D-061, kept apart from D-066); done in 0.24.0 2026-12-01 | `devid mcp`: an MCP server over stdio that coding agents start themselves and that exits when its stdin closes; no resident process; it reaches the daemon only through `protocol::request`, so Phase 17's transport serves it; Devid's own JSON-RPC layer, not `rmcp`; read-only tools by default, tools that change something only with `--allow-changes`; nothing with sudo, trust, Share or DBngin's servers; `devid mcp add claude\|codex` runs the agent's own command, and an AI Agents page in the app, outside Settings, does it in one click |
 | D-066 | 2026-11-30 | accepted 2026-11-30 as a direction (Phase 17; continues D-044, builds on D-013, D-019 and D-065, amends D-004 and D-008 for Windows); W1 on GitHub's runners done 2026-12-01, on the owner's VM 2026-12-13; amended 2026-12-01 (W3b's processes; ships as 0.25.0, since D-067's MCP took 0.24.0; W3c's PHP pool and wake port) and 2026-12-13 (the VM: the Visual C++ DLLs beside php.exe, the console policy, the logon task's time trigger) | Devid comes to Windows 11 x64 with the daemon, the CLI, the TUI and the desktop app. Proposed: `.test` through an NRPT rule to Devid's DNS on `127.0.0.1:53`, subdomains included; the CA in the machine's Root store; the web server on `127.0.0.1:80/443`; PHP from the PHP project's NTS builds through php-cgi, started on demand by the daemon; the daemon's API on a named pipe; nginx and Caddy, not Apache; Windows 10 and arm64 out |
 | D-065 | 2026-11-28 | accepted 2026-11-28 (Phase 16; builds on D-008, D-035, D-061 and D-063); S1 to S4 done 2026-11-28; done in 0.23.0 2026-11-29 | Every site also answers on one level of subdomains, `<sub>.<name>.test`, with one certificate for `<name>.test` and `*.<name>.test` from the same CA, on nginx, Caddy and Apache, proxy sites included; MySQL and PostgreSQL accounts may be allowed to create databases (MySQL by the `<name>_` prefix, PostgreSQL `CREATEDB`); `devid new wordpress --multisite subdomain|subdir` |
@@ -1391,6 +1392,8 @@ See ARCHITECTURE, "PHP runtime".
 
 ## D-066: Devid on Windows 11 x64, with the app (accepted 2026-11-30 as a direction, Phase 17)
 
+> The logon task in the user's session is superseded by D-068 (2026-12-19): the daemon runs in session 0 from an S4U task at boot, with a preshutdown service.
+
 - **Context:**
   - D-044 orders the platforms: Apple silicon, then Linux, then Windows. Linux shipped in 0.19.0 and 0.20.0 (D-057, D-059).
   - D-019 and the README call Windows the largest effort: it needs its own PHP builds and has no php-fpm.
@@ -1527,3 +1530,27 @@ See ARCHITECTURE, "PHP runtime".
   - Codex, Cursor, VS Code and Claude Desktop were not tried with Devid: the first three are not installed on the M1, and Claude Desktop's config is the owner's to change. 0.24.0 ships Phase 18 (`phase-18.md`, "M6: 0.24.0-rc.1").
 - **Released (2026-12-01):** 0.24.0, release run 46672222172, is GitHub's Latest, and `devid-latest` carries it. The owner's M1 runs it. The guide's `/docs/mcp` went live on 2026-12-02, after the owner redeployed a push Vercel had missed (`phase-18.md`, "0.24.0").
 - **Status:** accepted on 2026-12-01; M1 to M5 done on 2026-12-01; M6 done and released in 0.24.0 on 2026-12-01.
+
+## D-068: on Windows the daemon runs in the background, in session 0 (accepted 2026-12-19, Phase 17)
+
+- **Why:** W4's last check, the databases at sign-out, ran on a rented Windows Server 2025 VPS (build 26100) on 2026-12-19 (`phase-17.md`, "The VPS checks").
+  - Every service ran with `DETACHED_PROCESS`, so each console program it started got a console window of its own. After a login PostgreSQL opened hundreds, one per backend; its backends hung, DWM crashed and the session was logged off. PR #219 gives services a console without a window instead.
+  - With that fixed and every stop logged, a sign-out still killed the databases. The daemon heard the session end, but Windows sent the log-off control event to every console program in the session, which ended php-cgi, nginx, MySQL and PostgreSQL within 0.08 s (exit 0x40010004). `mysqladmin shutdown` and `pg_ctl stop` could not start (0xC0000142), since a session that is ending starts no new process. No daemon in the user's session can stop the databases cleanly at sign-out.
+  - A spike on the VPS ran the same `devid.exe daemon run` from a Task Scheduler task with an S4U logon at boot. The daemon and every service ran in session 0, with no window; a sign-out left the same 13 processes running and the data intact; after a reboot everything was ready 12 s after boot with nobody logged on; `https://hello.test` served PHP as the user. A shutdown still killed the databases, without a word in any log: Task Scheduler ends a running task's processes at once, as `Stop-ScheduledTask` showed.
+  - The owner asked that no terminal window ever appear, and for a Windows service in the background if possible ("jika bisa tidak sampai muncul terminal seperti ini berapapun itu jumlahnya … jika masih ada upaya bisa pindah ke windows service (balik layar) itu lebih baik").
+- **Decision:**
+  - **The daemon's task:** setup registers `\Devid-<SID>` with an S4U logon (Task Scheduler's "run whether the user is logged on or not" without storing a password), a boot trigger, and the five-minute time trigger that brings a crashed daemon back. It runs as the user, with the user's normal token, in session 0. It replaces the logon task, which setup removes.
+  - **The shutdown service:** `DevidShutdown`, a Windows service that runs as `NT AUTHORITY\LocalService` from a copy of `devid.exe` under `%ProgramFiles%\Devid`, which only administrators can change. At `SERVICE_CONTROL_PRESHUTDOWN` it sets the event `Global\Devid-Preshutdown`, which every daemon waits on, and waits until each daemon's mutex (`Global\Devid-Daemon-<SID>`) is released, up to its preshutdown timeout. It never connects to a daemon's pipe, so it can ask for a stop and nothing else.
+  - **The user's right:** S4U needs "Log on as a batch job". Administrators have it; setup's UAC step grants it to the user.
+  - **Unchanged:** the daemon runs as the user, with the user's files, commands and PATH; PostgreSQL still starts under a restricted token; `devid daemon stop` still asks over the pipe and then turns the task off.
+- **Costs:**
+  - Sites and databases run from boot, before and without a login, as a service would. On an 8 GB PC that is their idle memory from boot; `devid autostart` still decides whether nginx and PHP start with the daemon.
+  - The service is one more process, idle at a few MB, and setup's UAC step does more. A self-update does not replace the service's copy; `devid helper install` (and so `devid setup`) does.
+  - A window or prompt from a user command (`devid cmd`) cannot reach the desktop from session 0. Dev servers need none.
+- **Not chosen:**
+  - A Windows service running the daemon as SYSTEM: it would run the user's PHP and commands with SYSTEM's rights (D-066's reason).
+  - A Windows service running as the user: it needs the user's password, which many Windows 11 users do not have (a Microsoft account with a PIN or Windows Hello).
+  - Keeping the logon task and stopping faster: the sign-out ends every console program before any stop can run.
+  - Giving the service access to the daemon's pipe: it could then make any request as the user.
+- **Status:** accepted on 2026-12-19; to be built on top of PR #219 and checked on the VPS: sign-out, reboot, shutdown, and a standard user.
+

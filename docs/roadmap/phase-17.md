@@ -360,6 +360,29 @@ PR #214 makes the daemon log each stage of its start (`devid: start +<since star
   - **Signing:** an Authenticode signature for `devid.exe` (for example Azure Trusted Signing or SignPath Foundation), and whether Devid also signs the PHP, nginx and Mailpit it ships, or the guide says that Smart App Control must be off. Smart App Control is on only after a clean install, and in evaluation mode it turns itself off on most developers' PCs.
   - **One Devid user per PC,** with `devid doctor` naming another user's Devid, or per-user CA names and ports.
 
+## The VPS checks (2026-12-19)
+
+The Intel Mac's VMs were too slow for Windows Server 2025, so the owner rented an hourly Windows VPS for W4's last check, the databases at sign-out.
+
+### Setup
+
+- **The VPS:** Windows Server 2025 Standard 10.0.26100.1742 with Desktop Experience, a Xeon E5-2690 v4 with 4 logical CPUs, 8 GB, Defender on, and no Visual C++ runtime. Claude reached it over OpenSSH, key only; the owner signed in, out and back over RDP, as the built-in Administrator.
+- **What ran:** `devid.exe` from main a682b69's `windows-release` job, then from PR #219's; the new releases from devid-binaries#31 (below).
+
+### What it found
+
+- **devid-binaries#31 works.** With the Visual C++ DLLs beside the programs, merged 2026-12-19 as ed2a7f0 and released as `db-2026.12.19-21` and `2026.12.19-25`, MySQL 8.4.13.1, PostgreSQL 18.7, MongoDB 8.0.38 and PHP 8.5.14 ran on a PC without the runtime. Before them, all four ended at once with 0xC0000135.
+- **A window per console child.** Every service ran with `DETACHED_PROCESS`, so each console program it starts got a console, and a window, of its own: PostgreSQL's backends and io workers, nginx's worker, mysqld under its monitor. After a login PostgreSQL opened hundreds; 400 backends piled up, connections hung, DWM crashed and Windows logged the session off. The children's log lines went to their windows, so `postgresql.log` never showed recovery or errors. PR #219: services, the database tools and PostgreSQL's restricted start get `CREATE_NO_WINDOW`, one console without a window that the children inherit (`conhost.exe`, about 1.5 MB of private memory each). With it: no window, all of PostgreSQL's log in its file, `psql` in 0.4 s.
+- **MongoDB never started on Windows.** `mongod` there refuses `--nounixsocket`, and opens its `--logpath` without sharing it, while the supervisor already writes its output to that file. PR #219 passes neither on Windows; `mongod` logs to its output, into the same `mongodb.log`.
+- **A database tool that ends with 0xC0000135** now says that a DLL is missing and the Visual C++ runtime is needed, as PHP did (PR #219).
+- **Sign-out with the logon task**, with PR #219 logging every stop: the daemon heard the session end, but Windows' log-off control event ended php-cgi, nginx, MySQL and PostgreSQL within 0.08 s (exit 0x40010004), and `mysqladmin shutdown` and `pg_ctl stop` failed with 0xC0000142, since an ending session starts no process. PostgreSQL then recovered at the next start. No daemon in the user's session can stop the databases cleanly at sign-out.
+- **The background spike:** the same daemon from a Task Scheduler task with an S4U logon at boot (`Devid-S4U-spike`, by hand).
+  - Everything ran in session 0, with no window.
+  - A sign-out left the same 13 processes running, with the data intact and nothing in any log.
+  - After a reboot the daemon started with nobody logged on, and nginx, PHP, PostgreSQL and MySQL were ready 12 s after it; `https://hello.test` answered from PHP running as the user.
+  - A shutdown killed the databases without a word in any log: Task Scheduler ends a task's processes at once, as `Stop-ScheduledTask` also did.
+- **The decision:** D-068, accepted by the owner on 2026-12-19 ("Setuju D-068"): the S4U task at boot instead of the logon task, and a small preshutdown service that signals the daemon, so the databases stop cleanly at shutdown.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.
