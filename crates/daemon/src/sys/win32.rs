@@ -106,6 +106,8 @@ use windows_sys::{
 
 pub use windows_sys::Win32::System::Console::{CTRL_C_EVENT, CTRL_CLOSE_EVENT};
 
+pub mod preshutdown;
+
 /// A handle this process owns, closed when dropped.
 struct Handle(HANDLE);
 
@@ -222,7 +224,13 @@ unsafe impl Sync for OwnerOnly {}
 impl OwnerOnly {
     /// `admins` adds the Administrators group, whose members hold it only in an elevated token.
     fn new(admins: bool) -> io::Result<Self> {
-        let sddl = wide(&owner_only_sddl(&user_sid()?, admins));
+        Self::from_sddl(&owner_only_sddl(&user_sid()?, admins))
+    }
+
+    /// A descriptor from its SDDL text, for the preshutdown signal's objects (D-068), whose access
+    /// lists also name the service's account.
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let sddl = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `sddl` is NUL-terminated; the descriptor is freed on drop.
         let made = unsafe {
@@ -1525,7 +1533,8 @@ fn dispatch_messages() {
     }
 }
 
-/// Sends the console's stop events, and the session's end, to `wait_stop_event` from now on.
+/// Sends the console's stop events, the session's end, and the PC's shutdown (the preshutdown
+/// service's signal, D-068) to `wait_stop_event` from now on.
 pub fn catch_stop_events() {
     let handler: unsafe extern "system" fn(u32) -> BOOL = on_console_event;
     // SAFETY: the handler is a plain function that lives as long as the process.
@@ -1534,6 +1543,7 @@ pub fn catch_stop_events() {
         Ok(_) => dispatch_messages(),
         Err(e) => eprintln!("devid: the databases may not stop cleanly at sign-out: {e}"),
     });
+    std::thread::spawn(preshutdown::watch);
 }
 
 /// Waits for a stop event and returns it (a `CTRL_*_EVENT`).

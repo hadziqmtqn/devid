@@ -1,6 +1,7 @@
 //! Windows 11 x64 (D-066). W3a put the interface in place; W3's later steps fill it
 //! (docs/roadmap/phase-17.md):
-//! - W3b: the logon task that starts the daemon;
+//! - W3b: the task that starts the daemon, since D-068 in session 0 at boot, with the preshutdown
+//!   service that stops it cleanly at shutdown;
 //! - W3c: on-demand's open-connection check;
 //! - W3d: PATH in the registry; the elevated step, run after UAC's prompt: an NRPT rule that sends
 //!   `.test` to Devid's DNS on 127.0.0.1:53, and the CA in the machine's Root store; the web server
@@ -39,7 +40,17 @@ pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
 /// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
-pub const SERVICE: &str = "logon task";
+pub const SERVICE: &str = "background task";
+/// When the task starts the daemon, as setup says it (D-068).
+pub const SERVICE_STARTS: &str = "now and at every boot, signed in or not";
+
+/// D-068: the Windows service that stops the daemons cleanly when the PC shuts down
+/// (`sys::win32::preshutdown`), installed by the elevated step.
+pub const SHUTDOWN_SERVICE: &str = "DevidShutdown";
+
+/// How long Windows waits for that service at shutdown, in milliseconds (its `PreshutdownTimeout`).
+/// MySQL and PostgreSQL stopped in well under a second on the VPS; this is room for a busy one.
+pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 60_000;
 /// The desktop app comes to Windows in W5.
 pub const DESKTOP_APP: bool = false;
 
@@ -102,11 +113,90 @@ fn remove_ca_script() -> String {
     )
 }
 
-/// The elevated step (D-066): the CA in the machine's Root store, which Chrome, Edge, Firefox and
-/// curl.exe trust, and the NRPT rule for `.<tld>`. Nothing else needs an administrator: the web
-/// server and the DNS listen on 80, 443 and 53 as the user.
-pub fn install_actions(plan: &Plan) -> Vec<Action> {
+/// A string for a PowerShell script, in single quotes, which leave everything but a quote as it is.
+fn ps_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// Windows' `sc.exe`, which configures services.
+fn sc(args: &[&str], ok_to_fail: bool) -> Action {
+    Action::Run {
+        program: system32("sc.exe").display().to_string(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        ok_to_fail,
+    }
+}
+
+/// Where the preshutdown service's copy of devid lives: under Program Files, which only
+/// administrators can change, since the service runs it at every boot.
+fn shutdown_service_dir() -> PathBuf {
+    let root = std::env::var_os("ProgramFiles").filter(|r| !r.is_empty()).unwrap_or_else(|| r"C:\Program Files".into());
+    PathBuf::from(root).join("Devid")
+}
+
+/// Stops the service if it runs, so its program can be replaced or removed.
+fn stop_shutdown_service() -> String {
+    format!(
+        "$s = Get-Service -Name {SHUTDOWN_SERVICE} -ErrorAction SilentlyContinue; \
+         if ($s -and $s.Status -ne 'Stopped') {{ Stop-Service -Name {SHUTDOWN_SERVICE} -Force }}"
+    )
+}
+
+/// D-068: the preshutdown service. A copy of this devid under Program Files runs as LocalService,
+/// with no privilege but the one every process has, starts at boot, and has a minute at shutdown.
+/// `sc create` fails when the service exists, and `sc config` then sets the same.
+fn shutdown_service_actions() -> Vec<Action> {
+    let exe = shutdown_service_dir().join("devid-shutdown.exe");
+    let current = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("devid.exe"));
+    let bin = format!("\"{}\" daemon shutdown-service", exe.display());
+    let config = |verb: &'static str| -> Vec<&str> {
+        vec![verb, SHUTDOWN_SERVICE, "binPath=", &bin, "start=", "auto", "obj=", r"NT AUTHORITY\LocalService"]
+    };
+    let mut create = config("create");
+    create.extend(["DisplayName=", "Devid shutdown"]);
+    let key = format!(r"HKLM:\SYSTEM\CurrentControlSet\Services\{SHUTDOWN_SERVICE}");
     vec![
+        powershell_step(&stop_shutdown_service()),
+        Action::Copy { from: current, to: exe.clone() },
+        sc(&create, true),
+        sc(&config("config"), false),
+        sc(
+            &[
+                "description",
+                SHUTDOWN_SERVICE,
+                "Stops Devid's databases cleanly when Windows shuts down. `devid uninstall` removes it.",
+            ],
+            true,
+        ),
+        sc(&["privs", SHUTDOWN_SERVICE, "SeChangeNotifyPrivilege"], false),
+        powershell_step(&format!(
+            "Set-ItemProperty -LiteralPath {} -Name PreshutdownTimeout -Value {PRESHUTDOWN_TIMEOUT_MS} -Type DWord; \
+             Start-Service -Name {SHUTDOWN_SERVICE}",
+            ps_quote(&key)
+        )),
+    ]
+}
+
+/// The service and its folder go. The program may hold its file a moment after the stop.
+fn remove_shutdown_service() -> Action {
+    let dir = ps_quote(&shutdown_service_dir().display().to_string());
+    powershell_step(&format!(
+        "{}; if (Get-Service -Name {SHUTDOWN_SERVICE} -ErrorAction SilentlyContinue) {{ \
+         & {} delete {SHUTDOWN_SERVICE} | Out-Null }}; \
+         for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath {dir}); $i++) {{ \
+         Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
+         if (Test-Path -LiteralPath {dir}) {{ Start-Sleep -Milliseconds 250 }} }}",
+        stop_shutdown_service(),
+        ps_quote(&system32("sc.exe").display().to_string())
+    ))
+}
+
+/// The elevated step (D-066): the CA in the machine's Root store, which Chrome, Edge, Firefox and
+/// curl.exe trust, and the NRPT rule for `.<tld>`; since D-068 also the preshutdown service.
+/// Nothing else needs an administrator: the web server and the DNS listen on 80, 443 and 53 as
+/// the user.
+pub fn install_actions(plan: &Plan) -> Vec<Action> {
+    let mut actions = vec![
         powershell_step(&remove_ca_script()),
         Action::Run {
             program: system32("certutil.exe").display().to_string(),
@@ -114,14 +204,17 @@ pub fn install_actions(plan: &Plan) -> Vec<Action> {
             ok_to_fail: false,
         },
         powershell_step(&nrpt_install_script(&plan.tld)),
-    ]
+    ];
+    actions.extend(shutdown_service_actions());
+    actions
 }
 
-/// What `install_actions` did, undone: Devid's NRPT rule and its CA go.
+/// What `install_actions` did, undone: Devid's NRPT rule, its CA and the preshutdown service go.
 pub fn uninstall_actions(_plan: &Plan) -> Vec<Action> {
     vec![
         powershell_step(&format!("{}; Clear-DnsClientCache", remove_nrpt_rules())),
         powershell_step(&remove_ca_script()),
+        remove_shutdown_service(),
     ]
 }
 
@@ -132,7 +225,18 @@ pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
     let rule = nrpt_rules()
         .is_ok_and(|(local, _)| local.iter().any(|(names, servers)| sends_to_devid(names, servers, &plan.tld)));
     let trusted = ca_der(&plan.ca_cert).is_some_and(|der| crate::sys::in_machine_root(&der).unwrap_or(false));
-    vec![("NRPT rule", rule), ("CA trusted", trusted)]
+    vec![("NRPT rule", rule), ("CA trusted", trusted), ("shutdown service", shutdown_service_runs())]
+}
+
+/// Whether the preshutdown service runs (D-068).
+#[cfg(windows)]
+fn shutdown_service_runs() -> bool {
+    crate::sys::shutdown_service_running() == Some(true)
+}
+
+#[cfg(not(windows))]
+fn shutdown_service_runs() -> bool {
+    false
 }
 
 /// The CA certificate at `path` in DER, as the Root store keeps it.
@@ -277,53 +381,53 @@ pub fn rc_files_for(_shell: &str, _home: &Path) -> Vec<PathBuf> {
     vec![PathBuf::from(crate::install::REGISTRY_PATH)]
 }
 
-/// The logon task's path in Task Scheduler, one per user: `\Devid-<SID>`. Task names are the
+/// The daemon's task's path in Task Scheduler, one per user: `\Devid-<SID>`. Task names are the
 /// machine's, so with a single `\Devid` a second user's setup failed with "Access is denied" (W1 on
 /// the VM, 2026-12-13). The SID, not the account name, since a name can change and may hold
-/// characters a task name cannot.
+/// characters a task name cannot. D-068 kept the name, so setup replaces the logon task.
 fn task_name(sid: &str) -> OsString {
     OsString::from(format!(r"\Devid-{sid}"))
 }
 
-/// This user's logon task.
+/// This user's task.
 fn task() -> io::Result<OsString> {
     crate::sys::user_sid().map(|sid| task_name(&sid))
 }
 
-/// The logon task's path, which setup names.
+/// The task's path, which setup names.
 pub fn service_path() -> PathBuf {
     PathBuf::from(task().unwrap_or_else(|_| task_name("<your SID>")))
 }
 
-/// The logon task (D-066) in Task Scheduler's XML: `devid daemon run` at the user's logon, as the
-/// user, with no password stored. Task Scheduler's defaults would end it after 72 hours, keep it
-/// from starting on battery and end it when the PC goes on battery, and run it at priority 7: CPU
-/// below normal, with low I/O and memory priority, which would slow every page while the PC is busy,
-/// as launchd's `ProcessType` Background did (macos.rs). Priority 4 is what a program started from
-/// Explorer gets.
+/// The daemon's task (D-068) in Task Scheduler's XML: `devid daemon run` at boot, as the user, in
+/// the background. An S4U logon gives the task the user's identity without a password, in session
+/// 0: it runs whether or not the user is signed in, a sign-out leaves it alone, and no console
+/// program it starts can open a window on the user's desktop (the VPS checks, phase-17.md). The
+/// preshutdown service stops it cleanly when the PC shuts down. Task Scheduler's defaults would end
+/// it after 72 hours, keep it from starting on battery and end it when the PC goes on battery, and
+/// run it at priority 7: CPU below normal, with low I/O and memory priority, which would slow every
+/// page while the PC is busy, as launchd's `ProcessType` Background did (macos.rs). Priority 4 is
+/// what a program started from Explorer gets.
 ///
 /// Task Scheduler's RestartOnFailure covers a start that failed, not a daemon that ended: on the
 /// owner's VM (2026-12-13) a killed daemon stayed down. So a second trigger fires every five minutes,
 /// which IgnoreNew skips while the daemon runs, and a crashed daemon is back within five minutes, as
 /// launchd's KeepAlive and systemd's Restart=on-failure bring it back on macOS and Linux. It is a
-/// time trigger from a fixed day in the past, not a repetition of the logon trigger: that one starts
-/// repeating only at the next logon, so after `devid setup` a crash would have stayed down until
-/// then (the VM again). With the InteractiveToken it runs only while the user is logged on.
-/// `devid daemon stop` turns the task off (`keep_stopped`), since the trigger cannot tell a clean
-/// stop from a crash.
+/// time trigger from a fixed day in the past, which also starts the daemon within five minutes of
+/// `devid setup` should its own start fail. `devid daemon stop` turns the task off (`keep_stopped`),
+/// since the trigger cannot tell a clean stop from a crash.
 pub fn task_xml(sid: &str, bin: &Path) -> String {
     let (sid, bin) = (xml(sid), xml(&bin.display().to_string()));
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Devid's daemon: local sites, PHP and the web server. `devid setup` made this task, and `devid uninstall` removes it.</Description>
+    <Description>Devid's daemon: local sites, PHP, the web server and the databases, in the background from boot. `devid setup` made this task, and `devid uninstall` removes it.</Description>
   </RegistrationInfo>
   <Triggers>
-    <LogonTrigger>
+    <BootTrigger>
       <Enabled>true</Enabled>
-      <UserId>{sid}</UserId>
-    </LogonTrigger>
+    </BootTrigger>
     <TimeTrigger>
       <StartBoundary>2026-01-01T00:00:00Z</StartBoundary>
       <Enabled>true</Enabled>
@@ -336,7 +440,7 @@ pub fn task_xml(sid: &str, bin: &Path) -> String {
   <Principals>
     <Principal id="Author">
       <UserId>{sid}</UserId>
-      <LogonType>InteractiveToken</LogonType>
+      <LogonType>S4U</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -402,12 +506,12 @@ fn schtasks(args: &[&OsStr]) -> io::Result<()> {
     Err(io::Error::other(format!("`schtasks {}` failed: {said}", args.join(" "))))
 }
 
-/// Registers the logon task and starts it, so the daemon runs now and at every logon. Task
-/// Scheduler cannot set an environment variable, so the task runs Devid's default home.
+/// Registers the task and starts it, so the daemon runs now and at every boot. Task Scheduler
+/// cannot set an environment variable, so the task runs Devid's default home.
 pub fn load_service(paths: &Paths) -> io::Result<()> {
     if paths.home != paths::user_home().join(".devid") {
         return Err(io::Error::other(format!(
-            "the logon task runs Devid's default home only, since Task Scheduler cannot set DEVID_HOME; \
+            "the background task runs Devid's default home only, since Task Scheduler cannot set DEVID_HOME; \
              start the daemon for {} with `devid daemon run`",
             paths.home.display()
         )));
@@ -415,7 +519,7 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
     let sid = crate::sys::user_sid()?;
     let (xml, task) = (task_xml(&sid, &install::installed_bin(paths)), task_name(&sid));
     fs::create_dir_all(paths.run_dir())?;
-    let file = paths.run_dir().join("logon-task.xml");
+    let file = paths.run_dir().join("task.xml");
     fs::write(&file, utf16(&xml))?;
     stop_daemon(paths);
     let created = schtasks(&[
@@ -447,7 +551,7 @@ fn stop_daemon(paths: &Paths) {
     }
 }
 
-/// After `devid daemon stop`: the logon task's repetition would start the daemon again within five
+/// After `devid daemon stop`: the task's repetition would start the daemon again within five
 /// minutes, so the task is turned off until `devid setup` registers it again. None when there is no
 /// task, as for a daemon started with `devid daemon run`.
 pub fn keep_stopped() -> Option<String> {
@@ -455,17 +559,19 @@ pub fn keep_stopped() -> Option<String> {
     let task = [OsStr::new("/TN"), &name];
     schtasks(&[&[OsStr::new("/Query")][..], &task].concat()).ok()?;
     Some(match schtasks(&[&[OsStr::new("/Change")][..], &task, &[OsStr::new("/DISABLE")]].concat()) {
-        Ok(()) => "the logon task is off until `devid setup` turns it on again".to_string(),
-        Err(e) => format!("could not turn the logon task off ({e}); it may start the daemon again within five minutes"),
+        Ok(()) => "the background task is off until `devid setup` turns it on again".to_string(),
+        Err(e) => {
+            format!("could not turn the background task off ({e}); it may start the daemon again within five minutes")
+        }
     })
 }
 
-/// Stop the daemon; the task stays, so it starts again at the next logon.
+/// Stop the daemon; the task stays, so it starts again at the next boot.
 pub fn stop_service() {
     stop_daemon(&Paths::from_env());
 }
 
-/// Stop the daemon and delete the task, so nothing starts it at the next logon.
+/// Stop the daemon and delete the task, so nothing starts it at the next boot.
 pub fn remove_service() {
     stop_service();
     if let Ok(task) = task() {
@@ -559,18 +665,19 @@ mod tests {
 
     /// Each user has a task of their own, since task names are the machine's.
     #[test]
-    fn the_logon_task_is_named_by_the_user() {
+    fn the_task_is_named_by_the_user() {
         assert_eq!(task_name("S-1-5-21-1-2-3-1001"), r"\Devid-S-1-5-21-1-2-3-1001");
         assert_ne!(task_name("S-1-5-21-1-2-3-1001"), task_name("S-1-5-21-1-2-3-1002"));
     }
 
-    /// The task runs the installed binary as the user at their logon, with nothing that would stop
-    /// it or slow it down.
+    /// The task runs the installed binary as the user from boot, in the background (D-068), with
+    /// nothing that would stop it or slow it down.
     #[test]
-    fn the_logon_task_runs_the_daemon_as_the_user() {
+    fn the_task_runs_the_daemon_as_the_user_in_the_background() {
         let task = task_xml("S-1-5-21-1-2-3-1001", Path::new(r"C:\Users\Ana & Bo\.devid\bin\devid.exe"));
-        assert_eq!(task.matches("<UserId>S-1-5-21-1-2-3-1001</UserId>").count(), 2, "the trigger and the principal");
-        assert!(task.contains("<LogonTrigger>") && task.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert_eq!(task.matches("<UserId>S-1-5-21-1-2-3-1001</UserId>").count(), 1, "the principal");
+        assert!(task.contains("<BootTrigger>") && task.contains("<LogonType>S4U</LogonType>"), "{task}");
+        assert!(!task.contains("LogonTrigger") && !task.contains("InteractiveToken"), "not in the user's session");
         assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>"), "never elevated");
         assert!(task.contains(r#"<Command>"C:\Users\Ana &amp; Bo\.devid\bin\devid.exe"</Command>"#), "{task}");
         assert!(task.contains("<Arguments>daemon run</Arguments>"));
@@ -623,7 +730,7 @@ mod tests {
                 .collect()
         };
         let ps = scripts(&install);
-        assert_eq!(ps.len(), 2);
+        assert_eq!(ps.len(), 4, "the CA, the rule, and the shutdown service's stop and start");
         assert!(ps.iter().all(|s| s.starts_with("$ErrorActionPreference = 'Stop'; ")), "{ps:?}");
         assert!(ps[0].contains("Cert:\\LocalMachine\\Root") && ps[0].contains("'*CN=Devid Local CA*'"), "{}", ps[0]);
         match &install[1] {
@@ -646,9 +753,64 @@ mod tests {
         assert!(rule.ends_with("Clear-DnsClientCache"), "a failed lookup may be cached");
 
         let undo = scripts(&uninstall_actions(&plan("test", ca)));
-        assert_eq!(undo.len(), 2);
+        assert_eq!(undo.len(), 3);
         assert!(undo[0].contains("Remove-DnsClientNrptRule") && !undo[0].contains("Add-"), "{}", undo[0]);
         assert!(undo[1].contains("'*CN=Devid Local CA*'") && undo[1].ends_with("Remove-Item"));
+    }
+
+    /// D-068: the preshutdown service runs a copy of devid from Program Files as LocalService, with
+    /// one privilege, a minute at shutdown, and a command line that keeps its spaced path whole.
+    /// Uninstall stops it before it removes it and its folder.
+    #[test]
+    fn the_elevated_step_installs_the_shutdown_service_and_uninstall_removes_it() {
+        let install = shutdown_service_actions();
+        let copy = install.iter().position(|a| matches!(a, Action::Copy { .. })).expect("a copy");
+        match &install[copy] {
+            Action::Copy { to, .. } => {
+                assert!(to.ends_with("devid-shutdown.exe") && to.parent().unwrap().ends_with("Devid"), "{to:?}")
+            }
+            _ => unreachable!(),
+        }
+        let sc_args = |verb: &str| -> Vec<String> {
+            install
+                .iter()
+                .find_map(|a| match a {
+                    Action::Run { program, args, .. } if program.ends_with("sc.exe") && args[0] == verb => {
+                        Some(args.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no sc {verb}"))
+        };
+        for verb in ["create", "config"] {
+            let args = sc_args(verb);
+            assert_eq!(args[1], "DevidShutdown");
+            let bin = &args[args.iter().position(|a| a == "binPath=").unwrap() + 1];
+            assert!(bin.starts_with('"') && bin.ends_with(r#"devid-shutdown.exe" daemon shutdown-service"#), "{bin}");
+            assert!(args.windows(2).any(|w| w == ["obj=", r"NT AUTHORITY\LocalService"]), "{args:?}");
+            assert!(args.windows(2).any(|w| w == ["start=", "auto"]));
+        }
+        assert!(matches!(&install[copy + 1], Action::Run { ok_to_fail: true, .. }), "create fails once it exists");
+        assert_eq!(sc_args("privs"), ["privs", "DevidShutdown", "SeChangeNotifyPrivilege"]);
+        let stop = match &install[0] {
+            Action::Run { args, .. } => args.last().unwrap().clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(copy > 0 && stop.contains("Stop-Service -Name DevidShutdown"), "stopped before its file is replaced");
+        let start = match install.last().unwrap() {
+            Action::Run { args, .. } => args.last().unwrap().clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(start.contains("-Name PreshutdownTimeout -Value 60000 -Type DWord"), "{start}");
+        assert!(start.ends_with("Start-Service -Name DevidShutdown"));
+
+        let remove = match uninstall_actions(&plan("test", Path::new("ca.crt"))).last().unwrap() {
+            Action::Run { args, .. } => args.last().unwrap().clone(),
+            other => panic!("{other:?}"),
+        };
+        let (stopped, deleted) = (remove.find("Stop-Service").unwrap(), remove.find(" delete DevidShutdown").unwrap());
+        assert!(stopped < deleted && remove.contains("Remove-Item -LiteralPath"), "{remove}");
+        assert_eq!(ps_quote("C:\\Ana O'Neil"), "'C:\\Ana O''Neil'");
     }
 
     /// The doctor reads the rules in effect: the machine's own, unless a domain's Group Policy sets

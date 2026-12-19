@@ -96,12 +96,12 @@ fn setup_and_uninstall_dry_runs_change_nothing() {
     };
     // Each system's own steps (platform/): a LaunchAgent, /etc/resolver and the keychain on macOS;
     // a systemd user unit, systemd-resolved, the CA store and Chrome's database on Linux (D-057); a
-    // logon task and PATH in the registry on Windows (D-066), whose elevated step W3d's second part
-    // brings.
+    // background task (D-068) and PATH in the registry on Windows (D-066), whose elevated step W3d's
+    // second part brings.
     let (service, setup_os, uninstall_os): (&str, &[&str], &[&str]) = if cfg!(target_os = "macos") {
         ("LaunchAgent", &["/etc/resolver/test"], &["remove-trusted-cert"])
     } else if cfg!(windows) {
-        ("logon task", &[r"HKCU\Environment\Path"], &[r"HKCU\Environment\Path"])
+        ("background task", &[r"HKCU\Environment\Path"], &[r"HKCU\Environment\Path"])
     } else {
         (
             "systemd user unit",

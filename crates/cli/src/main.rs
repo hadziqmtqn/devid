@@ -599,6 +599,10 @@ enum DaemonAction {
     /// Windows: hold PHP <version>'s port and start php-cgi on demand. The daemon runs it.
     #[command(hide = true)]
     PhpPool { version: String },
+    /// Windows: the preshutdown service that stops the daemons cleanly at shutdown (D-068). Windows'
+    /// service manager runs it.
+    #[command(hide = true)]
+    ShutdownService,
 }
 
 fn main() -> ExitCode {
@@ -648,6 +652,9 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
             }
         }),
         Command::Daemon { action: DaemonAction::PhpPool { version } } => devid_daemon::phpcgi::run(paths, &version),
+        Command::Daemon { action: DaemonAction::ShutdownService } => {
+            devid_daemon::sys::run_shutdown_service().map_err(|e| e.to_string())
+        }
         Command::Status { json } => send(Request::Status).map(|v| print_status(&v, json)),
         Command::Php { action: PhpAction::List } => send(Request::PhpList).map(|v| print_php(&v["php"])),
         Command::Php { action: PhpAction::Install { version, from } } => {

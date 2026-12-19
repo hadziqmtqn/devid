@@ -26,6 +26,8 @@ pub const COPY_COMMANDS: &[&[&str]] = &[&["pbcopy"]];
 pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM, Parallels \
      Desktop or Internet Sharing); run `devid helper install`";
 pub const SERVICE: &str = "LaunchAgent dev.devid.daemon";
+/// When the service starts the daemon, as setup says it.
+pub const SERVICE_STARTS: &str = "now and at every login";
 /// The desktop app (Phase 7) runs here.
 pub const DESKTOP_APP: bool = true;
 

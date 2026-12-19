@@ -496,6 +496,24 @@ pub fn block_stop_signals() {
     win32::catch_stop_events();
 }
 
+/// D-068: `devid daemon shutdown-service`, run by Windows' service manager only.
+#[cfg(windows)]
+pub fn run_shutdown_service() -> io::Result<()> {
+    win32::preshutdown::run_service()
+}
+
+/// The preshutdown service exists only on Windows.
+#[cfg(unix)]
+pub fn run_shutdown_service() -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "the shutdown service is Windows' (D-068)"))
+}
+
+/// Whether Devid's preshutdown service is installed, and then whether it runs (D-068).
+#[cfg(windows)]
+pub fn shutdown_service_running() -> Option<bool> {
+    win32::preshutdown::service_running()
+}
+
 /// The daemon has stopped its services. On Windows, a session that is ending waits for this, so
 /// the databases shut down before the system ends the daemon; elsewhere nothing waits.
 pub fn stopped() {

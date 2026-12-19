@@ -101,7 +101,7 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     if !dry_run && let Some(moved) = platform::free_web_ports(paths) {
         println!("  !!  {moved}");
     }
-    step(dry_run, &format!("run the daemon as a {} (now and at every login)", platform::SERVICE), || {
+    step(dry_run, &format!("run the daemon as a {} ({})", platform::SERVICE, platform::SERVICE_STARTS), || {
         // D-040: the running commands start again in the new daemon. An older daemon does not know
         // the request, and none may run; either way there is nothing to note.
         let _ = request(paths, &Request::RememberRunning);
