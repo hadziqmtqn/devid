@@ -20,7 +20,8 @@ use crate::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -151,6 +152,13 @@ fn stop_shutdown_service() -> String {
 /// D-068: the preshutdown service. A copy of this devid under Program Files runs as LocalService,
 /// with no privilege but the one every process has, starts at boot, and has a minute at shutdown.
 /// `sc create` fails when the service exists, and `sc config` then sets the same.
+/// The service's access list: Windows' default for a new service, which lets only interactive and
+/// service logons read its state, and the same read rights for any signed-in user, so `devid
+/// doctor` over SSH sees it too (the VPS, 2026-12-19). Starting, stopping and changing it stay with
+/// administrators and SYSTEM.
+const SHUTDOWN_SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)\
+     (A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWLOCRRC;;;AU)";
+
 fn shutdown_service_actions() -> Vec<Action> {
     let exe = shutdown_service_dir().join("devid-shutdown.exe");
     let current = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("devid.exe"));
@@ -175,6 +183,7 @@ fn shutdown_service_actions() -> Vec<Action> {
             true,
         ),
         sc(&["privs", SHUTDOWN_SERVICE, "SeChangeNotifyPrivilege"], false),
+        sc(&["sdset", SHUTDOWN_SERVICE, SHUTDOWN_SERVICE_SDDL], false),
         powershell_step(&format!(
             "Set-ItemProperty -LiteralPath {} -Name PreshutdownTimeout -Value {PRESHUTDOWN_TIMEOUT_MS} -Type DWord; \
              Start-Service -Name {SHUTDOWN_SERVICE}",
@@ -541,9 +550,11 @@ pub fn launch(paths: &Paths) -> Result<(), String> {
             Ok(())
         }
         Err(e) => {
-            eprintln!(
-                "devid: the daemon could not leave Task Scheduler's job ({e}); it may not stop cleanly at shutdown"
-            );
+            // A login task's job lets nothing leave (the VPS, 2026-12-19), and its daemon ends with
+            // the session anyway; the task's own output goes nowhere, so this goes to the log.
+            if let Ok(mut log) = open() {
+                let _ = writeln!(log, "devid: the daemon runs inside Task Scheduler's job ({e})");
+            }
             crate::server::run(paths.clone()).map_err(|e| e.to_string())
         }
     }
@@ -975,6 +986,9 @@ mod tests {
         }
         assert!(matches!(&install[copy + 1], Action::Run { ok_to_fail: true, .. }), "create fails once it exists");
         assert_eq!(sc_args("privs"), ["privs", "DevidShutdown", "SeChangeNotifyPrivilege"]);
+        let sd = &sc_args("sdset")[2];
+        assert!(sd.ends_with("(A;;CCLCSWLOCRRC;;;AU)"), "signed-in users read its state, no more: {sd}");
+        assert_eq!(sd.matches("RPWP").count(), 2, "only SYSTEM and administrators start and stop it: {sd}");
         let stop = match &install[0] {
             Action::Run { args, .. } => args.last().unwrap().clone(),
             other => panic!("{other:?}"),
