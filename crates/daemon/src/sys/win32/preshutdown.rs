@@ -26,6 +26,10 @@ use windows_sys::{
         },
         System::{
             Console::CTRL_SHUTDOWN_EVENT,
+            EventLog::{
+                DeregisterEventSource, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE, REPORT_EVENT_TYPE,
+                RegisterEventSourceW, ReportEventW,
+            },
             Services::{
                 CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW,
                 SC_MANAGER_CONNECT, SERVICE_ACCEPT_PRESHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
@@ -86,7 +90,7 @@ fn open_event(access: u32) -> io::Result<Handle> {
 
 /// Takes the first free slot, owned by the calling thread. A slot another user's daemon holds
 /// refuses this user, and one this user's daemon holds already exists; both are skipped.
-fn claim_slot(sid: &str) -> io::Result<Handle> {
+fn claim_slot(sid: &str) -> io::Result<(Handle, u32)> {
     let descriptor = OwnerOnly::from_sddl(&slot_sddl(sid))?;
     let attributes = descriptor.attributes();
     for slot in 0..SLOTS {
@@ -105,10 +109,27 @@ fn claim_slot(sid: &str) -> io::Result<Handle> {
         }
         let mutex = Handle(mutex);
         if error != ERROR_ALREADY_EXISTS {
-            return Ok(mutex);
+            return Ok((mutex, slot));
         }
     }
     Err(io::Error::other(format!("all {SLOTS} of the preshutdown service's slots are taken")))
+}
+
+/// The service's account cannot write to a user's log folder, so it writes to Windows' Application
+/// log, under its own name.
+fn log_event(kind: REPORT_EVENT_TYPE, text: &str) {
+    let name = wide(SERVICE_NAME);
+    // SAFETY: null names this PC, and a NUL-terminated source name.
+    let source = unsafe { RegisterEventSourceW(null(), name.as_ptr()) };
+    if source.is_null() {
+        return;
+    }
+    let text = wide(text);
+    let strings = [text.as_ptr()];
+    // SAFETY: an open source and one NUL-terminated string.
+    unsafe { ReportEventW(source, kind, 0, 0, null_mut(), 1, 0, strings.as_ptr(), null()) };
+    // SAFETY: the source is open and closed once.
+    unsafe { DeregisterEventSource(source) };
 }
 
 /// The daemon's side, on a thread of its own for the daemon's life: holds a slot, and when the
@@ -121,8 +142,9 @@ pub fn watch() {
 }
 
 fn watch_for_shutdown() -> io::Result<()> {
-    let slot = claim_slot(&user_sid()?)?;
+    let (slot, number) = claim_slot(&user_sid()?)?;
     let event = open_event(SYNCHRONIZE)?;
+    eprintln!("devid: Windows' shutdown reaches this daemon through {SERVICE_NAME} (slot {number})");
     // SAFETY: an open event; this thread does nothing else.
     if unsafe { WaitForSingleObject(event.0, INFINITE) } != WAIT_OBJECT_0 {
         return Err(last_error());
@@ -209,9 +231,21 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     let preshutdown = *control == Some(SERVICE_CONTROL_PRESHUTDOWN);
     drop(control);
     if preshutdown {
+        let start = Instant::now();
         // SAFETY: an open event with EVENT_MODIFY_STATE.
         unsafe { SetEvent(event.0) };
-        wait_for_daemons(SERVICE_WAIT);
+        let (daemons, stopped) = wait_for_daemons(SERVICE_WAIT);
+        let took = start.elapsed().as_secs_f64();
+        match stopped {
+            true => log_event(
+                EVENTLOG_INFORMATION_TYPE,
+                &format!("Windows shuts down: {daemons} Devid daemon(s) stopped in {took:.2}s"),
+            ),
+            false => log_event(
+                EVENTLOG_WARNING_TYPE,
+                &format!("Windows shuts down: not every one of {daemons} Devid daemon(s) stopped in {took:.2}s"),
+            ),
+        }
     }
     report(SERVICE_STOPPED, 0, Duration::ZERO, NO_ERROR);
 }
@@ -232,10 +266,12 @@ unsafe extern "system" fn on_control(control: u32, _kind: u32, _data: *mut c_voi
 }
 
 /// Waits until every slot a daemon holds is let go or abandoned, or `limit` passes, telling the
-/// service manager every two seconds that the stop goes on.
-fn wait_for_daemons(limit: Duration) {
+/// service manager every two seconds that the stop goes on. How many daemons there were, and
+/// whether all of them stopped.
+fn wait_for_daemons(limit: Duration) -> (u32, bool) {
     let deadline = Instant::now() + limit;
     let mut checkpoint = 1;
+    let mut daemons = 0;
     for slot in 0..SLOTS {
         let name = wide(&slot_name(slot));
         // SAFETY: a NUL-terminated name.
@@ -244,10 +280,11 @@ fn wait_for_daemons(limit: Duration) {
             continue;
         }
         let mutex = Handle(mutex);
+        daemons += 1;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return;
+                return (daemons, false);
             }
             checkpoint += 1;
             report(SERVICE_STOP_PENDING, checkpoint, Duration::from_secs(5), NO_ERROR);
@@ -259,6 +296,7 @@ fn wait_for_daemons(limit: Duration) {
             }
         }
     }
+    (daemons, true)
 }
 
 /// Whether the service is installed, and then whether it runs.
