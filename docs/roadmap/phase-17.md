@@ -383,6 +383,18 @@ The Intel Mac's VMs were too slow for Windows Server 2025, so the owner rented a
   - A shutdown killed the databases without a word in any log: Task Scheduler ends a task's processes at once, as `Stop-ScheduledTask` also did.
 - **The decision:** D-068, accepted by the owner on 2026-12-19 ("Setuju D-068"): the S4U task at boot instead of the logon task, and a small preshutdown service that signals the daemon, so the databases stop cleanly at shutdown.
 
+### D-068 on the VPS (2026-12-19, PR #220)
+
+- **The service** (`DevidShutdown`, LocalService, `SeChangeNotifyPrivilege` only, a 60 s preshutdown timeout) installed through `devid helper install`; a second run replaced it. A first setup failed at once: `Get-Service -Name` for a missing service makes Windows PowerShell exit with 1 even when silenced, so the step lists services instead.
+- **The signal by hand:** setting `Global\Devid-Preshutdown` as an administrator stopped the daemon in 1.4 s, and MySQL, PostgreSQL and MongoDB each logged a normal shutdown.
+- **Reboot 1:** the databases died uncleanly. The service only got preshutdown 13 s after `shutdown.exe`, after Windows Modules Installer in `PreshutdownOrder`, and found no daemon.
+- **Reboot 2,** with Task Scheduler's log on: Task Scheduler ended the task's instance (event 111) 0.1 s after `shutdown.exe`, before any service heard of the shutdown. Task Scheduler itself only accepts the later SHUTDOWN control.
+- **Reboot 3,** AllowHardTerminate off: the daemon heard the signal, but the databases in the task's job were already dead.
+- **The fix:** the task runs `devid daemon launch`, which starts the daemon with `CREATE_BREAKAWAY_FROM_JOB`; Windows allowed it, the task's instance ends with 0, and the daemon runs on in session 0.
+- **Reboot 4:** "Windows shuts down: 1 Devid daemon(s) stopped in 1.78s" in the Application log; PostgreSQL's fast shutdown and a start without recovery, MySQL's "Shutdown complete", MongoDB's "shutdown complete". After the boot everything was back with nobody signed in, `https://hello.test` answered, and no console window opened.
+- **Cost:** the service idles at 1.6 MB of private memory, the daemon at 2.3 MB.
+- **Still open:** a sign-out with the launched daemon (the spike's daemon survived one), and a standard user, whose S4U task needs "Log on as a batch job".
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.
