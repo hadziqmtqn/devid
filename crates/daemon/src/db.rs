@@ -406,10 +406,13 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
             } else if cfg!(unix) {
                 args.push("--nounixsocket".into());
             }
+            // On Windows mongod opens its --logpath without sharing it, so it could not open the
+            // file the supervisor already writes its output to (`FileNotOpen`); there it logs to
+            // its standard output, which the supervisor puts in the same file.
+            if cfg!(unix) {
+                args.extend(["--logpath".into(), log.clone().into(), "--logappend".into()]);
+            }
             args.extend([
-                "--logpath".into(),
-                log.clone().into(),
-                "--logappend".into(),
                 "--auth".into(),
                 "--wiredTigerCacheSizeGB".into(),
                 "0.25".into(),
@@ -1178,6 +1181,8 @@ mod tests {
         assert!(a.contains("diagnosticDataCollectionEnabled=false"), "{a}");
         assert_eq!(a.contains("--unixSocketPrefix /h/.devid/run"), cfg!(unix), "{a}");
         assert!(!a.contains("--nounixsocket"), "Windows' mongod refuses it: {a}");
+        assert_eq!(a.contains("--logpath"), cfg!(unix), "Windows: mongod logs to the supervisor's file: {a}");
+        assert_eq!(slash(mongo.log.as_deref().expect("a log file")), "/h/.devid/log/mongodb.log");
         let libs = mongo.env.iter().find(|(k, _)| k == "LD_LIBRARY_PATH");
         assert_eq!(libs.is_some(), cfg!(target_os = "linux"), "only Linux needs the bundled OpenSSL 3 (D-058)");
     }
