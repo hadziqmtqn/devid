@@ -451,8 +451,9 @@ pub fn spec(paths: &Paths) -> Spec {
         write_pid: false,
         comm: "nginx",
         stop_signal: crate::sys::SIGQUIT,
-        // Windows (D-066): the running nginx's graceful quit.
-        stop_command: Some(StopCommand::Program(bin(paths), control(paths, "quit"))),
+        // Windows (D-066): the running nginx's graceful quit, through its event as `-s quit`
+        // sets it, or `-s quit` itself.
+        stop_command: Some(StopCommand::Event(r"Global\ngx_quit_", bin(paths), control(paths, "quit"))),
         stop_timeout: crate::supervisor::STOP_TIMEOUT,
         log: None,
         ready_port: None,
@@ -685,7 +686,8 @@ mod tests {
         let spec = spec(&paths);
         let args: Vec<String> = spec.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args[args.len() - 2..], ["-g", "daemon off;"]);
-        let Some(StopCommand::Program(program, stop)) = spec.stop_command else { panic!("a stop command") };
+        let Some(StopCommand::Event(event, program, stop)) = spec.stop_command else { panic!("a stop command") };
+        assert_eq!(event, r"Global\ngx_quit_", "the event `nginx -s quit` sets, with the pid appended");
         assert_eq!(program, spec.program);
         let stop: Vec<String> = stop.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(stop[..stop.len() - 2], args[..args.len() - 2], "the same error log, prefix and config");

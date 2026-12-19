@@ -91,8 +91,13 @@ impl Spec {
 /// A service's own stop on Windows (D-066), where Unix sends its stop signal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StopCommand {
-    /// A program that asks the service to stop, and its arguments: `nginx -s quit`.
+    /// A program that asks the service to stop, and its arguments.
     Program(PathBuf, Vec<OsString>),
+    /// The service's own named event, its pid appended, which a program would set: nginx's
+    /// `Global\ngx_quit_<pid>`, which `nginx -s quit` sets. A program started at the end of a
+    /// session may never run, and nginx then waited out `STOP_TIMEOUT` (on the VM, 2026-12-18). The
+    /// program runs if the event cannot be set.
+    Event(&'static str, PathBuf, Vec<OsString>),
     /// A database's own shutdown (`db::Admin::shutdown`): `mysqladmin shutdown`, `pg_ctl stop`
     /// in fast mode, and MongoDB's `shutdown` command, since `mongod --shutdown` is Linux-only.
     Database { home: PathBuf, engine: crate::db::Engine, series: String, port: u16 },
@@ -435,14 +440,12 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
     }
     match spec.stop_command.clone() {
         None => sys::signal(pid, sys::SIGKILL),
-        Some(StopCommand::Program(program, args)) => {
-            let mut cmd = Command::new(program);
-            cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            sys::service_child(&mut cmd, false);
-            thread::spawn(move || {
-                let _ = cmd.status();
-            });
+        Some(StopCommand::Event(prefix, program, args)) => {
+            if sys::set_named_event(&format!("{prefix}{pid}")).is_err() {
+                run_stop_program(program, args);
+            }
         }
+        Some(StopCommand::Program(program, args)) => run_stop_program(program, args),
         Some(StopCommand::Database { home, engine, series, port }) => {
             // Without a new process first: at a sign-out, mysqladmin and pg_ctl never reached
             // the databases before Windows ended them.
@@ -455,6 +458,16 @@ fn ask_to_stop(spec: &Spec, pid: i32) {
             });
         }
     }
+}
+
+/// Runs a stop program, such as `nginx -s quit`, without waiting for it.
+fn run_stop_program(program: PathBuf, args: Vec<OsString>) {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    sys::service_child(&mut cmd, false);
+    thread::spawn(move || {
+        let _ = cmd.status();
+    });
 }
 
 /// A service left over from a daemon that died would hold its socket, port or data folder; stop it
