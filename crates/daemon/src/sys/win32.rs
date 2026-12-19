@@ -56,7 +56,7 @@ use windows_sys::{
             DISABLE_MAX_PRIVILEGE, EqualSid, GetTokenInformation, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
             SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
             TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
-            TokenElevation, TokenUser,
+            TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -106,6 +106,8 @@ use windows_sys::{
 };
 
 pub use windows_sys::Win32::System::Console::{CTRL_C_EVENT, CTRL_CLOSE_EVENT};
+
+pub mod preshutdown;
 
 /// A handle this process owns, closed when dropped.
 struct Handle(HANDLE);
@@ -223,7 +225,13 @@ unsafe impl Sync for OwnerOnly {}
 impl OwnerOnly {
     /// `admins` adds the Administrators group, whose members hold it only in an elevated token.
     fn new(admins: bool) -> io::Result<Self> {
-        let sddl = wide(&owner_only_sddl(&user_sid()?, admins));
+        Self::from_sddl(&owner_only_sddl(&user_sid()?, admins))
+    }
+
+    /// A descriptor from its SDDL text, for the preshutdown signal's objects (D-068), whose access
+    /// lists also name the service's account.
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let sddl = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `sddl` is NUL-terminated; the descriptor is freed on drop.
         let made = unsafe {
@@ -1294,6 +1302,24 @@ pub fn is_elevated() -> bool {
     read != 0 && elevation.TokenIsElevated != 0
 }
 
+/// Whether this process has an administrator's filtered token: UAC's prompt would elevate this
+/// same account (TokenElevationTypeLimited). A standard account's token is TokenElevationTypeDefault.
+pub fn is_filtered_admin() -> bool {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let token = Handle(token);
+    let mut kind = 0i32;
+    let mut len = 0u32;
+    // SAFETY: TokenElevationType writes a TOKEN_ELEVATION_TYPE, an i32, of the size given.
+    let read = unsafe {
+        GetTokenInformation(token.0, TokenElevationType, (&raw mut kind).cast(), size_of::<i32>() as u32, &mut len)
+    };
+    read != 0 && kind == TokenElevationTypeLimited
+}
+
 /// Starts `program` with `parameters`, one NUL-terminated command line without the program, as an
 /// administrator through UAC's prompt, with no window, and waits for it to end: its exit code. A
 /// declined prompt is `PermissionDenied`.
@@ -1583,7 +1609,8 @@ pub fn call_pipe(name: &str, byte: u8) -> io::Result<()> {
     Ok(())
 }
 
-/// Sends the console's stop events, and the session's end, to `wait_stop_event` from now on.
+/// Sends the console's stop events, the session's end, and the PC's shutdown (the preshutdown
+/// service's signal, D-068) to `wait_stop_event` from now on.
 pub fn catch_stop_events() {
     let handler: unsafe extern "system" fn(u32) -> BOOL = on_console_event;
     // SAFETY: the handler is a plain function that lives as long as the process.
@@ -1595,6 +1622,7 @@ pub fn catch_stop_events() {
         Ok(_) => dispatch_messages(),
         Err(e) => eprintln!("devid: the databases may not stop cleanly at sign-out: {e}"),
     });
+    std::thread::spawn(preshutdown::watch);
 }
 
 /// Waits for a stop event and returns it (a `CTRL_*_EVENT`).

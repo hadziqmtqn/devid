@@ -35,6 +35,8 @@ pub const COPY_COMMANDS: &[&[&str]] =
 pub const REDIRECT_FIX: &str =
     "the nftables redirect is not loaded (a firewall tool may have flushed the ruleset); run `devid helper install`";
 pub const SERVICE: &str = "systemd user unit devid.service";
+/// When the service starts the daemon, as setup says it.
+pub const SERVICE_STARTS: &str = "now and at every login";
 /// The desktop app comes to Linux after the CLI and the TUI (D-057).
 pub const DESKTOP_APP: bool = false;
 

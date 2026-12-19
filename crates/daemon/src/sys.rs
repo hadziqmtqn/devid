@@ -210,10 +210,21 @@ pub fn command_child(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
 }
 
+/// D-068: the daemon, started by the task's launcher outside Task Scheduler's job, which Task
+/// Scheduler ends the moment Windows starts to shut down, before any service hears of it (the VPS,
+/// 2026-12-19). With no console, as the task's own process had none.
 #[cfg(windows)]
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
+pub fn daemon_child(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS);
+}
+
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -517,6 +528,24 @@ pub fn block_stop_signals() {
     win32::catch_stop_events();
 }
 
+/// D-068: `devid daemon shutdown-service`, run by Windows' service manager only.
+#[cfg(windows)]
+pub fn run_shutdown_service() -> io::Result<()> {
+    win32::preshutdown::run_service()
+}
+
+/// The preshutdown service exists only on Windows.
+#[cfg(unix)]
+pub fn run_shutdown_service() -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "the shutdown service is Windows' (D-068)"))
+}
+
+/// Whether Devid's preshutdown service is installed, and then whether it runs (D-068).
+#[cfg(windows)]
+pub fn shutdown_service_running() -> Option<bool> {
+    win32::preshutdown::service_running()
+}
+
 /// The daemon has stopped its services. On Windows, a session that is ending waits for this, so
 /// the databases shut down before the system ends the daemon; elsewhere nothing waits.
 pub fn stopped() {
@@ -645,6 +674,19 @@ pub fn is_root() -> bool {
 #[cfg(windows)]
 pub fn is_root() -> bool {
     win32::is_elevated()
+}
+
+/// Whether this user's setup can make the daemon's boot task (D-068): an elevated process, or an
+/// administrator whose UAC prompt elevates the same account. Task Scheduler registers an S4U task
+/// for no one else (the VPS checks, 2026-12-19).
+#[cfg(windows)]
+pub fn boot_task_possible() -> bool {
+    win32::is_elevated() || win32::is_filtered_admin()
+}
+
+#[cfg(unix)]
+pub fn boot_task_possible() -> bool {
+    false
 }
 
 /// Runs `program args` as an administrator after UAC's prompt (D-066), as `sudo` runs the root step

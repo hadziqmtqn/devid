@@ -2,18 +2,19 @@
 # which is an administrator without UAC prompts:
 #
 #   1. `devid setup` in Devid's default home: the binary and its shims, PATH in the registry, the
-#      logon task that starts the daemon, and the elevated step (the NRPT rule, the CA in the
-#      machine's Root store). HTTP.sys holds port 80 on the runner, so setup moves HTTP to 8088,
-#      and HTTPS stays on 443.
+#      background task that starts the daemon in session 0 (D-068), and the elevated step (the NRPT
+#      rule, the CA in the machine's Root store, the preshutdown service). HTTP.sys holds port 80
+#      on the runner, so setup moves HTTP to 8088, and HTTPS stays on 443.
 #   2. PHP and nginx from upstream (no runtime release has Windows builds yet), and a site.
 #   3. https://shop.test/ and its subdomain https://acme.shop.test/ by name, with every check on:
 #      Windows' own curl.exe (Schannel, with the CRL), then headless Chrome and Edge.
-#   4. `devid self-update` while the logon task's daemon runs (W4): a release on disk holds this same
+#   4. `devid self-update` while the task's daemon runs (W4): a release on disk holds this same
 #      devid.exe, labelled 99.0.0. Its real setup moves the running devid.exe aside, puts itself in
 #      place and restarts the daemon from it: a new file at the same path, a new daemon, and the site
 #      still answers.
-#   5. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, the
-#      user's Path as it was, and nothing of Devid's running.
+#   5. The preshutdown service's signal (D-068), set by hand: the daemon stops its servers and says so.
+#   6. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, no
+#      service or its folder, the user's Path as it was, and nothing of Devid's running.
 #
 #   pwsh -File scripts/windows-setup-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -25,7 +26,7 @@ $Devid = (Resolve-Path $Devid).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) "devid-setup-e2e-$PID"
 $downloads = Join-Path $work 'downloads'
 New-Item -ItemType Directory -Force $downloads | Out-Null
-# Devid's default home, which the logon task runs: no DEVID_HOME, and no HOME that the task's
+# Devid's default home, which the task runs: no DEVID_HOME, and no HOME that the task's
 # daemon would not see.
 Remove-Item Env:DEVID_HOME, Env:HOME -ErrorAction SilentlyContinue
 $home_ = Join-Path $env:USERPROFILE '.devid'
@@ -63,9 +64,10 @@ function UserPath {
     finally { $key.Dispose() }
 }
 
-# One logon task per user, named by the user's SID (W4).
+# One task per user, named by the user's SID (W4).
 $TaskName = '\Devid-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Task { & schtasks.exe /Query /TN $TaskName 2>&1 | Out-Null; $LASTEXITCODE -eq 0 }
+$ServiceDir = Join-Path $env:ProgramFiles 'Devid'
 
 # A page through Windows' own curl.exe: no -k, no --resolve, no --ssl-no-revoke.
 function Page([string]$url) {
@@ -92,7 +94,8 @@ $ok = $false
 try {
     Step 'before setup'
     if (Test-Path $home_) { Fail "$home_ is there before setup" }
-    if (Task) { Fail "a logon task $TaskName is there before setup" }
+    if (Task) { Fail "a task $TaskName is there before setup" }
+    if (Get-Service DevidShutdown -ErrorAction SilentlyContinue) { Fail 'the shutdown service is there before setup' }
     Write-Host "user Path before: $pathBefore"
 
     Step 'downloads: PHP 8.5 and nginx'
@@ -120,14 +123,28 @@ try {
     if ((UserPath) -notlike "$(Join-Path $home_ 'bin');*" -and (UserPath) -ne (Join-Path $home_ 'bin')) {
         Fail "Devid's bin is not first in the user's Path: $(UserPath)"
     }
-    if (-not (Task)) { Fail "no logon task $TaskName" }
+    if (-not (Task)) { Fail "no task $TaskName" }
+    $xml = [xml](& schtasks.exe /Query /TN $TaskName /XML)
+    # An empty <BootTrigger /> reads as an empty string, so the trigger is looked for by its name.
+    $boot = $xml.Task.Triggers.ChildNodes | Where-Object LocalName -eq 'BootTrigger'
+    if ($xml.Task.Principals.Principal.LogonType -ne 'S4U' -or -not $boot) {
+        Fail "the task is not an S4U task at boot: $($xml.OuterXml)"
+    }
+    $daemon = Get-CimInstance Win32_Process -Filter "Name = 'devid.exe'" | Where-Object CommandLine -match ' daemon run$'
+    if (@($daemon).Count -ne 1 -or (Get-Process -Id $daemon.ProcessId).SessionId -ne 0) { Fail 'the daemon does not run in session 0' }
+    $service = Get-CimInstance Win32_Service -Filter "Name = 'DevidShutdown'"
+    if (-not $service -or $service.State -ne 'Running' -or $service.StartName -ne 'NT AUTHORITY\LocalService' -or
+        $service.StartMode -ne 'Auto') { Fail "the shutdown service: $($service | Format-List | Out-String)" }
     $config = Get-Content (Join-Path $home_ 'config.toml') -Raw
     if ($config -notmatch '(?m)^http_port = 8088$' -or $config -notmatch '(?m)^https_port = 443$' -or $config -notmatch '(?m)^dns_port = 53$') {
         Fail "config.toml's ports: $config"
     }
     $status = (Devid helper status) -join "`n"
-    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted') { Fail "helper status: $status" }
-    Write-Host 'ok: setup installed Devid, its PATH, its logon task and the elevated step'
+    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted' -or $status -notmatch 'ok\s+shutdown service' -or
+        $status -notmatch 'ok\s+background task at boot') {
+        Fail "helper status: $status"
+    }
+    Write-Host 'ok: setup installed Devid, its PATH, its background task in session 0 and the elevated step'
 
     Step 'PHP 8.5, nginx and a site'
     Devid php install 8.5 --from $php | Write-Host
@@ -176,12 +193,13 @@ try {
     $doctor = (& $installed doctor 2>&1) -join "`n"
     Write-Host $doctor
     foreach ($line in @(
-            'logon task runs',
+            'background task runs',
             'daemon answers',
             'DNS listening on 127\.0\.0\.1:53',
             'nginx running',
             'system: NRPT rule',
             'system: CA trusted',
+            'system: shutdown service',
             '\*\.test resolves to 127\.0\.0\.1 through Windows',
             'Windows sends \.test lookups to Devid''s DNS',
             'port 53 \(DNS\) is free for Devid',
@@ -224,12 +242,37 @@ try {
     WaitFor 'https://shop.test/ after the update' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
     Write-Host 'ok: self-update replaced the running devid.exe and restarted the daemon from the new one'
 
+    Step 'the preshutdown signal'
+    # What DevidShutdown does at shutdown, by hand: the event that every daemon waits on. An
+    # administrator may set it, as the service may. It stays set until reset, which then lets the
+    # task start the daemon again.
+    $log = Join-Path $home_ 'log\daemon.log'
+    $signal = [Threading.EventWaitHandle]::OpenExisting('Global\Devid-Preshutdown')
+    try {
+        $daemon = Daemons $installed
+        [void]$signal.Set()
+        WaitFor 'the daemon to stop at the signal' { -not (Get-Process -Id $daemon[0].ProcessId -ErrorAction SilentlyContinue) } 60
+        $said = (Get-Content $log -Tail 60) -join "`n"
+        if ($said -notmatch 'Windows shuts down; stopping' -or $said -notmatch 'stopped in [0-9.]+s; Windows may shut down') {
+            Fail "daemon.log at the signal: $said"
+        }
+        if (Get-Process -Name nginx, php-cgi -ErrorAction SilentlyContinue) { Fail 'nginx or PHP still runs after the signal' }
+    } finally {
+        [void]$signal.Reset()
+        $signal.Dispose()
+    }
+    & schtasks.exe /Run /TN $TaskName | Out-Null
+    WaitFor 'https://shop.test/ after the signal' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    Write-Host 'ok: the preshutdown signal stopped the daemon cleanly, and the task started it again'
+
     Step 'devid uninstall --purge'
     # The build under test, not the installed devid.exe, which uninstall deletes.
     Devid uninstall --purge | Write-Host
     WaitFor 'Devid to stop' { -not (Get-Process -Name devid, nginx, php-cgi -ErrorAction SilentlyContinue) } 30
     if (Test-Path $home_) { Fail "$home_ is still there: $(Get-ChildItem -Recurse $home_ | Out-String)" }
-    if (Task) { Fail 'the logon task is still there' }
+    if (Task) { Fail 'the task is still there' }
+    if (Get-Service DevidShutdown -ErrorAction SilentlyContinue) { Fail 'the shutdown service is still there' }
+    if (Test-Path $ServiceDir) { Fail "$ServiceDir is still there" }
     if (Get-DnsClientNrptRule | Where-Object Comment -eq 'Devid') { Fail 'the NRPT rule is still there' }
     if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*CN=Devid Local CA*') { Fail 'the CA is still trusted' }
     if ([string](UserPath) -ne [string]$pathBefore) { Fail "the user's Path changed: before '$pathBefore', now '$(UserPath)'" }
