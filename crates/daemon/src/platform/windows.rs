@@ -42,7 +42,7 @@ pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
 pub const SERVICE: &str = "background task";
 /// When the task starts the daemon, as setup says it (D-068).
-pub const SERVICE_STARTS: &str = "now and at every boot, signed in or not";
+pub const SERVICE_STARTS: &str = "now, and at every boot or login";
 
 /// D-068: the Windows service that stops the daemons cleanly when the PC shuts down
 /// (`sys::win32::preshutdown`), installed by the elevated step.
@@ -232,7 +232,13 @@ pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
     let rule = nrpt_rules()
         .is_ok_and(|(local, _)| local.iter().any(|(names, servers)| sends_to_devid(names, servers, &plan.tld)));
     let trusted = ca_der(&plan.ca_cert).is_some_and(|der| crate::sys::in_machine_root(&der).unwrap_or(false));
-    vec![("NRPT rule", rule), ("CA trusted", trusted), ("shutdown service", shutdown_service_runs())]
+    let mut status = vec![("NRPT rule", rule), ("CA trusted", trusted), ("shutdown service", shutdown_service_runs())];
+    // A standard account cannot have the boot task (`Start`), so only an administrator's setup is
+    // missing it.
+    if crate::sys::boot_task_possible() {
+        status.push(("background task at boot", boot_task_on()));
+    }
+    status
 }
 
 /// Whether the preshutdown service runs (D-068).
@@ -406,11 +412,24 @@ pub fn service_path() -> PathBuf {
     PathBuf::from(task().unwrap_or_else(|_| task_name("<your SID>")))
 }
 
-/// The daemon's task (D-068) in Task Scheduler's XML: `devid daemon launch` at boot, as the user, in
-/// the background, which starts the daemon outside Task Scheduler's job (`launch`). An S4U logon gives the task the user's identity without a password, in session
-/// 0: it runs whether or not the user is signed in, a sign-out leaves it alone, and no console
-/// program it starts can open a window on the user's desktop (the VPS checks, phase-17.md). The
-/// preshutdown service stops it cleanly when the PC shuts down. Task Scheduler's defaults would end
+/// When the daemon's task starts it (D-068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// At boot, with an S4U logon: the user's identity without a password, in session 0. It runs
+    /// whether or not the user is signed in, a sign-out leaves it alone, no console program it
+    /// starts can open a window on the user's desktop, and the preshutdown service stops it cleanly
+    /// when the PC shuts down. Task Scheduler registers an S4U task only for the user's own
+    /// elevated token (the VPS checks, 2026-12-19): an administrator's setup does it in its UAC
+    /// step.
+    Boot,
+    /// At login, in the user's session, as before D-068: what a standard account gets, whose UAC
+    /// prompt elevates another account, and an administrator's setup until its UAC step.
+    Login,
+}
+
+/// The daemon's task (D-068) in Task Scheduler's XML: `devid daemon launch` as the user, in the
+/// background, at boot or at login (`Start`), which starts the daemon outside Task Scheduler's job
+/// (`launch`). Task Scheduler's defaults would end
 /// it after 72 hours, keep it from starting on battery and end it when the PC goes on battery, and
 /// run it at priority 7: CPU below normal, with low I/O and memory priority, which would slow every
 /// page while the PC is busy, as launchd's `ProcessType` Background did (macos.rs). Priority 4 is
@@ -423,18 +442,23 @@ pub fn service_path() -> PathBuf {
 /// time trigger from a fixed day in the past, which also starts the daemon within five minutes of
 /// `devid setup` should its own start fail. `devid daemon stop` turns the task off (`keep_stopped`),
 /// since the trigger cannot tell a clean stop from a crash.
-pub fn task_xml(sid: &str, bin: &Path) -> String {
+pub fn task_xml(sid: &str, bin: &Path, start: Start) -> String {
     let (sid, bin) = (xml(sid), xml(&bin.display().to_string()));
+    let (trigger, logon) = match start {
+        Start::Boot => ("<BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>".to_string(), "S4U"),
+        Start::Login => (
+            format!("<LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{sid}</UserId>\n    </LogonTrigger>"),
+            "InteractiveToken",
+        ),
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Devid's daemon: local sites, PHP, the web server and the databases, in the background from boot. `devid setup` made this task, and `devid uninstall` removes it.</Description>
+    <Description>Devid's daemon: local sites, PHP, the web server and the databases, in the background. `devid setup` made this task, and `devid uninstall` removes it.</Description>
   </RegistrationInfo>
   <Triggers>
-    <BootTrigger>
-      <Enabled>true</Enabled>
-    </BootTrigger>
+    {trigger}
     <TimeTrigger>
       <StartBoundary>2026-01-01T00:00:00Z</StartBoundary>
       <Enabled>true</Enabled>
@@ -447,7 +471,7 @@ pub fn task_xml(sid: &str, bin: &Path) -> String {
   <Principals>
     <Principal id="Author">
       <UserId>{sid}</UserId>
-      <LogonType>S4U</LogonType>
+      <LogonType>{logon}</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -553,8 +577,13 @@ fn schtasks(args: &[&OsStr]) -> io::Result<()> {
     Err(io::Error::other(format!("`schtasks {}` failed: {said}", args.join(" "))))
 }
 
-/// Registers the task and starts it, so the daemon runs now and at every boot. Task Scheduler
-/// cannot set an environment variable, so the task runs Devid's default home.
+/// Registers the task and starts it, so the daemon runs now and at every boot or login. Task
+/// Scheduler cannot set an environment variable, so the task runs Devid's default home.
+///
+/// An elevated setup registers the boot task itself. Without elevation Task Scheduler refuses an S4U
+/// task, and it refuses to turn one back on or to replace it, so a boot task already there is
+/// started as it is, or, after `devid daemon stop` turned it off, the daemon is started by hand until
+/// the UAC step (`elevated_task`) registers it again. Otherwise the task starts at login.
 pub fn load_service(paths: &Paths) -> io::Result<()> {
     if paths.home != paths::user_home().join(".devid") {
         return Err(io::Error::other(format!(
@@ -564,7 +593,25 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
         )));
     }
     let sid = crate::sys::user_sid()?;
-    let (xml, task) = (task_xml(&sid, &install::installed_bin(paths)), task_name(&sid));
+    if crate::sys::is_root() {
+        return register(paths, &sid, Start::Boot);
+    }
+    match task_state(&task_name(&sid)) {
+        Some((Start::Boot, true)) => {
+            stop_daemon(paths);
+            schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), &task_name(&sid)])
+        }
+        Some((Start::Boot, false)) => {
+            stop_daemon(paths);
+            launch(paths).map_err(io::Error::other)
+        }
+        _ => register(paths, &sid, Start::Login),
+    }
+}
+
+/// Registers `sid`'s task to start the daemon at `start`, replacing what was there, and starts it.
+fn register(paths: &Paths, sid: &str, start: Start) -> io::Result<()> {
+    let (xml, task) = (task_xml(sid, &install::installed_bin(paths), start), task_name(sid));
     fs::create_dir_all(paths.run_dir())?;
     let file = paths.run_dir().join("task.xml");
     fs::write(&file, utf16(&xml))?;
@@ -580,6 +627,67 @@ pub fn load_service(paths: &Paths) -> io::Result<()> {
     let _ = fs::remove_file(&file);
     created?;
     schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), &task])
+}
+
+/// The UAC step's part in the task (D-068), for the user `sid` who ran setup. Installing, the task
+/// becomes the boot task when this elevated process is that user, as for an administrator; a
+/// standard account's prompt elevates another account, which Task Scheduler does not let register
+/// an S4U task for it, so its task stays the login task. Uninstalling, the task goes whoever
+/// elevated, since the user could not delete a boot task without elevation. What it did, for the
+/// helper's report.
+pub fn elevated_task(install: bool, sid: &str) -> Result<String, String> {
+    let task = task_name(sid);
+    if !install {
+        let _ = schtasks(&[OsStr::new("/Delete"), OsStr::new("/TN"), &task, OsStr::new("/F")]);
+        return Ok(format!("removed the background task {}", task.to_string_lossy()));
+    }
+    if crate::sys::user_sid().map_err(|e| e.to_string())? != sid {
+        return Ok("the background task starts at login: an S4U task needs the user's own administrator rights".into());
+    }
+    let paths = Paths::from_env();
+    if paths.home != paths::user_home().join(".devid") {
+        return Ok("the background task runs Devid's default home only; nothing to change".into());
+    }
+    // D-040: the running commands start again in the restarted daemon.
+    let _ = protocol::request(&paths, &Request::RememberRunning);
+    register(&paths, sid, Start::Boot).map_err(|e| e.to_string())?;
+    Ok(format!("the background task {} starts the daemon at every boot", task.to_string_lossy()))
+}
+
+/// The task's start and whether it is turned on, from its XML, or None when there is none.
+fn task_state(task: &OsStr) -> Option<(Start, bool)> {
+    let out = Command::new(system32("schtasks.exe"))
+        .args([OsStr::new("/Query"), OsStr::new("/TN"), task, OsStr::new("/XML")])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    parse_task_state(&decode(&out.stdout))
+}
+
+/// schtasks writes the XML in UTF-16 or in the console's code page, which keeps its ASCII tags.
+fn decode(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).take(64).all(|b| *b == 0) {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// `task_state` from the XML: S4U starts at boot, and the task's own `Enabled`, the one in
+/// `Settings`, says whether it is on.
+fn parse_task_state(xml: &str) -> Option<(Start, bool)> {
+    let start = if xml.contains("<LogonType>S4U</LogonType>") { Start::Boot } else { Start::Login };
+    let settings = &xml[xml.find("<Settings>")?..];
+    let settings = &settings[..settings.find("</Settings>")?];
+    Some((start, !settings.contains("<Enabled>false</Enabled>")))
+}
+
+/// Whether the user's task is a boot task that is turned on: the UAC step's part, which
+/// `system_status` lists where the user can make it.
+fn boot_task_on() -> bool {
+    task().is_ok_and(|task| task_state(&task) == Some((Start::Boot, true)))
 }
 
 /// Asks the daemon to stop over its pipe and waits until it is gone, as `stop` on macOS and Linux
@@ -721,7 +829,8 @@ mod tests {
     /// nothing that would stop it or slow it down.
     #[test]
     fn the_task_runs_the_daemon_as_the_user_in_the_background() {
-        let task = task_xml("S-1-5-21-1-2-3-1001", Path::new(r"C:\Users\Ana & Bo\.devid\bin\devid.exe"));
+        let bin = Path::new(r"C:\Users\Ana & Bo\.devid\bin\devid.exe");
+        let task = task_xml("S-1-5-21-1-2-3-1001", bin, Start::Boot);
         assert_eq!(task.matches("<UserId>S-1-5-21-1-2-3-1001</UserId>").count(), 1, "the principal");
         assert!(task.contains("<BootTrigger>") && task.contains("<LogonType>S4U</LogonType>"), "{task}");
         assert!(!task.contains("LogonTrigger") && !task.contains("InteractiveToken"), "not in the user's session");
@@ -739,6 +848,33 @@ mod tests {
         assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"), "one daemon");
         let file = utf16(&task);
         assert_eq!(file[..4], [0xFF, 0xFE, b'<', 0], "UTF-16 with its byte order mark, as declared");
+        assert_eq!(parse_task_state(&task), Some((Start::Boot, true)));
+
+        // A standard account's task: at its login, in its session, otherwise the same.
+        let login = task_xml("S-1-5-21-1-2-3-1001", bin, Start::Login);
+        assert_eq!(login.matches("<UserId>S-1-5-21-1-2-3-1001</UserId>").count(), 2, "the trigger and the principal");
+        assert!(login.contains("<LogonTrigger>") && login.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(!login.contains("BootTrigger") && !login.contains("S4U"), "{login}");
+        assert!(login.contains("<Arguments>daemon launch</Arguments>") && login.contains("<Interval>PT5M</Interval>"));
+        assert_eq!(parse_task_state(&login), Some((Start::Login, true)));
+    }
+
+    /// `devid daemon stop` turns the task off: its own Enabled in Settings, not a trigger's.
+    #[test]
+    fn the_task_state_reads_the_tasks_own_switch() {
+        let on = task_xml("S-1-5-21-1-2-3-1001", Path::new(r"C:\devid.exe"), Start::Boot);
+        let off = on.replace(
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>true</Enabled>",
+            "<AllowStartOnDemand>true</AllowStartOnDemand>\n    <Enabled>false</Enabled>",
+        );
+        assert_ne!(on, off);
+        assert_eq!(parse_task_state(&off), Some((Start::Boot, false)));
+        let trigger_off = on.replacen("<Enabled>true</Enabled>", "<Enabled>false</Enabled>", 1);
+        assert_eq!(parse_task_state(&trigger_off), Some((Start::Boot, true)), "a trigger's switch is not the task's");
+        assert_eq!(parse_task_state("ERROR: The system cannot find the file specified."), None);
+        let wide: Vec<u8> = "<Task>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode(&wide), "<Task>");
+        assert_eq!(decode(b"<Task>"), "<Task>");
     }
 
     /// With no redirect, a site's address drops its port only when the web server listens on 80
@@ -908,9 +1044,16 @@ mod tests {
     /// test name, reads it back and removes it.
     #[cfg(windows)]
     #[test]
-    fn task_scheduler_takes_the_logon_task() {
+    fn task_scheduler_takes_both_tasks() {
+        for start in [Start::Boot, Start::Login] {
+            task_scheduler_takes(start);
+        }
+    }
+
+    #[cfg(windows)]
+    fn task_scheduler_takes(start: Start) {
         let name = format!(r"\Devid-test-{}", std::process::id());
-        let task = task_xml(&crate::sys::user_sid().unwrap(), Path::new(r"C:\devid-test\bin\devid.exe"));
+        let task = task_xml(&crate::sys::user_sid().unwrap(), Path::new(r"C:\devid-test\bin\devid.exe"), start);
         let file = std::env::temp_dir().join(format!("devid-task-{}.xml", std::process::id()));
         fs::write(&file, utf16(&task)).unwrap();
         let created = schtasks(&[
@@ -924,9 +1067,11 @@ mod tests {
         let _ = fs::remove_file(&file);
         created.unwrap();
         let queried = schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(&name)]);
+        let state = task_state(OsStr::new(&name));
         let deleted = schtasks(&[OsStr::new("/Delete"), OsStr::new("/TN"), OsStr::new(&name), OsStr::new("/F")]);
         queried.unwrap();
         deleted.unwrap();
+        assert_eq!(state, Some((start, true)), "read back from schtasks' XML");
         assert!(schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(&name)]).is_err(), "removed");
     }
 

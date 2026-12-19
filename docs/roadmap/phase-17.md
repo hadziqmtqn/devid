@@ -393,7 +393,10 @@ The Intel Mac's VMs were too slow for Windows Server 2025, so the owner rented a
 - **The fix:** the task runs `devid daemon launch`, which starts the daemon with `CREATE_BREAKAWAY_FROM_JOB`; Windows allowed it, the task's instance ends with 0, and the daemon runs on in session 0.
 - **Reboot 4:** "Windows shuts down: 1 Devid daemon(s) stopped in 1.78s" in the Application log; PostgreSQL's fast shutdown and a start without recovery, MySQL's "Shutdown complete", MongoDB's "shutdown complete". After the boot everything was back with nobody signed in, `https://hello.test` answered, and no console window opened.
 - **Cost:** the service idles at 1.6 MB of private memory, the daemon at 2.3 MB.
-- **Still open:** a sign-out with the launched daemon (the spike's daemon survived one), and a standard user, whose S4U task needs "Log on as a batch job".
+- **Sign-out:** the owner signed out of Remote Desktop and back in; the daemon and the three databases ran on, the same processes since boot, in session 0.
+- **A test account `devidtest`:** as a standard account, `devid setup` stopped at "Access is denied" when it registered the task. A probe in its own Remote Desktop session found every S4U variant refused (boot trigger, login trigger, neither), with "Log on as a batch job" granted and after a reboot, while a login task was accepted. As an administrator it was still refused with its filtered token, and allowed everything once elevated. The built-in Administrator's token is never filtered, which is why the first checks passed. With a filtered token the account could read, run, end and turn off its boot task, not turn it back on or delete it.
+- **The amendment (D-068):** an administrator's boot task is registered in setup's UAC step, and a standard account keeps the login task. The owner compared both ways with what Herd and Laragon do and chose this one.
+
 
 ## W3 in steps (2026-12-01)
 

@@ -136,6 +136,10 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     } else {
         println!("  {} {} via {}:", if dry_run { "-" } else { ".." }, platform::SYSTEM_SETUP, platform::ELEVATE_WITH);
         helper(HelperAction::Install { dry_run }, paths)?;
+        // Windows (D-068): the UAC step may have started the daemon again from its boot task.
+        if !dry_run {
+            wait_until(Duration::from_secs(15), || request(paths, &Request::Status).is_ok());
+        }
     }
     trust_in_browsers(paths, dry_run);
 

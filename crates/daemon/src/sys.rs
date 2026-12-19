@@ -657,6 +657,19 @@ pub fn is_root() -> bool {
     win32::is_elevated()
 }
 
+/// Whether this user's setup can make the daemon's boot task (D-068): an elevated process, or an
+/// administrator whose UAC prompt elevates the same account. Task Scheduler registers an S4U task
+/// for no one else (the VPS checks, 2026-12-19).
+#[cfg(windows)]
+pub fn boot_task_possible() -> bool {
+    win32::is_elevated() || win32::is_filtered_admin()
+}
+
+#[cfg(unix)]
+pub fn boot_task_possible() -> bool {
+    false
+}
+
 /// Runs `program args` as an administrator after UAC's prompt (D-066), as `sudo` runs the root step
 /// elsewhere, and waits for it: its exit code. The elevated process has no console of this one's,
 /// so it reports through a pipe at `report` (`report_to`), and `print` gets each line as it comes.

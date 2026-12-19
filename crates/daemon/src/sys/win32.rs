@@ -56,7 +56,7 @@ use windows_sys::{
             DISABLE_MAX_PRIVILEGE, EqualSid, GetTokenInformation, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
             SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
             TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
-            TokenElevation, TokenUser,
+            TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -1297,6 +1297,24 @@ pub fn is_elevated() -> bool {
         )
     };
     read != 0 && elevation.TokenIsElevated != 0
+}
+
+/// Whether this process has an administrator's filtered token: UAC's prompt would elevate this
+/// same account (TokenElevationTypeLimited). A standard account's token is TokenElevationTypeDefault.
+pub fn is_filtered_admin() -> bool {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let token = Handle(token);
+    let mut kind = 0i32;
+    let mut len = 0u32;
+    // SAFETY: TokenElevationType writes a TOKEN_ELEVATION_TYPE, an i32, of the size given.
+    let read = unsafe {
+        GetTokenInformation(token.0, TokenElevationType, (&raw mut kind).cast(), size_of::<i32>() as u32, &mut len)
+    };
+    read != 0 && kind == TokenElevationTypeLimited
 }
 
 /// Starts `program` with `parameters`, one NUL-terminated command line without the program, as an

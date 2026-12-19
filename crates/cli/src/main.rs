@@ -553,6 +553,9 @@ enum HelperAction {
         /// its own to print to
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Windows (D-068): the SID of the user whose setup this is, for the daemon's task
+        #[arg(long)]
+        task_user: Option<String>,
     },
 }
 
@@ -2075,9 +2078,13 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
                 args.extend([flag.into(), value.into()]);
             }
             args.extend(["--ca".into(), plan.ca_cert.clone().into_os_string()]);
+            // D-068: the elevated process makes or removes this user's daemon task, and may be
+            // another account, so it gets the user's SID.
+            #[cfg(windows)]
+            args.extend(["--task-user".into(), devid_daemon::sys::user_sid().map_err(|e| e.to_string())?.into()]);
             elevate(paths, args)
         }
-        HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca, report } => {
+        HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca, report, task_user } => {
             if !devid_daemon::sys::is_root() {
                 return Err(format!(
                     "`helper apply` must run as {}; use `devid helper install`",
@@ -2095,7 +2102,15 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
                 h::apply(&actions, |step| {
                     let _ = writeln!(out, "  {step}");
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+                #[cfg(windows)]
+                if let Some(sid) = &task_user {
+                    let did = devid_daemon::platform::windows::elevated_task(mode == "install", sid)?;
+                    let _ = writeln!(out, "  {did}");
+                }
+                #[cfg(not(windows))]
+                let _ = &task_user;
+                Ok(())
             });
             // Through a report, the error goes there too: this process has no console to show it.
             let _ = match &applied {

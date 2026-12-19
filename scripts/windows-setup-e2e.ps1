@@ -140,7 +140,8 @@ try {
         Fail "config.toml's ports: $config"
     }
     $status = (Devid helper status) -join "`n"
-    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted' -or $status -notmatch 'ok\s+shutdown service') {
+    if ($status -notmatch 'ok\s+NRPT rule' -or $status -notmatch 'ok\s+CA trusted' -or $status -notmatch 'ok\s+shutdown service' -or
+        $status -notmatch 'ok\s+background task at boot') {
         Fail "helper status: $status"
     }
     Write-Host 'ok: setup installed Devid, its PATH, its background task in session 0 and the elevated step'
