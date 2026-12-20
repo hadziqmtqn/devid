@@ -5,6 +5,19 @@
 
 const { invoke } = window.__TAURI__.core;
 const daemon = (req) => invoke('daemon', { req });
+// The words for this system (Phase 17 W5c): main.rs sets DEVID_PLATFORM before this file runs.
+const WIN = window.DEVID_PLATFORM === 'windows';
+const OS = WIN ? {
+  here: 'this PC', files: 'Explorer', inFiles: '', key: 'Ctrl+', icon: 'notification-area icon', iconIn: 'the notification area',
+  term: 'a terminal', Term: 'A terminal window', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
+  notify: 'A Windows notification with the sender and the subject. Turn Devid\'s notifications off or on in Windows Settings › System › Notifications.',
+  notifyOn: 'Notifications are on',
+} : {
+  here: 'this Mac', files: 'Finder', inFiles: ' in Finder', key: '⌘', icon: 'menu-bar icon', iconIn: 'the menu bar',
+  term: 'Terminal', Term: 'Terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
+  notify: 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.',
+  notifyOn: 'Notifications are on; if macOS asks, choose Options, then Allow',
+};
 const SUPPORTED_PHP = ['8.3', '8.4', '8.5', '8.6']; // php::SUPPORTED (D-009, D-062)
 const SERVERS = {
   nginx: { label: 'nginx', hint: 'Fast and familiar if you come from Valet or Forge.', recommended: true },
@@ -365,17 +378,17 @@ const PAGES = {
     tools: () => S.site ? [btn('Open in browser', () => openTarget({ what: 'site', name: S.site }), '', { title: 'Open ' + (openedSite()?.url || '') })] : [
       // D-063: a new project, or a folder that exists (the prototype's "Link a site").
       h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': 'Add a site', title: 'Add a site', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
-        disabled: !!S.busy, onclick: (e) => menu(e.currentTarget, [{ label: 'New project…', kbd: '⌘N', run: newProject }, { label: 'Link a folder…', run: linkSite }]) },
+        disabled: !!S.busy, onclick: (e) => menu(e.currentTarget, [{ label: 'New project…', kbd: OS.key + 'N', run: newProject }, { label: 'Link a folder…', run: linkSite }]) },
       icon('plus'))] },
   php: { title: 'PHP', sub: () => 'PHP 8.3 to 8.6 side by side; pick one per site.',
     load: () => daemon({ cmd: 'php_list' }), render: phpPage },
   server: { title: 'Web Server', sub: () => 'Status, engine choice and configuration.', load: () => daemon({ cmd: 'server_list' }), render: serverPage },
   mail: { title: 'Mail', heading: () => (S.mailSettings && S.status?.mail?.state === 'running' ? 'Mail settings' : 'Mail'), sub: mailSub,
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
-  databases: { title: 'Databases', sub: () => 'MySQL, PostgreSQL and MongoDB, run by Devid on this Mac.', load: loadDatabases, render: dbRender },
+  databases: { title: 'Databases', sub: () => 'MySQL, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
   logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + '/log.', load: loadLogs, render: logsPage },
   agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage },
-  settings: { title: 'Settings', sub: () => 'Preferences for Devid on this Mac.', load: async () => ({}), render: settingsPage },
+  settings: { title: 'Settings', sub: () => 'Preferences for Devid on ' + OS.here + '.', load: async () => ({}), render: settingsPage },
 };
 
 /** The prototype's "Link a site": a folder, then what Devid detects there, before anything is saved. */
@@ -686,7 +699,7 @@ function npForm(np) {
     meta.group !== 'js' && np.tpl !== 'static' ? opt('PHP', 'Default follows Devid’s default PHP. A version pins the site to it, as Isolate does.',
       npSelect('PHP version', np.php, phpOptions, (v) => { np.php = v; npDraw(); })) : null,
     t.kits.length ? opt(kind, np.tpl === 'symfony' ? 'The web app adds Twig, Doctrine, forms and Mailer (composer require webapp), without Docker files. The skeleton is the bare kernel, with no database layer.'
-      : 'Laravel’s starter kits build with Vite+, which needs Node.js 22.18+, 24.11+ or 26+' + (np.node ? '; this Mac has ' + np.node + '.' : '; no Node.js was found.') + ' They come from each kit’s main branch, as Laravel’s installer takes them.',
+      : 'Laravel’s starter kits build with Vite+, which needs Node.js 22.18+, 24.11+ or 26+' + (np.node ? '; ' + OS.here + ' has ' + np.node + '.' : '; no Node.js was found.') + ' They come from each kit’s main branch, as Laravel’s installer takes them.',
     npSelect(kind, np.kit, [{ value: '', label: np.tpl === 'symfony' ? 'Web app' : 'None' }].concat(t.kits.map((k) =>
       ({ value: k, label: capital(k), disabled: !!kitLimit, title: kitLimit || null }))),
     (v) => { np.kit = v; if (v === 'skeleton') np.db = ''; npDraw(); })) : null,
@@ -715,8 +728,8 @@ function npForm(np) {
             onkeydown: (e) => { if (e.key === 'Enter') npCreate(np); } }),
           h('div.np-hint', { id: 'np-name-h' }),
           h('div.np-label', {}, 'Folder', tip(np.parked.length
-            ? 'A parked folder, where the project is served by its folder’s name, or another folder you choose in Finder, which Devid links.'
-            : 'No folder is parked yet. Devid makes ~/Sites and parks it, unless you choose another folder in Finder, which Devid links.')),
+            ? 'A parked folder, where the project is served by its folder’s name, or another folder you choose' + OS.inFiles + ', which Devid links.'
+            : 'No folder is parked yet. Devid makes ~/Sites and parks it, unless you choose another folder' + OS.inFiles + ', which Devid links.')),
           np.parked.length ? npSelect('Folder', np.folder, folders, pickFolder)
             : h('button.dv-select.np-field', { type: 'button', 'aria-label': 'Folder', disabled: !!S.busy,
               onclick: () => { np.focus = 'Folder'; pickFolder('other'); } },
@@ -851,7 +864,7 @@ function npJob(np) {
         np.logName ? h('button.dv-btn.ghost', { type: 'button', onclick: showLog }, 'Show log') : null),
       h('pre.np-log' + (failed ? '.is-err' : ''), { 'aria-labelledby': 'np-log-l' }, failed ? np.error : (np.log || 'Waiting for the first lines…')),
       failed && np.path ? h('div.np-sectionh', {}, h('span', {}, 'The folder'),
-        btn('Show in Finder', () => openTarget({ what: 'finder', path: np.path }))) : null),
+        btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: np.path }))) : null),
     h('div.np-foot', {},
       h('span.dv-sub.dv-grow', {}, failed ? 'Devid keeps what the job made; the message above says what, and how to remove it.'
         : 'Devid keeps going if you hide this; Sites shows the project when it is ready.'),
@@ -874,7 +887,7 @@ function npReady(np) {
     h('div.np-panel', {},
       card(
         row(h('span.np-k', {}, 'Folder'), h('span.dv-grow.dv-mono.dv-ellipsis.dv-select-text', { title: r.path }, r.path),
-          btn('Show in Finder', () => openTarget({ what: 'finder', path: r.path })), btn('Open in Terminal', () => openTarget({ what: 'terminal', path: r.path }))),
+          btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in Terminal', () => openTarget({ what: 'terminal', path: r.path }))),
         row(h('span.np-k', {}, 'Serves'), h('span.dv-grow', {}, serves)),
         r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'npm run dev'), ' on port ' + r.port,
           tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with your Node from nvm.'))) : null,
@@ -926,7 +939,7 @@ function sitesPage(d) {
       text(h('span.dv-mono', {}, folder), (n ? plural(n, 'site') + ' served from here' : 'No sites yet') + (removed ? ' · ' + removed + ' removed' : '')),
       moreBtn('Actions for ' + folder, () => [
         { header: folder },
-        { label: 'Show in Finder', run: () => openTarget({ what: 'finder', path: folder }) },
+        { label: 'Show in ' + OS.files, run: () => openTarget({ what: 'finder', path: folder }) },
         { label: 'Open folder in Terminal', run: () => openTarget({ what: 'terminal', path: folder }) },
         '-',
         { label: 'Remove parked folder…', danger: true, run: async () => {
@@ -1063,7 +1076,7 @@ const inboxShown = () => S.status?.mail?.state === 'running' && !S.mailSettings;
 
 function mailSub() {
   const m = S.status?.mail;
-  if (!inboxShown()) return 'Catches the email your apps send. Nothing leaves this Mac.';
+  if (!inboxShown()) return 'Catches the email your apps send. Nothing leaves ' + OS.here + '.';
   return 'SMTP 127.0.0.1:' + m.port + ' · ' + (m.total ? plural(m.total, 'message') : 'no mail yet');
 }
 
@@ -1435,10 +1448,10 @@ function mailSetup(m) {
             onclick: () => { if (m.keep !== n) mailSet('Saving…', { keep: n }, 'Mail keeps the newest ' + n.toLocaleString('en') + ' messages'); } },
           n.toLocaleString('en'))))),
       // D-050: the first notification makes macOS ask, so turning this on posts one at once.
-      switchRow('sw-mail-notify', 'Notify on new mail', 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.', m.notify,
-        (on) => mailSet(on ? 'Turning on…' : 'Turning off…', { notify: on }, on ? 'Notifications are on; if macOS asks, choose Options, then Allow' : 'No notifications for new mail'))),
+      switchRow('sw-mail-notify', 'Notify on new mail', OS.notify, m.notify,
+        (on) => mailSet(on ? 'Turning on…' : 'Turning off…', { notify: on }, on ? OS.notifyOn : 'No notifications for new mail'))),
     h('h2.dv-h2', {}, 'Storage'),
-    card(row(text('Mail folder', h('span.dv-mono', {}, st.home + '/mail')), btn('Show in Finder', () => openTarget({ what: 'finder', path: st.home + '/mail' })))),
+    card(row(text('Mail folder', h('span.dv-mono', {}, st.home + '/mail')), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: st.home + '/mail' })))),
   ];
 }
 
@@ -1449,7 +1462,7 @@ function mailOff(m) {
   return h('div.ml-hero', {},
     h('span.ml-tile', { 'aria-hidden': 'true' }, icon('mail')),
     h('h2', {}, 'Catch the email your apps send'),
-    h('p.dv-sub', {}, 'Password resets, invoices and notifications land in an inbox on this Mac instead of real mailboxes. Devid runs Mailpit for it.'),
+    h('p.dv-sub', {}, 'Password resets, invoices and notifications land in an inbox on ' + OS.here + ' instead of real mailboxes. Devid runs Mailpit for it.'),
     h('ul.ml-points', {}, ['Works with Laravel\'s smtp mailer and PHP\'s mail()', 'Each message with its HTML, text, headers and attachments',
       'Nothing runs in the background until you turn it on'].map((t) => h('li', {}, icon('check'), t))),
     dl
@@ -1606,7 +1619,7 @@ function dbHero(d, dl) {
   const pct = dl?.size ? Math.min(100, Math.round(100 * dl.got / dl.size)) : 0;
   return h('div.ml-hero', {},
     h('span.db-tile.lg', { style: 'background: ' + e.tile, 'aria-hidden': 'true' }, icon('databases')),
-    h('h2', {}, 'Run ' + e.label + ' on this Mac'),
+    h('h2', {}, 'Run ' + e.label + ' on ' + OS.here),
     h('p.dv-sub', {}, 'Devid sets it up once and runs it whenever Devid runs, on a port of its own.'),
     h('ul.ml-points', {}, ['On 127.0.0.1, at port ' + e.usual + ' or the next free one', 'An account and its password for each app, in one click',
       'Your data stays when you stop or uninstall Devid'].map((t) => h('li', {}, icon('check'), t))),
@@ -1651,7 +1664,7 @@ function dbServer(d, data) {
     h('h2.dv-h2', {}, 'Storage'),
     card(
       d.data ? row(titledSub('Data', 'Stopping, updating or uninstalling Devid keeps it. Only devid db remove --delete-data, or devid uninstall --purge --delete-databases, deletes it.',
-        h('div.dv-sub.dv-mono.dv-ellipsis', {}, d.data)), btn('Show in Finder', () => openTarget({ what: 'finder', path: d.data }))) : null,
+        h('div.dv-sub.dv-mono.dv-ellipsis', {}, d.data)), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: d.data }))) : null,
       row(titledSub('Terminal', (S.status.terminal?.on === false ? 'Add to PATH in Settings lets a terminal run these commands by name. They reach'
         : 'These commands come first on PATH and reach') + ' this server as ' + e.main + ', unless you name another host or port.',
         h('div.dv-sub.dv-mono', {}, e.clients)))),
@@ -1675,7 +1688,7 @@ function dbAccountRow(d, u) {
   const unknown = u.password === 'unknown';
   const pgMain = u.main && d.engine === 'postgresql';
   const sub = u.main
-    ? (u.password === 'none' ? 'Main account · no password from this Mac' : 'Main account' + (u.database ? ' · in ' + u.database : ''))
+    ? (u.password === 'none' ? 'Main account · no password from ' + OS.here : 'Main account' + (u.database ? ' · in ' + u.database : ''))
     : (u.database ? 'Database ' + u.database : 'No database of its own') + (unknown ? ' · password not known to Devid' : '')
       + (u.create_databases ? ' · makes databases' : '');
   return h('div.dv-row', {},
@@ -1683,9 +1696,9 @@ function dbAccountRow(d, u) {
     btn('Copy .env', () => copyDb(d.engine, u.name, false), '', { disabled: !!S.busy || unknown, 'aria-label': 'Copy .env for ' + u.name,
       title: unknown ? 'Devid doesn\'t know this password; New password… sets one' : null }),
     moreBtn(u.name + ' actions', () => [
-      { label: 'Copy password', disabled: u.password !== 'kept', title: u.password === 'none' ? 'No password from this Mac' : null,
+      { label: 'Copy password', disabled: u.password !== 'kept', title: u.password === 'none' ? 'No password from ' + OS.here : null,
         run: () => copyDb(d.engine, u.name, true) },
-      { label: 'New password…', disabled: pgMain, title: pgMain ? 'postgres is trusted from this Mac, so a password would never be checked' : null,
+      { label: 'New password…', disabled: pgMain, title: pgMain ? 'postgres is trusted from ' + OS.here + ', so a password would never be checked' : null,
         run: () => newDbPassword(d.engine, u.name) },
       d.engine === 'mongodb' ? null : { label: u.create_databases ? 'Stop making databases…' : 'Let it make databases…', disabled: !!u.main,
         title: u.main ? 'The main account can make databases already' : null, run: () => toggleDbCreate(d.engine, u) },
@@ -1989,7 +2002,7 @@ function siteDetail(s) {
     h('h2.dv-h2', {}, 'App'), app,
     h('h2.dv-h2', {}, 'Local port'), local,
     h('div.dv-head', {}, h('h2.dv-h2', {}, 'Commands ', h('span.dv-light', {}, '(' + cmds.length + ')'),
-      tip('Commands run in ' + s.path + ' with your login shell\'s PATH (nvm, ~/.cargo/bin). They start when you press Start' +
+      tip('Commands run in ' + s.path + ' with ' + OS.path + '. They start when you press Start' +
         (s.on_demand ? ', or with a visit when on demand,' : '') + ' and never at login. A command that asks a question stops with an error; its log says why.' +
         (s.vite?.tls === 'devid' ? ' Vite started here gets this site\'s certificate, so it serves HTTPS and Safari loads it.' : ''))),
       h('div.dv-tools', {},
@@ -1998,7 +2011,7 @@ function siteDetail(s) {
           (r) => r.stopped.length ? 'Stopped ' + andList(r.stopped) + sleepsNote(r, host) : 'Nothing was running'), '', { disabled: !!S.busy || !running }) : null,
         btn([icon('plus'), 'Add command'], () => addCommand(s), 'primary'))),
     card(cmds.length ? [...cmds.map((c) => commandRow(c, req, s.on_demand, host)), viteNote(s)] : h('div.dv-empty', {}, h('div.dv-strong', {}, 'No commands yet'),
-      h('div.dv-sub', {}, 'Add the commands you run in Terminal for this project, such as a dev server or a queue worker.'))),
+      h('div.dv-sub', {}, 'Add the commands you run in ' + OS.term + ' for this project, such as a dev server or a queue worker.'))),
     panel && h('div.dv-logbar', {}, h('span.dv-strong', {}, 'Log'),
       h('span.dv-sub.dv-mono.dv-grow.dv-ellipsis', {}, (st.home || '~/.devid') + '/log/' + panel.log),
       btn('Hide', () => { S.logPanel = null; renderPage(); }, 'ghost')),
@@ -2008,7 +2021,7 @@ function siteDetail(s) {
         'while it sleeps it uses no memory. A page still waiting after 5 s shows a Starting page with the log. With nginx, Caddy and Apache.')),
       onDemandCard(s, host, set, cmds),
     ] : []),
-    h('h2.dv-h2', {}, 'Share', tip('Uses the cloudflared already on this Mac; your own Cloudflare tunnel is never touched. ' +
+    h('h2.dv-h2', {}, 'Share', tip('Uses the cloudflared already on ' + OS.here + '; your own Cloudflare tunnel is never touched. ' +
       'Links the app builds from APP_URL still point at ' + host + '.')),
     shareCard(s, host),
   ];
@@ -2168,7 +2181,7 @@ function phpPage(d) {
     act('Switching…', () => daemon({ cmd: 'php_use', version }), 'PHP ' + version + ' is now the default'));
   return [
     h('h2.dv-h2', {}, 'Default version'),
-    card(row(text('Default PHP version', ['Used by sites that are not isolated, and by ', h('span.dv-mono', {}, 'php'), ' in Terminal']), def)),
+    card(row(text('Default PHP version', ['Used by sites that are not isolated, and by ', h('span.dv-mono', {}, 'php'), ' in ' + OS.term]), def)),
     h('h2.dv-h2', {}, 'Versions'),
     card(SUPPORTED_PHP.map((v) => {
       const p = d.php.find((x) => x.version === v);
@@ -2239,7 +2252,7 @@ async function viewConfig(server) {
     h('p.dv-sub', {}, 'Read-only. Devid rewrites this file on every change.'),
     h('pre.dv-pre', {}, c.text),
     h('div.dv-dialog-btns', {},
-      h('button.dv-btn', { type: 'button', onclick: () => openTarget({ what: 'finder', path: c.path }) }, 'Show in Finder'),
+      h('button.dv-btn', { type: 'button', onclick: () => openTarget({ what: 'finder', path: c.path }) }, 'Show in ' + OS.files),
       h('button.dv-btn.primary', { type: 'button', 'data-focus': true, onclick: closeDialog }, 'Close'))), closeDialog);
 }
 
@@ -2343,7 +2356,7 @@ function logsPage(d) {
         h('div.dv-grow', {}, h('div.dv-strong.dv-ellipsis', {}, title),
           h('div.dv-sub.dv-mono.dv-ellipsis', { title: path }, path + ('on' in cur ? ' · ' + (cur.on ? 'running' : 'stopped') : ''))),
         moreBtn('More actions for this log', () => [
-          { label: 'Show in Finder', run: () => openTarget({ what: 'finder', path }) },
+          { label: 'Show in ' + OS.files, run: () => openTarget({ what: 'finder', path }) },
           { label: 'Copy path', run: () => act('Copying…', () => invoke('copy_log_path', { name: L.name }), (m) => m) },
           '-',
           { label: 'Clear log…', danger: true, run: async () => {
@@ -2469,7 +2482,7 @@ function terminalRows(t) {
   const set = (on) => act(on ? 'Adding…' : 'Removing…', () => daemon({ cmd: 'shell_path', enabled: on }),
     on ? 'Devid\'s commands are on PATH. Open a new terminal window to use them.' : 'Removed from PATH. New terminal windows no longer find Devid\'s commands.', 'path');
   return [
-    row(text('Devid\'s commands in Terminal', t.on
+    row(text('Devid\'s commands in ' + OS.term, t.on
       ? 'On PATH in ' + files + '. A terminal window opened before this needs reopening.'
       : 'Lets a terminal run them by name. Adds one line to ' + files + '.'),
     t.on ? busyBtn('path', 'Remove from PATH', () => set(false)) : busyBtn('path', 'Add to PATH', () => set(true), 'primary')),
@@ -2479,7 +2492,7 @@ function terminalRows(t) {
 
 // ---------- AI Agents (D-067) ----------
 
-const AG_MCP = 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on this Mac.';
+const AG_MCP = 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on ' + OS.here + '.';
 /** The agents' official marks: Claude's for Claude Code, OpenAI's for Codex (path data from Simple Icons 15.0.0, CC0). */
 const AG_LOGOS = {
   claude: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z',
@@ -2609,7 +2622,7 @@ function settingsPage() {
       switchRow('sw-autostart', 'Serve sites at login', 'nginx and PHP start in the background when you log in. Off: they wait until you press Start all.',
         st.autostart !== false, (on) => act(on ? 'Turning on…' : 'Turning off…', () => daemon({ cmd: 'autostart', enabled: on }),
           on ? 'Sites are served at login' : 'After login, nginx and PHP wait for Start all')),
-      switchRow('sw-login', 'Open Devid at login', 'Shows the Devid icon in the menu bar. Your sites don\'t need it.',
+      switchRow('sw-login', 'Open Devid at login', 'Shows the Devid icon in ' + OS.iconIn + '. Your sites don\'t need it.',
         !!st.login_item, (on) => act(on ? 'Turning on…' : 'Turning off…', () => invoke('login_item', { enabled: on }),
           (r) => r.login_item ? 'Devid opens at login' : 'Devid no longer opens at login'))),
     ...(st.terminal ? [h('h2.dv-h2', {}, 'Terminal'), card(...terminalRows(st.terminal))] : []),
@@ -2617,12 +2630,12 @@ function settingsPage() {
     card(row(text('Top-level domain', 'Every site is served over HTTPS with a local certificate'), h('span.dv-mono.dv-strong', {}, '.' + st.tld)),
       row(text('Ports'), h('span.dv-sub.dv-mono', {}, ports))),
     h('h2.dv-h2', {}, 'Storage'),
-    card(row(text('Data folder', h('span.dv-mono', {}, st.home)), btn('Show in Finder', () => openTarget({ what: 'finder', path: st.home })))),
+    card(row(text('Data folder', h('span.dv-mono', {}, st.home)), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: st.home })))),
     h('h2.dv-h2', {}, 'Updates'),
     card(devidItem(st, auto), runtimeItem(auto)),
     h('p.dv-sub.dv-note', {}, minutes
       ? 'Devid checks every ' + plural(minutes, 'minute') + (auto ? ', last ' + Math.max(0, Math.round((Date.now() / 1000 - auto.checkedAt) / 60)) + ' min ago' : '') +
-        '. The menu-bar icon shows a dot when something is new.'
+        '. The ' + OS.icon + ' shows a dot when something is new.'
       : 'Automatic checks are off (update_check_minutes = 0 in config.toml).'),
     h('h2.dv-h2', {}, 'Health check'),
     card(
@@ -2636,12 +2649,12 @@ function settingsPage() {
         text(c.what, c.fix ? 'Fix: ' + c.fix : '')))),
     h('h2.dv-h2', {}, 'Setup'),
     card(
-      row(text('Setup', 'Runs devid setup in Terminal: system pieces, PHP and the web server'),
-        btn('Run setup…', () => act('Opening Terminal…', () => invoke('in_terminal', { action: 'setup' }), (m) => m))),
-      row(text('Uninstall Devid', 'Sites stop and the system setup is undone. Your data in ~/.devid is kept.'),
+      row(text('Setup', 'Runs devid setup in ' + OS.term + ': system pieces, PHP and the web server'),
+        btn('Run setup…', () => act('Opening ' + OS.term + '…', () => invoke('in_terminal', { action: 'setup' }), (m) => m))),
+      row(text('Uninstall Devid', 'Sites stop and the system setup is undone. Your data in ' + (st.home || '~/.devid') + ' is kept.'),
         btn('Uninstall…', async () => {
-          if (await ask('Uninstall Devid?', 'Terminal opens and runs devid uninstall. Sites stop and the system setup is undone (sudo). Your data in ~/.devid is kept.', 'Uninstall', true))
-            act('Opening Terminal…', () => invoke('in_terminal', { action: 'uninstall' }), (m) => m);
+          if (await ask('Uninstall Devid?', OS.Term + ' opens and runs devid uninstall. Sites stop and the system setup is undone (' + OS.admin + '). Your data in ' + (st.home || '~/.devid') + ' is kept.', 'Uninstall', true))
+            act('Opening ' + OS.term + '…', () => invoke('in_terminal', { action: 'uninstall' }), (m) => m);
         }, 'danger-text'))),
   ];
 }
@@ -2769,7 +2782,7 @@ function devidItem(st, auto) {
     error: u?.error || '',
     errMsg: step === 'devid' ? 'Devid ' + st.version + ' is still installed and running.'
       : step === 'app' ? 'devid ' + to + ' is installed; Devid.app was not updated. Try again.'
-      : 'Try again, or run devid setup in Terminal to see each step.',
+      : 'Try again, or run devid setup in ' + OS.term + ' to see each step.',
     actions: failed ? [busyBtn('devid-update', 'Try again', () => updateDevid(true), 'primary')] : [
       busyBtn('devid-check', 'Check for updates', () => act('Checking…', async () => {
         const text = await invoke('devid_check');
@@ -2867,8 +2880,8 @@ async function updateDevid(again = false) {
     toast(reply.text);
   } else if (/needs your password/.test(error)) {
     S.upd.dv = null;
-    if (await ask('Finish in Terminal?', error.replace(/`/g, '') + '.', 'Open Terminal'))
-      act('Opening Terminal…', () => invoke('in_terminal', { action: 'setup' }), (m) => m);
+    if (await ask('Finish in ' + OS.term + '?', error.replace(/`/g, '') + '.', 'Open ' + OS.term))
+      act('Opening ' + OS.term + '…', () => invoke('in_terminal', { action: 'setup' }), (m) => m);
   } else {
     Object.assign(u, { state: 'failed', failedStep: u.step, error });
     toast(error, true);
@@ -3149,8 +3162,8 @@ function versionBanner() {
   if (!app || !daemon || app === daemon) return null;
   const older = (a, b) => a.split('.').map(Number).reduce((r, n, i) => r || n - (Number(b.split('.')[i]) || 0), 0) < 0;
   const [title, sub] = older(app, daemon)
-    ? ['Devid ' + daemon + ' is installed', 'This window is still ' + app + '. Close it, and the menu-bar icon restarts as the new version.']
-    : ['The Devid daemon is ' + daemon, 'This app is ' + app + '. Update the daemon with devid self-update in Terminal.'];
+    ? ['Devid ' + daemon + ' is installed', 'This window is still ' + app + '. Close it, and the ' + OS.icon + ' restarts as the new version.']
+    : ['The Devid daemon is ' + daemon, 'This app is ' + app + '. Update the daemon with devid self-update in ' + OS.term + '.'];
   return h('div.dv-banner.warn', { role: 'status' }, h('span.dv-dot.warn'), text(h('span.dv-strong', {}, title), sub));
 }
 
@@ -3230,9 +3243,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
 });
-// ⌘N: a new project (D-063), from any page, unless a menu or a dialog is open.
+// ⌘N (Ctrl+N on Windows): a new project (D-063), from any page, unless a menu or a dialog is open.
 document.addEventListener('keydown', (e) => {
-  if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'n') return;
+  const [key, other] = WIN ? [e.ctrlKey, e.metaKey] : [e.metaKey, e.ctrlKey];
+  if (!key || e.shiftKey || e.altKey || other || e.key.toLowerCase() !== 'n') return;
   if (menuOpen || !$('overlay').hidden || !S.status) return;
   e.preventDefault();
   newProject();

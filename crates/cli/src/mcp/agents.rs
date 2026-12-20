@@ -229,7 +229,11 @@ fn remove_args(a: &Agent) -> Vec<String> {
 fn run(program: &Path, args: &[String]) -> Result<(), String> {
     let name = program.file_name().map_or_else(|| program.display().to_string(), |n| n.to_string_lossy().into());
     println!("$ {name} {}", args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "));
-    let out = Command::new(program).args(args).output().map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    // The app runs this with no console; an agent's `.cmd` would otherwise open a console window.
+    devid_daemon::sys::no_console(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("{}: {e}", program.display()))?;
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     for line in said.lines().filter(|l| !l.trim().is_empty()) {
         println!("  {line}");
@@ -247,17 +251,24 @@ fn quote(arg: &str) -> String {
     }
 }
 
-/// A program on PATH. Where PATHEXT is set (Windows), its extensions are tried too, so `claude`
-/// finds the `claude.cmd` npm installs, which running `claude` by name would not.
+/// A program on PATH. On Windows only names with one of PATHEXT's extensions are programs, so
+/// `claude` finds the `claude.cmd` (or the native installer's `claude.exe`) that runs, and never
+/// the extensionless shell script npm puts beside `claude.cmd` (Phase 17 W5c).
 fn find_program(name: &str) -> Option<PathBuf> {
-    let exts: Vec<String> = match std::env::var("PATHEXT") {
-        Ok(list) => std::iter::once(String::new()).chain(list.split(';').map(str::to_lowercase)).collect(),
-        Err(_) => vec![String::new()],
-    };
     let path = std::env::var_os("PATH")?;
+    let exts = program_extensions(cfg!(windows), std::env::var("PATHEXT").ok().as_deref());
     std::env::split_paths(&path)
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         .find(|p| p.is_file())
+}
+
+/// The endings a program's file may have: none on Unix; on Windows PATHEXT's, in its order.
+fn program_extensions(windows: bool, pathext: Option<&str>) -> Vec<String> {
+    if !windows {
+        return vec![String::new()];
+    }
+    let list = pathext.filter(|l| !l.is_empty()).unwrap_or(".COM;.EXE;.BAT;.CMD");
+    list.split(';').filter(|e| !e.is_empty()).map(str::to_lowercase).collect()
 }
 
 fn read_record(paths: &Paths) -> Map<String, Value> {
@@ -294,6 +305,14 @@ mod tests {
         assert_eq!(add_args(&AGENTS[1], &server[..2], &env)[3..5].join(" "), "--env DEVID_HOME=/t/home");
         assert_eq!(remove_args(&AGENTS[0]).join(" "), "mcp remove --scope user devid");
         assert_eq!(remove_args(&AGENTS[1]).join(" "), "mcp remove devid");
+    }
+
+    #[test]
+    fn windows_finds_only_files_that_run() {
+        assert_eq!(program_extensions(false, Some(".EXE;.CMD")), [""], "Unix: the name itself");
+        assert_eq!(program_extensions(true, Some(".COM;.EXE;.BAT;.CMD")), [".com", ".exe", ".bat", ".cmd"]);
+        assert_eq!(program_extensions(true, None), [".com", ".exe", ".bat", ".cmd"], "no PATHEXT: Windows' own list");
+        assert!(!program_extensions(true, Some(".EXE")).contains(&String::new()), "never npm's shell script");
     }
 
     #[test]

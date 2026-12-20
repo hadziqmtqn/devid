@@ -426,6 +426,13 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
 - **Checks:** a Windows unit test updates the app while a program runs from its path; another one writes, reads and removes the Run value under a test key. `DEVID_RUN_KEY` points the daemon at a test key too, so `tests/login.rs` never touches the user's own Run key. `windows-app-smoke.ps1` runs the app alone in a folder, as the zip holds it, and checks the shortcut and its AppUserModelID, and that the window's WebView2 processes start. `devid-gui.exe` names `WebView2Loader.dll`, but the loader is linked into the app, so the zip holds only `devid-gui.exe`. `release.yml` builds, checks and publishes the zip.
 - **Left for W5d:** `devid setup --gui` and a self-update from a real release on the VM, and whether the daemon, started by the boot task (S4U, D-068), writes the user's Run key as the signed-in user sees it.
 
+**W5c as built (2026-12-20):**
+
+- **New mail as a Windows notification:** a toast with the sender and the subject, posted under the AppUserModelID `dev.devid.app`. Windows shows a desktop app's toasts only when a Start menu shortcut carries that ID, as W5b's does, and names the app from it. A click opens the window on the Mail page. The app keeps the newest 20 toast objects, since a toast's click handler lives only as long as its object. Turning notifications off and on is Windows' own setting (Settings › System › Notifications), and the Mail page says so.
+- **Wording:** `main.rs` passes `DEVID_PLATFORM` to the pages. On Windows `app.js` says this PC, Explorer, Ctrl+N (the shortcut is Ctrl+N there), the notification area, a terminal window, Windows asking for an administrator where macOS has sudo, and the user's PATH as Windows keeps it. It also names Devid's data folder from the daemon rather than `~/.devid`. Apache's words stay macOS-only: the daemon does not list Apache on Windows.
+- **AI Agents:** on Windows only names with one of PATHEXT's endings are programs. Before this, `claude` found the extensionless shell script npm puts beside `claude.cmd`, and Windows cannot run it. An agent's `mcp add` and `mcp remove` run with no console window, since the app has none.
+- **Left for W5d:** a toast and its click on the VM, which needs the installed app and its shortcut; `claude` and `codex` from npm and from Claude Code's native installer on the AI Agents page; the pages' wording read through on Windows.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.

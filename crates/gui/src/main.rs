@@ -145,11 +145,13 @@ pub fn open_window(app: &AppHandle, page: Option<&'static str>) {
             mailview::navigate(&url);
             tauri::webview::NewWindowResponse::Deny
         });
-    // Before app.js runs: this app's version (to compare with the daemon's, G4) and the first page.
+    // Before app.js runs: this app's version (to compare with the daemon's, G4), the first page,
+    // and the system, whose words the pages use (Phase 17 W5c: Explorer, this PC, Ctrl).
     let builder = builder.initialization_script(format!(
-        "window.DEVID_APP_VERSION = '{}'; window.DEVID_START_PAGE = '{}';",
+        "window.DEVID_APP_VERSION = '{}'; window.DEVID_START_PAGE = '{}'; window.DEVID_PLATFORM = '{}';",
         env!("CARGO_PKG_VERSION"),
-        page.unwrap_or("")
+        page.unwrap_or(""),
+        std::env::consts::OS
     ));
     // System Settings look: the sidebar runs under the traffic lights, centred in the 52 px
     // toolbar row as on the design canvas (circles at 13, 19). wry puts the 14×16 buttons at

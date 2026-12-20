@@ -2,6 +2,10 @@
 //! signed app ("Notifications are not allowed for this application", tested 2026-11-16), so Devid
 //! posts with the older NSUserNotificationCenter. Its first notification makes macOS ask for
 //! permission (Options › Allow).
+//!
+//! On Windows (Phase 17 W5c) they are toasts, posted under the app's AppUserModelID, which the
+//! Start menu shortcut `devid setup --gui` makes carries: Windows shows a desktop app's toasts only
+//! then, and names the app and shows its icon from that shortcut.
 
 use std::sync::OnceLock;
 use tauri::AppHandle;
@@ -22,8 +26,83 @@ pub fn start(app: &AppHandle) {
 pub fn post(app: &AppHandle, title: String, subtitle: String, text: String) {
     #[cfg(target_os = "macos")]
     let _ = app.run_on_main_thread(move || mac::deliver(&title, &subtitle, &text));
-    #[cfg(not(target_os = "macos"))]
+    // A thread of its own, with COM for Windows' notification calls; not the window's thread.
+    #[cfg(windows)]
+    {
+        let _ = app;
+        std::thread::spawn(move || {
+            if let Err(e) = win::deliver(&title, &subtitle, &text) {
+                eprintln!("devid-gui: no notification: {e}");
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, title, subtitle, text);
+}
+
+#[cfg(windows)]
+mod win {
+    use std::{collections::VecDeque, sync::Mutex};
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+        core::{HSTRING, IInspectable},
+    };
+
+    /// The newest toasts, kept alive: a click reaches the app through a toast's own Activated
+    /// handler, which lives only as long as the toast object does.
+    static SHOWN: Mutex<VecDeque<ToastNotification>> = Mutex::new(VecDeque::new());
+    const KEEP: usize = 20;
+
+    /// Shows one toast; a click on it opens the window on the Mail page, as Show does on macOS.
+    pub fn deliver(title: &str, subtitle: &str, text: &str) -> windows::core::Result<()> {
+        // S_FALSE (already set up) is fine.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(toast_xml(title, subtitle, text)))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(|_, _| {
+            if let Some(app) = super::APP.get() {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || crate::open_window(&handle, Some("mail")));
+            }
+            Ok(())
+        }))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::os::APP_ID))?.Show(&toast)?;
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        shown.push_back(toast);
+        while shown.len() > KEEP {
+            shown.pop_front();
+        }
+        Ok(())
+    }
+
+    /// A toast with the title in bold and two lines below it, Windows' generic layout.
+    pub fn toast_xml(title: &str, subtitle: &str, text: &str) -> String {
+        let lines: String = [title, subtitle, text]
+            .iter()
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("<text>{}</text>", escape(l)))
+            .collect();
+        format!("<toast><visual><binding template=\"ToastGeneric\">{lines}</binding></visual></toast>")
+    }
+
+    fn escape(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn a_toast_escapes_what_the_mail_says() {
+            assert_eq!(
+                super::toast_xml("New mail", "Shop <shop@a.test>", ""),
+                "<toast><visual><binding template=\"ToastGeneric\"><text>New mail</text><text>Shop &lt;shop@a.test&gt;</text></binding></visual></toast>"
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
