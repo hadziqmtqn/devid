@@ -10,7 +10,7 @@ use devid_daemon::{
     protocol::{Request, request},
 };
 use serde_json::Value;
-use std::{process::Command, sync::Mutex};
+use std::sync::Mutex;
 use tauri::{
     Url,
     http::{Response, StatusCode, header},
@@ -120,10 +120,10 @@ pub fn navigate(url: &Url) -> bool {
     match url.scheme() {
         "tauri" | "mailview" | "about" => true,
         "http" | "https" | "mailto" => {
-            // Full path, as in api::open; off the main thread, which asks this.
+            // In the default browser (crate::os), off the main thread, which asks this.
             let url = url.to_string();
             std::thread::spawn(move || {
-                let _ = Command::new("/usr/bin/open").arg(url).status();
+                let _ = crate::os::open_url(&url);
             });
             false
         }

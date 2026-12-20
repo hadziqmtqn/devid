@@ -1,9 +1,14 @@
-//! Devid's desktop app (Phase 7, D-023, D-026): a menu-bar icon, plus a window that is
-//! created when opened and destroyed when closed. Like the CLI, it is only a daemon client.
+//! Devid's desktop app (Phase 7, D-023, D-026): a menu-bar icon (an icon in the notification
+//! area on Windows), plus a window that is created when opened and destroyed when closed. Like the
+//! CLI, it is only a daemon client.
+
+// A release build on Windows is a windowed program: no console window opens with the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
 mod mailview;
 mod notify;
+mod os;
 mod tray;
 
 use std::sync::Mutex;
@@ -14,12 +19,16 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 const SIZE: (f64, f64) = (1080.0, 680.0);
 const MIN: (f64, f64) = (760.0, 520.0);
 
-/// The app binary this process runs, as (device, inode). `devid setup` swaps the whole bundle on
-/// an update, so the same path then names another file.
+/// The app binary this process runs (`os::binary_id`): an update puts another file at its path.
 static RUNNING: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 fn main() {
-    *RUNNING.lock().unwrap() = binary_id();
+    // One copy runs (W5): on Windows a second launch opens the first copy's window and ends;
+    // macOS's LaunchServices does this itself. `--restarted` comes from `restart`.
+    if !os::first_copy(std::env::args().any(|a| a == "--restarted")) {
+        return;
+    }
+    *RUNNING.lock().unwrap() = os::binary_id();
     // `--background` starts with the menu-bar icon only, for launch at login (G3); `--page
     // settings` opens the window on that page (after an update from the app).
     let background = std::env::args().any(|a| a == "--background");
@@ -65,6 +74,11 @@ fn main() {
             });
             notify::start(app.handle());
             tray::start(app)?;
+            let handle = app.handle().clone();
+            os::on_open_again(move || {
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || open_window(&app, None));
+            });
             if !background {
                 open_window(app.handle(), page);
             }
@@ -142,17 +156,11 @@ pub fn open_window(app: &AppHandle, page: Option<&'static str>) {
     }
 }
 
-fn binary_id() -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
-    Some((meta.dev(), meta.ino()))
-}
-
 /// Whether another app binary was installed over this one since it started. Not while the bundle
 /// is being swapped (no file at the path), and never because the daemon's version differs: a
 /// failed app install would otherwise restart the same binary forever.
 pub fn updated() -> bool {
-    replaced(*RUNNING.lock().unwrap(), binary_id())
+    replaced(*RUNNING.lock().unwrap(), os::binary_id())
 }
 
 fn replaced(running: Option<(u64, u64)>, now: Option<(u64, u64)>) -> bool {
@@ -168,11 +176,14 @@ pub fn start_page(name: &str) -> Option<&'static str> {
 /// <name>` for its window on that page) and quits this one. Tauri relaunches the bundle through
 /// LaunchServices (`open -n`), like any other launch. Replacing this process with exec() instead
 /// left the update to 0.14.0 with no icon and no window: the new image waited for a launch event
-/// from LaunchServices that never came, until the app was opened again (D-048).
+/// from LaunchServices that never came, until the app was opened again (D-048). On Windows the new
+/// copy gets `--restarted`, so it waits for this one to end instead of handing over to it.
 pub fn restart(app: &AppHandle, args: &[&str]) -> ! {
     let mut env = app.env();
     let program = env.args_os.first().cloned().unwrap_or_default();
-    env.args_os = std::iter::once(program).chain(args.iter().map(|a| std::ffi::OsString::from(*a))).collect();
+    let restarted = cfg!(windows).then_some("--restarted");
+    env.args_os =
+        std::iter::once(program).chain(args.iter().copied().chain(restarted).map(std::ffi::OsString::from)).collect();
     tauri::process::restart(&env)
 }
 

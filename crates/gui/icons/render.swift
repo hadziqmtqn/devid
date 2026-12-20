@@ -4,6 +4,9 @@
 //   iconutil -c icns icon.iconset -o icon.icns && rm -r icon.iconset
 // (`swift render.swift` fails here: its JIT misses CoreGraphics symbols when the SDK is newer
 // than the OS.) Writes icon.png, icon.iconset/ and tray.png.
+// Windows (Phase 17 W5) takes icon.ico and tray-windows.png from icon.png: `sips -z` makes the
+// 16, 24, 32, 48, 64 and 256 px PNGs, and icon.ico holds them as PNG entries; tray-windows.png is
+// the 32 px one.
 // The shapes are in the SVG's units with y pointing down, as on the logo canvas.
 import CoreGraphics
 import Foundation

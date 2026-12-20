@@ -200,13 +200,24 @@ struct TrayState {
 pub fn start(app: &tauri::App) -> tauri::Result<()> {
     app.manage(TrayState::default());
     let first = view(Err(""));
-    TrayIconBuilder::with_id(ID)
-        // Template images: macOS tints them for light, dark and highlighted menu bars.
-        .icon_templated(icon(&first))
-        .tooltip("Devid")
-        .menu(&menu(app.handle(), &first, None)?)
-        .on_menu_event(on_menu)
-        .build(app)?;
+    let builder =
+        TrayIconBuilder::with_id(ID).tooltip("Devid").menu(&menu(app.handle(), &first, None)?).on_menu_event(on_menu);
+    // Template images: macOS tints them for light, dark and highlighted menu bars.
+    #[cfg(not(windows))]
+    let builder = builder.icon_templated(icon(&first));
+    // Windows' way: a click opens the window, a right click shows the menu.
+    #[cfg(windows)]
+    let builder = builder.icon(icon(&first)).show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
+        if let tauri::tray::TrayIconEvent::Click {
+            button: tauri::tray::MouseButton::Left,
+            button_state: tauri::tray::MouseButtonState::Up,
+            ..
+        } = event
+        {
+            crate::open_window(tray.app_handle(), None);
+        }
+    });
+    builder.build(app)?;
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         loop {
@@ -255,7 +266,14 @@ pub fn refresh(app: &AppHandle) -> bool {
         }
         Err(e) => eprintln!("devid-gui: menu: {e}"),
     }
+    #[cfg(not(windows))]
     let _ = tray.set_icon_templated(Some(icon(&v)));
+    #[cfg(windows)]
+    {
+        let _ = tray.set_icon(Some(icon(&v)));
+        // The menu's first line, on hover: the icon itself shows no state on Windows yet (W5d).
+        let _ = tray.set_tooltip(Some(&v.header));
+    }
     let count = v.commands.len().to_string();
     let _ = tray.set_title((!v.commands.is_empty()).then_some(count.as_str()));
     let _ = tray.set_tooltip(Some(&v.header));
@@ -263,6 +281,13 @@ pub fn refresh(app: &AppHandle) -> bool {
     mail_watch
 }
 
+/// Windows: the app's icon. The menu-bar glyphs are black templates, which a dark taskbar hides.
+#[cfg(windows)]
+fn icon(_v: &View) -> Image<'static> {
+    tauri::include_image!("icons/tray-windows.png")
+}
+
+#[cfg(not(windows))]
 fn icon(v: &View) -> Image<'static> {
     match (v.icon, v.updates > 0) {
         ("running", false) => tauri::include_image!("icons/tray.png"),
@@ -371,9 +396,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
             let (app, site) = (app.clone(), id.trim_start_matches("site-open:").to_string());
             std::thread::spawn(move || {
                 // The full path, as in api::open: a terminal's own `open` can come first on PATH.
-                let opened = crate::api::site_url(&Paths::from_env(), &site).and_then(|url| {
-                    std::process::Command::new("/usr/bin/open").arg(url).status().map(|_| ()).map_err(|e| e.to_string())
-                });
+                let opened = crate::api::site_url(&Paths::from_env(), &site).and_then(|url| crate::os::open_url(&url));
                 *app.state::<TrayState>().error.lock().unwrap() = opened.err();
                 refresh(&app);
             });
