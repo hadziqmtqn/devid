@@ -186,7 +186,7 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     let app = install::app_bundle();
     if platform::DESKTOP_APP && (pick.gui || app.exists()) {
         step(dry_run, &format!("install the Devid app ({}, sha256-checked)", app.display()), || {
-            install_app(paths).map(|_| "open it from Spotlight or ~/Applications".into())
+            install_app(paths).map(|_| OPEN_APP_FROM.into())
         })?;
     }
     if needs_password {
@@ -215,12 +215,20 @@ fn trust_in_browsers(paths: &Paths, dry_run: bool) {
     }
 }
 
-/// The release asset with Devid.app for this Mac's arch (scripts/bundle-app.sh).
+/// The release asset with the desktop app: Devid.app for this Mac's arch (scripts/bundle-app.sh),
+/// or on Windows a zip of the app's files (release.yml, Phase 17 W5b).
+#[cfg(not(windows))]
 const APP_ASSET: &str =
     if cfg!(target_arch = "aarch64") { "Devid-darwin-arm64.zip" } else { "Devid-darwin-x86_64.zip" };
+#[cfg(windows)]
+const APP_ASSET: &str = "Devid-windows-x86_64.zip";
 
-/// Installs or updates ~/Applications/Devid.app from this devid's own release (`devid-v<version>`),
-/// so the app and the daemon have the same version.
+/// Where setup says the installed app opens from.
+const OPEN_APP_FROM: &str =
+    if cfg!(windows) { "open it from the Start menu" } else { "open it from Spotlight or ~/Applications" };
+
+/// Installs or updates the desktop app from this devid's own release (`devid-v<version>`), so the
+/// app and the daemon have the same version.
 fn install_app(paths: &Paths) -> Result<std::path::PathBuf, String> {
     use devid_daemon::releases;
     let release = format!("devid-v{}", devid_daemon::VERSION);
@@ -233,12 +241,36 @@ fn install_app(paths: &Paths) -> Result<std::path::PathBuf, String> {
     let zip = get(APP_ASSET)?;
     let placed = place_app(&zip, &expected, &install::app_bundle());
     let _ = std::fs::remove_file(&zip);
-    placed
+    let placed = placed?;
+    #[cfg(windows)]
+    start_menu_shortcut(&install::default_app())?;
+    Ok(placed)
+}
+
+/// Windows: the app writes its own Start menu shortcut, with the AppUserModelID that groups its
+/// windows on the taskbar and names its notifications; Windows' COM calls for that are in the app.
+#[cfg(windows)]
+fn start_menu_shortcut(app: &Path) -> Result<(), String> {
+    let link = install::start_menu_shortcut();
+    let out = std::process::Command::new(app)
+        .arg("--shortcut")
+        .arg(&link)
+        .output()
+        .map_err(|e| format!("{}: {e}", app.display()))?;
+    match out.status.success() && link.is_file() {
+        true => Ok(()),
+        false => Err(format!(
+            "the Start menu shortcut {} was not made: {}",
+            link.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
 }
 
 /// Checks `zip` against `expected`, unpacks it next to `dest` and swaps it in whole: a running
 /// copy keeps its files (it restarts into the new one, D-027), and a failed swap puts the old
 /// bundle back.
+#[cfg(not(windows))]
 fn place_app(zip: &Path, expected: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
     let actual = devid_daemon::releases::sha256_hex(zip).map_err(|e| e.to_string())?;
     if actual != expected {
@@ -268,6 +300,76 @@ fn place_app(zip: &Path, expected: &str, dest: &Path) -> Result<std::path::PathB
     }
     let _ = std::fs::remove_dir_all(&old);
     let _ = std::fs::remove_dir_all(&staging);
+    Ok(dest.to_path_buf())
+}
+
+/// Windows: checks `zip` against `expected`, unpacks it next to the app's folder `dest`, and moves
+/// each of its files in. A running app's file cannot be replaced or deleted, but it can be
+/// renamed: the old one moves aside to `<name>.<pid>.old` first, the running copy keeps it and
+/// restarts into the new one (D-027), and the next install deletes it. A failed move puts the old
+/// files back.
+#[cfg(windows)]
+fn place_app(zip: &Path, expected: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
+    use std::fs;
+    let actual = devid_daemon::releases::sha256_hex(zip).map_err(|e| e.to_string())?;
+    if actual != expected {
+        return Err(format!("checksum mismatch for {APP_ASSET}; not installed"));
+    }
+    let dir = dest.parent().ok_or("no folder for the app")?;
+    let staging = dir.join(".Devid.new");
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let unzip =
+        std::process::Command::new(devid_daemon::sys::tar()).arg("-xf").arg(zip).arg("-C").arg(&staging).output();
+    if !matches!(&unzip, Ok(o) if o.status.success()) || !staging.join("devid-gui.exe").is_file() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("{APP_ASSET} does not hold devid-gui.exe"));
+    }
+    fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    // What earlier updates moved aside, unless that copy still runs.
+    for entry in fs::read_dir(dest).map_err(|e| e.to_string())?.flatten() {
+        if entry.file_name().to_string_lossy().ends_with(".old") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let files: Vec<_> = fs::read_dir(&staging).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
+    // (the file's path, where its old version went)
+    let mut moved: Vec<(std::path::PathBuf, Option<std::path::PathBuf>)> = Vec::new();
+    let undo = |moved: &[(std::path::PathBuf, Option<std::path::PathBuf>)]| {
+        for (target, old) in moved.iter().rev() {
+            let _ = fs::remove_file(target);
+            if let Some(old) = old {
+                let _ = fs::rename(old, target);
+            }
+        }
+    };
+    for name in files {
+        let target = dest.join(&name);
+        let old = target.exists().then(|| dest.join(format!("{}.{}.old", name.to_string_lossy(), std::process::id())));
+        if let Some(old) = &old
+            && let Err(e) = fs::rename(&target, old)
+        {
+            undo(&moved);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("{}: {e}", target.display()));
+        }
+        if let Err(e) = fs::rename(staging.join(&name), &target) {
+            if let Some(old) = &old {
+                let _ = fs::rename(old, &target);
+            }
+            undo(&moved);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("{}: {e}", target.display()));
+        }
+        moved.push((target, old));
+    }
+    let _ = fs::remove_dir_all(&staging);
+    // Gone now unless the app runs from it.
+    for (_, old) in moved {
+        if let Some(old) = old {
+            let _ = fs::remove_file(old);
+        }
+    }
     Ok(dest.to_path_buf())
 }
 
@@ -461,16 +563,22 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
     }
     step(dry_run, &format!("stop the daemon and remove the {}", platform::SERVICE), || {
         platform::remove_service();
-        let _ = std::fs::remove_file(install::app_agent_plist_path());
+        let _ = install::set_app_agent(false, None);
         Ok(String::new())
     })?;
     if platform::DESKTOP_APP {
         let app = install::app_bundle();
         step(dry_run, &format!("quit and delete the Devid app ({})", app.display()), || {
-            let bin = install::default_app();
-            let _ = std::process::Command::new("/usr/bin/pkill").arg("-f").arg(&bin).output();
-            let _ = std::fs::remove_dir_all(&app);
-            Ok(String::new())
+            devid_daemon::sys::end_program(&install::default_app());
+            if cfg!(windows) {
+                let _ = std::fs::remove_file(install::start_menu_shortcut());
+            }
+            // Windows lets go of an ended program's file a moment later.
+            let gone = wait_until(Duration::from_secs(5), || {
+                let _ = std::fs::remove_dir_all(&app);
+                !app.exists()
+            });
+            Ok(if gone { String::new() } else { format!("{} is left; delete it once the app has quit", app.display()) })
         })?;
     }
     let rcs: Vec<String> = install::rc_files().iter().map(|rc| rc.display().to_string()).collect();
@@ -671,6 +779,82 @@ mod tests {
                 checksum_for(&format!("{sum1}  Devid-darwin-x86_64.zip\n"), "Devid-darwin-x86_64.zip").unwrap(),
                 sum1
             );
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Windows (W5b): the app's files move in one by one, and a running app's file moves aside.
+    #[cfg(windows)]
+    mod app {
+        use super::super::place_app;
+        use std::{fs, path::Path, process::Command};
+
+        /// A zip of the app's files, made with Windows' tar as release.yml makes it; returns it and
+        /// its SHA-256.
+        fn app_zip(dir: &Path, marker: &str, files: &[&str]) -> (std::path::PathBuf, String) {
+            let src = dir.join(format!("src-{marker}"));
+            fs::create_dir_all(&src).unwrap();
+            for f in files {
+                fs::write(src.join(f), marker).unwrap();
+            }
+            let zip = dir.join(format!("{marker}.zip"));
+            let ok = Command::new(devid_daemon::sys::tar())
+                .arg("-a")
+                .arg("-cf")
+                .arg(&zip)
+                .arg("-C")
+                .arg(&src)
+                .args(files)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+            let sum = devid_daemon::releases::sha256_hex(&zip).unwrap();
+            (zip, sum)
+        }
+
+        fn names(dir: &Path) -> Vec<String> {
+            let mut names: Vec<String> =
+                fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        }
+
+        #[test]
+        fn the_app_updates_while_it_runs() {
+            let dir = std::env::temp_dir().join(format!("devid-app-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let dest = dir.join(r"Programs\Devid");
+            fs::create_dir_all(&dest).unwrap();
+            let exe = dest.join("devid-gui.exe");
+
+            // A program running from the app's path holds its file, as the app does: here a copy
+            // of Command Prompt that waits.
+            let system = std::env::var_os("SystemRoot").unwrap();
+            fs::copy(Path::new(&system).join(r"System32\cmd.exe"), &exe).unwrap();
+            let mut running = Command::new(&exe).args(["/c", "ping -n 60 127.0.0.1 >nul"]).spawn().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(fs::remove_file(&exe).is_err(), "a running program's file cannot be deleted");
+
+            let (v2, sum2) = app_zip(&dir, "v2", &["devid-gui.exe"]);
+            place_app(&v2, &sum2, &dest).unwrap();
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "v2", "the new app is at the path");
+            let old = names(&dest);
+            assert_eq!(old.len(), 2, "the running file moved aside: {old:?}");
+            assert!(old[1].starts_with("devid-gui.exe.") && old[1].ends_with(".old"));
+            assert!(!dir.join(r"Programs\.Devid.new").exists(), "no staging folder left");
+
+            let _ = running.kill();
+            let _ = running.wait();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (v3, sum3) = app_zip(&dir, "v3", &["devid-gui.exe", "extra.dll"]);
+            place_app(&v3, &sum3, &dest).unwrap();
+            assert_eq!(names(&dest), ["devid-gui.exe", "extra.dll"], "the old file went once nothing ran it");
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "v3");
+
+            assert!(place_app(&v2, &sum3, &dest).unwrap_err().contains("checksum mismatch"));
+            let (other, sum) = app_zip(&dir, "other", &["readme.txt"]);
+            assert!(place_app(&other, &sum, &dest).unwrap_err().contains("does not hold devid-gui.exe"));
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "v3", "a failed install keeps the app that was there");
             fs::remove_dir_all(&dir).unwrap();
         }
     }

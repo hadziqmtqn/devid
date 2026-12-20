@@ -845,6 +845,50 @@ pub fn set_user_environment_value(_name: &str, _value: &std::ffi::OsStr) -> io::
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Windows: a string value under `HKEY_CURRENT_USER\<subkey>`, as stored; None if there is none.
+#[cfg(windows)]
+pub fn user_registry_string(subkey: &str, name: &str) -> io::Result<Option<OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    Ok(win32::user_string(subkey, name)?.map(|v| OsString::from_wide(&v)))
+}
+
+/// Windows: a binary value under `HKEY_CURRENT_USER\<subkey>`; None if there is none.
+#[cfg(windows)]
+pub fn user_registry_bytes(subkey: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    win32::user_binary(subkey, name)
+}
+
+/// Windows: writes a string value under `HKEY_CURRENT_USER\<subkey>`, making the key if needed.
+#[cfg(windows)]
+pub fn set_user_registry_string(subkey: &str, name: &str, value: &std::ffi::OsStr) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    win32::set_user_string(subkey, name, &value.encode_wide().collect::<Vec<u16>>())
+}
+
+/// Windows: deletes a value under `HKEY_CURRENT_USER\<subkey>`, if it is there.
+#[cfg(windows)]
+pub fn remove_user_registry_value(subkey: &str, name: &str) -> io::Result<()> {
+    win32::remove_user_value(subkey, name)
+}
+
+/// Ends every process of this user that runs the program file `program`, at once, as `devid
+/// uninstall` quits the desktop app before deleting it: macOS's `pkill -f`, Windows' process list
+/// with each one's image path (`runs_program`).
+#[cfg(unix)]
+pub fn end_program(program: &Path) {
+    let _ = Command::new("/usr/bin/pkill").arg("-f").arg(program).output();
+}
+
+#[cfg(windows)]
+pub fn end_program(program: &Path) {
+    let me = std::process::id();
+    for pid in win32::process_ids().unwrap_or_default() {
+        if pid != me && runs_program(pid as i32, program) == Some(true) {
+            win32::terminate(pid);
+        }
+    }
+}
+
 /// The system's trusted roots in DER, for the CA bundle PHP reads (D-008). Windows keeps them in its
 /// Root store, not in a file; Unix has a bundle file (`ca::write_cacert`).
 #[cfg(windows)]

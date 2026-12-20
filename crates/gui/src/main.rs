@@ -23,6 +23,17 @@ const MIN: (f64, f64) = (760.0, 520.0);
 static RUNNING: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 fn main() {
+    // `devid setup` asks the installed app for its Start menu shortcut (W5b) and waits for it.
+    #[cfg(windows)]
+    if let Some(link) = std::env::args_os().skip_while(|a| a.to_str() != Some("--shortcut")).nth(1) {
+        if let Err(e) = os::make_shortcut(std::path::Path::new(&link)) {
+            eprintln!("devid-gui: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    os::set_app_id();
     // One copy runs (W5): on Windows a second launch opens the first copy's window and ends;
     // macOS's LaunchServices does this itself. `--restarted` comes from `restart`.
     if !os::first_copy(std::env::args().any(|a| a == "--restarted")) {

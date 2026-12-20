@@ -52,8 +52,8 @@ pub const SHUTDOWN_SERVICE: &str = "DevidShutdown";
 /// How long Windows waits for that service at shutdown, in milliseconds (its `PreshutdownTimeout`).
 /// MySQL and PostgreSQL stopped in well under a second on the VPS; this is room for a busy one.
 pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 60_000;
-/// The desktop app comes to Windows in W5.
-pub const DESKTOP_APP: bool = false;
+/// The desktop app (Phase 17 W5): `devid setup --gui` installs it, self-update keeps it current.
+pub const DESKTOP_APP: bool = true;
 
 /// This PC's devid binary in a devid release (install.ps1 and self-update, W4).
 pub const DEVID_ASSET: &str = "devid-windows-x86_64.exe";
