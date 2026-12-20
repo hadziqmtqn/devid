@@ -216,20 +216,34 @@ mod run_key {
     }
 }
 
+/// The Run key and Task Manager's key for it. `DEVID_RUN_KEY` names a key under HKCU to use
+/// instead, holding both as `Run` and `Approved`, so that tests never touch the user's own Run key,
+/// as `HOME` keeps them out of ~/Library/LaunchAgents on macOS.
+#[cfg(windows)]
+fn run_keys() -> (String, String) {
+    match std::env::var("DEVID_RUN_KEY").ok().filter(|k| !k.is_empty()) {
+        Some(key) => (format!(r"{key}\Run"), format!(r"{key}\Approved")),
+        None => (run_key::RUN.into(), run_key::APPROVED.into()),
+    }
+}
+
 #[cfg(windows)]
 fn remove_login_item() -> Result<(), String> {
-    run_key::remove(run_key::RUN, run_key::APPROVED)
+    let (run, approved) = run_keys();
+    run_key::remove(&run, &approved)
 }
 
 #[cfg(windows)]
 fn write_login_item(app: &str) -> Result<(), String> {
-    run_key::write(run_key::RUN, run_key::APPROVED, app)
+    let (run, approved) = run_keys();
+    run_key::write(&run, &approved, app)
 }
 
 /// The app the login item opens, if there is one and Task Manager has not turned it off.
 #[cfg(windows)]
 pub fn app_agent_program() -> Option<String> {
-    run_key::read(run_key::RUN, run_key::APPROVED)
+    let (run, approved) = run_keys();
+    run_key::read(&run, &approved)
 }
 
 /// The user's login shell from the user database. The daemon runs under launchd, whose

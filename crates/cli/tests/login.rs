@@ -1,6 +1,6 @@
 //! D-031: the two "at login" settings. `autostart` decides whether nginx and php-fpm start with
-//! the daemon; `login-item` writes (never loads) the desktop app's LaunchAgent, which W5 replaces
-//! with Windows' own on Windows.
+//! the daemon; `login-item` writes (never loads) the desktop app's LaunchAgent, or on Windows its
+//! value under the Run key (Phase 17 W5b), here a test key of its own (`DEVID_RUN_KEY`).
 mod common;
 use common::*;
 use std::{fs, path::Path};
@@ -13,7 +13,9 @@ fn autostart_and_login_item() {
     fs::create_dir_all(&user).unwrap();
     let (b85, nginx) = (fake_build(&root, "8.5"), fake_nginx(&root, &home));
     let s = |p: &Path| p.to_str().unwrap().to_string();
-    let env = [("HOME", s(&user))];
+    // On Windows the Run key is in the registry, not under HOME: a test key under HKCU instead.
+    let run_key = format!(r"Software\Devid-test-login-{}", std::process::id());
+    let env = [("HOME", s(&user)), ("DEVID_RUN_KEY", run_key.clone())];
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
     let daemon = start_daemon_env(&home, &env);
@@ -28,11 +30,11 @@ fn autostart_and_login_item() {
     let out = devid(&home, &["login-item", "on", "--app", &s(&app)]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("Devid opens at login"));
-    let plist = user.join("Library/LaunchAgents/dev.devid.app.plist");
-    assert!(fs::read_to_string(&plist).unwrap().contains(&format!("<string>{}</string>", s(&app))));
+    let written = || login_item_written(&user, &run_key);
+    assert!(written().unwrap().contains(&s(&app)));
     assert_eq!(json(&home, &["status", "--json"])["login_item"], s(&app));
     assert!(devid(&home, &["login-item", "off"]).status.success());
-    assert!(!plist.exists());
+    assert_eq!(written(), None);
     assert_eq!(json(&home, &["status", "--json"])["login_item"], serde_json::Value::Null);
     assert!(stderr(&devid(&home, &["login-item", "on"])).contains("not installed"), "default app missing");
 
@@ -49,5 +51,18 @@ fn autostart_and_login_item() {
     assert!(devid(&home, &["autostart", "on"]).status.success());
 
     daemon.stop();
+    if cfg!(windows) {
+        let _ = std::process::Command::new("reg").args(["delete", &format!(r"HKCU\{run_key}"), "/f"]).output();
+    }
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// The login item as written: the LaunchAgent's plist, or on Windows the Run value.
+fn login_item_written(user: &Path, run_key: &str) -> Option<String> {
+    if cfg!(windows) {
+        let key = format!(r"HKCU\{run_key}\Run");
+        let out = std::process::Command::new("reg").args(["query", &key, "/v", "Devid"]).output().unwrap();
+        return out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    fs::read_to_string(user.join("Library/LaunchAgents/dev.devid.app.plist")).ok()
 }
