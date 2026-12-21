@@ -1,10 +1,11 @@
 //! The web view's whole API (D-023). It has two kinds of command:
 //! - **Daemon:** one command that sends a daemon request, from an allowlist.
-//! - **macOS actions:** each one checks its target against the daemon's own data, so a page can
-//!   open only Devid's sites, folders and files.
+//! - **System actions** (`crate::os`, macOS's and Windows' sides): each one checks its target
+//!   against the daemon's own data, so a page can open only Devid's sites, folders and files.
 //!
 //! Every command is async, so it runs off the main thread.
 
+use crate::os;
 use devid_daemon::{
     db::{self, Engine},
     install,
@@ -14,10 +15,8 @@ use devid_daemon::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::OsStr,
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -106,9 +105,10 @@ pub enum Open {
         #[serde(default)]
         path: Option<String>,
     },
-    /// A site, a parked folder or a removed site's folder, in Terminal.
+    /// A site, a parked folder or a removed site's folder, in a terminal.
     Terminal { path: String },
-    /// A site or parked folder, the data folder, a server config or a log file, selected in Finder.
+    /// A site or parked folder, the data folder, a server config or a log file, selected in the
+    /// file manager (Finder, Explorer).
     Finder { path: String },
     /// A PHP version's php.ini, in the default text editor.
     PhpIni { version: String },
@@ -140,32 +140,30 @@ fn site_page(path: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("{path:?} is not a path on the site")) }
 }
 
-/// Opens something with macOS's `open`; returns the message to show, in the TUI's wording.
+/// Opens something in the system's default program; returns the message to show, in the TUI's
+/// wording.
 #[tauri::command]
 pub async fn open(target: Open) -> Result<String, String> {
     let paths = Paths::from_env();
-    // Full paths: an app started from a terminal inherits its PATH, where a terminal's own `open`
-    // (cmux puts one first) can send URLs to its in-app browser instead of the default browser.
-    let mut cmd = Command::new("/usr/bin/open");
-    let done = match target {
+    match target {
         Open::Site { name, path } => {
             let mut url = site_url(&paths, &name)?;
             if let Some(path) = path {
                 site_page(&path)?;
                 url = format!("{}{path}", url.trim_end_matches('/'));
             }
-            cmd.arg(&url);
-            format!("Opened {url}")
+            os::open_url(&url)?;
+            Ok(format!("Opened {url}"))
         }
         Open::Terminal { path } => {
             known(&paths, &path, false)?;
-            cmd.args(["-a", "Terminal"]).arg(&path);
-            format!("Opened {path} in Terminal")
+            let terminal = os::open_terminal(&path)?;
+            Ok(format!("Opened {path} in {terminal}"))
         }
         Open::Finder { path } => {
             known(&paths, &path, true)?;
-            cmd.arg("-R").arg(&path);
-            format!("Showed {path} in Finder")
+            os::reveal(&path)?;
+            Ok(format!("Showed {path} in {}", os::FILE_MANAGER))
         }
         Open::PhpIni { version } => {
             let list = request(&paths, &Request::PhpList)?;
@@ -174,8 +172,8 @@ pub async fn open(target: Open) -> Result<String, String> {
                 .and_then(|p| p["ini"].as_str())
                 .ok_or(format!("PHP {version} is not installed"))?
                 .to_string();
-            cmd.arg("-t").arg(&ini);
-            format!("Opened {ini}")
+            os::edit_file(&ini)?;
+            Ok(format!("Opened {ini}"))
         }
         Open::Inbox { id } => {
             let mut url = inbox_url(&paths)?;
@@ -185,12 +183,10 @@ pub async fn open(target: Open) -> Result<String, String> {
                 }
                 url = format!("{url}view/{id}");
             }
-            cmd.arg(&url);
-            format!("Opened {url} in the browser")
+            os::open_url(&url)?;
+            Ok(format!("Opened {url} in the browser"))
         }
-    };
-    run(&mut cmd)?;
-    Ok(done)
+    }
 }
 
 /// Copies a site's URL, or with `share` its trycloudflare.com link (D-037), both as the daemon
@@ -209,7 +205,7 @@ pub async fn copy_url(name: String, share: Option<bool>) -> Result<String, Strin
         }
         _ => site_url(&paths, &name)?,
     };
-    pbcopy(&url).map(|_| format!("Copied {url}"))
+    os::copy(&url).map(|_| format!("Copied {url}"))
 }
 
 /// Copies the `.env` lines a Laravel app needs to send to Mail (D-049), with the daemon's port.
@@ -217,7 +213,7 @@ pub async fn copy_url(name: String, share: Option<bool>) -> Result<String, Strin
 pub async fn copy_mail_env() -> Result<String, String> {
     let status = request(&Paths::from_env(), &Request::Status)?;
     let port = status["mail"]["port"].as_u64().ok_or("this daemon has no Mail; update Devid")?;
-    pbcopy(&format!("MAIL_MAILER=smtp\nMAIL_HOST=127.0.0.1\nMAIL_PORT={port}\n"))
+    os::copy(&format!("MAIL_MAILER=smtp\nMAIL_HOST=127.0.0.1\nMAIL_PORT={port}\n"))
         .map(|_| "Copied the .env lines".into())
 }
 
@@ -229,7 +225,7 @@ pub async fn copy_log_path(name: String) -> Result<String, String> {
         .into_iter()
         .find(|p| p.ends_with(&format!("/{name}")))
         .ok_or(format!("no log named {name}"))?;
-    pbcopy(&path).map(|_| format!("Copied {path}"))
+    os::copy(&path).map(|_| format!("Copied {path}"))
 }
 
 /// Copies an account's `.env` lines, or with `password` its password alone, as `devid db env`
@@ -241,17 +237,17 @@ pub async fn copy_db(engine: String, name: Option<String>, password: bool) -> Re
     if password {
         let pw =
             v["password"].as_str().filter(|p| !p.is_empty()).ok_or(format!("{who} has no password from this Mac"))?;
-        return pbcopy(pw).map(|_| format!("Copied {who}'s password"));
+        return os::copy(pw).map(|_| format!("Copied {who}'s password"));
     }
     let lines: Vec<&str> = items(&v["env"]).filter_map(Value::as_str).collect();
-    pbcopy(&format!("{}\n", lines.join("\n"))).map(|_| format!("Copied {who}'s .env lines"))
+    os::copy(&format!("{}\n", lines.join("\n"))).map(|_| format!("Copied {who}'s .env lines"))
 }
 
 /// Copies text that is on screen already and that Devid does not keep: WordPress's admin password
 /// after `devid new` (D-063). `what` names it in the reply, never the text itself.
 #[tauri::command]
 pub async fn copy_text(text: String, what: String) -> Result<String, String> {
-    pbcopy(&text).map(|_| format!("Copied {what}"))
+    os::copy(&text).map(|_| format!("Copied {what}"))
 }
 
 /// `~/Sites`, made if missing, for a first project when no folder is parked yet (D-063): the page
@@ -261,15 +257,6 @@ pub async fn sites_folder() -> Result<String, String> {
     let dir = devid_daemon::paths::user_home().join("Sites");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir.canonicalize().unwrap_or(dir).display().to_string())
-}
-
-fn pbcopy(text: &str) -> Result<(), String> {
-    let mut child = Command::new("/usr/bin/pbcopy").stdin(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    child.stdin.take().expect("piped stdin").write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    match child.wait() {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err("Could not copy to the clipboard".into()),
-    }
 }
 
 /// The active or chosen web server's generated config, read-only.
@@ -284,36 +271,25 @@ pub async fn server_config(server: String) -> Result<Value, String> {
     Ok(json!({"path": path, "text": text}))
 }
 
-/// macOS's folder picker. `None` when the user cancels.
+/// The system's folder dialog. `None` when the user cancels.
 #[tauri::command]
 pub async fn choose_folder(window: tauri::WebviewWindow, purpose: String) -> Result<Option<String>, String> {
-    // Fixed prompts: nothing from the page reaches the AppleScript source. A new project's folder
-    // starts at the home folder, where project folders live (Phase 15 N5).
-    let (prompt, from) = match purpose.as_str() {
-        "link" => ("Choose a folder to serve as a site", ""),
-        "park" => ("Choose a folder whose folders become sites", ""),
-        "new" => ("Choose the folder to make the project in", " default location (path to home folder)"),
+    // Fixed prompts. A new project's folder starts at the home folder, where project folders live
+    // (Phase 15 N5).
+    let (prompt, from_home) = match purpose.as_str() {
+        "link" => ("Choose a folder to serve as a site", false),
+        "park" => ("Choose a folder whose folders become sites", false),
+        "new" => ("Choose the folder to make the project in", true),
         _ => return Err(format!("unknown folder purpose {purpose}")),
     };
-    let script = format!("POSIX path of (choose folder with prompt \"{prompt}\"{from})");
-    let out = Command::new("/usr/bin/osascript").args(["-e", &script]).output().map_err(|e| e.to_string());
-    // The picker belongs to osascript. When it closes, macOS activates the app that was active
-    // before, never this Accessory app, so bring the window back.
-    let _ = window.set_focus();
-    let out = out?;
-    if !out.status.success() {
-        return Ok(None); // cancelled
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok(Some(if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path }))
+    os::choose_folder(&window, prompt, from_home)
 }
 
-/// Runs `devid <args>` as Terminal would: in the user's interactive login shell, so what it looks
-/// for on PATH (doctor's checks, `claude` and `codex` for `devid mcp`) is what the user's PATH has.
-/// An app opened from the Dock gets launchd's PATH instead. Phase 17's W5 adds the Windows side here.
+/// Runs `devid <args>` with the PATH a new terminal would have (doctor's checks, `claude` and
+/// `codex` for `devid mcp`): through the login shell on macOS, from the registry on Windows. An
+/// app opened from the Dock or the Start menu gets an older or shorter PATH instead.
 fn devid_in_shell(args: &[&str], limit: Duration) -> Result<Output, String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    output(Command::new(shell).args(["-ilc", "\"$0\" \"$@\""]).arg(devid_bin()).args(args), limit)
+    output(&mut os::devid_in_shell(&devid_bin(), args)?, limit)
 }
 
 /// `devid doctor`'s checks. They look at PATH as Terminal sees it, so they run in the user's
@@ -467,90 +443,32 @@ pub async fn devid_check() -> Result<String, String> {
     }
 }
 
-/// Runs `devid setup`, `self-update` or `uninstall` in Terminal: they may ask for the sudo
-/// password and print their steps, as from the TUI. macOS runs a `.command` file in Terminal.
+/// Runs `devid setup`, `self-update` or `uninstall` in a terminal: they may ask for the sudo
+/// password or for Windows' approval and print their steps, as from the TUI.
 #[tauri::command]
 pub async fn in_terminal(action: String) -> Result<String, String> {
     if !["setup", "self-update", "uninstall"].contains(&action.as_str()) {
         return Err(format!("unknown action {action}"));
     }
-    let paths = Paths::from_env();
-    let script = paths.run_dir().join(format!("devid-{action}.command"));
-    let devid = sh_quote(&devid_bin().display().to_string());
-    std::fs::write(&script, format!("#!/bin/sh\nexec {devid} {action}\n")).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    run(Command::new("/usr/bin/open").arg(&script))?;
-    Ok(format!("Opened Terminal for `devid {action}`"))
+    let terminal = os::run_in_terminal(&devid_bin(), &action, &Paths::from_env().run_dir())?;
+    Ok(format!("Opened {terminal} for `devid {action}`"))
 }
 
-/// What macOS calls a `.command` file, and the type it belongs to.
-const SCRIPT_TYPES: [&str; 2] = ["com.apple.terminal.shell-script", "public.shell-script"];
-
-/// The terminal apps in the Applications folders, Terminal first: apps whose document types run
-/// `.command` files (the `Shell` role), as Terminal, iTerm2 and cmux declare. Editors that open
-/// such a file as text declare another role.
+/// The terminals a database's client can open in: on macOS the apps that run `.command` files,
+/// Terminal first; on Windows Windows Terminal, PowerShell and Command Prompt.
 #[tauri::command]
 pub async fn terminals() -> Vec<Value> {
-    find_terminals(&[
-        PathBuf::from("/System/Applications/Utilities"),
-        PathBuf::from("/Applications"),
-        PathBuf::from("/Applications/Utilities"),
-        devid_daemon::paths::user_home().join("Applications"),
-    ])
+    os::terminals()
 }
 
-fn find_terminals(dirs: &[PathBuf]) -> Vec<Value> {
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    for dir in dirs {
-        let mut apps: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        apps.sort();
-        for app in apps {
-            match terminal_name(&app) {
-                Some(name) if !found.iter().any(|(n, _)| *n == name) => found.push((name, app)),
-                _ => {}
-            }
-        }
-    }
-    found.sort_by_key(|(name, _)| (name != "Terminal", name.to_lowercase()));
-    found.into_iter().map(|(name, app)| json!({"name": name, "path": app.display().to_string()})).collect()
-}
-
-/// An app's name when it runs `.command` files. A look at the bytes rules out most apps first: the
-/// role's name is in the Info.plist as text, XML or binary.
-fn terminal_name(app: &Path) -> Option<String> {
-    if app.extension()? != "app" {
-        return None;
-    }
-    let plist = app.join("Contents/Info.plist");
-    if !std::fs::read(&plist).ok()?.windows(5).any(|w| w == b"Shell") {
-        return None;
-    }
-    let mut cmd = Command::new("/usr/bin/plutil");
-    cmd.args(["-extract", "CFBundleDocumentTypes", "json", "-o", "-"]).arg(&plist);
-    let types: Value = serde_json::from_str(&output(&mut cmd, Duration::from_secs(5)).ok()?.stdout).ok()?;
-    match runs_scripts(&types) {
-        true => Some(app.file_stem()?.to_string_lossy().into_owned()),
-        false => None,
-    }
-}
-
-/// Whether an app's `CFBundleDocumentTypes`, as JSON, run `.command` files.
-fn runs_scripts(types: &Value) -> bool {
-    items(types).any(|t| {
-        t["CFBundleTypeRole"] == "Shell"
-            && (items(&t["LSItemContentTypes"]).any(|c| c.as_str().is_some_and(|c| SCRIPT_TYPES.contains(&c)))
-                || items(&t["CFBundleTypeExtensions"]).any(|e| e.as_str() == Some("command")))
-    })
-}
-
-/// Opens a running database's client in a terminal app (one that `terminals` lists), as the
-/// engine's main account (D-061). A `.command` file runs Devid's shim, which reaches the server. MongoDB's `root`
-/// logs in through a script only the user can read, and the script deletes itself.
+/// Opens a running database's client in a terminal (one that `terminals` lists), as the engine's
+/// main account (D-061). A `.command` or `.cmd` file runs Devid's shim, which reaches the server.
+/// MongoDB's `root` logs in through a script only the user can read, and the script deletes itself.
 #[tauri::command]
 pub async fn open_db_client(engine: String, app: String) -> Result<String, String> {
     let paths = Paths::from_env();
     let eng = Engine::parse(&engine).ok_or(format!("unknown database {engine}"))?;
-    let terminal = terminal_name(Path::new(&app)).ok_or(format!("{app} is not a terminal app"))?;
+    let terminal = os::terminal_name(Path::new(&app)).ok_or(format!("{app} is not a terminal app"))?;
     let status = request(&paths, &Request::Status)?;
     if !items(&status["databases"]).any(|d| d["engine"] == eng.name() && d["state"] == "running") {
         return Err(format!("{} is not running", eng.label()));
@@ -560,7 +478,7 @@ pub async fn open_db_client(engine: String, app: String) -> Result<String, Strin
         Engine::Postgresql => "psql",
         Engine::Mongodb => "mongosh",
     };
-    let shim = install::bin_dir(&paths).join(client);
+    let shim = install::command_file(&paths, client);
     if !shim.is_file() {
         return Err(format!("{} is missing", shim.display()));
     }
@@ -576,60 +494,38 @@ pub async fn open_db_client(engine: String, app: String) -> Result<String, Strin
     let js = paths.run_dir().join(format!("devid-mongosh-{stamp}.js"));
     let home = std::env::var_os("DEVID_HOME").filter(|h| !h.is_empty());
     let (sh, script) =
-        client_files(&shim, home.as_deref(), login.as_ref().map(|(u, p)| (js.as_path(), *u, p.as_str())));
+        os::client_script(&shim, home.as_deref(), login.as_ref().map(|(u, p)| (js.as_path(), *u, p.as_str())));
     if let Some(script) = script {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&js)
-            .map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = devid_daemon::sys::owner_only(&mut options).open(&js).map_err(|e| e.to_string())?;
         file.write_all(script.as_bytes()).map_err(|e| e.to_string())?;
     }
-    let file = paths.run_dir().join(format!("devid-{}.command", eng.name()));
-    std::fs::write(&file, sh).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    if let Err(e) = run(Command::new("/usr/bin/open").arg("-a").arg(&app).arg(&file)) {
+    let file = paths.run_dir().join(format!("devid-{}.{}", eng.name(), os::SCRIPT_EXT));
+    os::write_script(&file, &sh)?;
+    if let Err(e) = os::open_script_in(Path::new(&app), &file) {
         let _ = std::fs::remove_file(&js);
         return Err(e);
     }
     Ok(format!("Opened {client} in {terminal}"))
 }
 
-/// The `.command` file that runs a client's shim and, with a login (MongoDB), the script that the
-/// client runs first. The password stays out of every command line; a JSON string is also a
-/// JavaScript string literal.
-fn client_files(shim: &Path, home: Option<&OsStr>, login: Option<(&Path, &str, &str)>) -> (String, Option<String>) {
-    let mut sh = String::from("#!/bin/sh\n");
-    if let Some(home) = home {
-        sh += &format!("export DEVID_HOME={}\n", sh_quote(&home.to_string_lossy()));
-    }
-    let shim = sh_quote(&shim.display().to_string());
-    let Some((js, user, password)) = login else {
-        sh += &format!("exec {shim}\n");
-        return (sh, None);
-    };
-    let file = js.display().to_string();
-    sh += &format!("{shim} --shell --file {0}\nrm -f {0}\n", sh_quote(&file));
+/// The script MongoDB's shell runs first: it deletes itself, then logs in. A JSON string is also a
+/// JavaScript string literal, so the password needs no quoting of its own.
+pub(crate) fn mongosh_login(file: &str, user: &str, password: &str) -> String {
     let lit = |text: &str| Value::from(text).to_string();
-    let script = format!(
+    format!(
         "try {{ require('fs').unlinkSync({file}); }} catch (e) {{}}\n\
          try {{ db.getSiblingDB('admin').auth({user}, {password}); }} \
          catch (e) {{ print('Could not log in as ' + {user} + ': ' + e.message); }}\n",
-        file = lit(&file),
+        file = lit(file),
         user = lit(user),
         password = lit(password),
-    );
-    (sh, Some(script))
-}
-
-/// A word for `sh`, in single quotes.
-fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    )
 }
 
 fn devid_bin() -> std::path::PathBuf {
-    install::bin_dir(&Paths::from_env()).join("devid")
+    install::installed_bin(&Paths::from_env())
 }
 
 fn items(list: &Value) -> impl Iterator<Item = &Value> {
@@ -676,14 +572,6 @@ fn known(paths: &Paths, path: &str, finder: bool) -> Result<(), String> {
     if ok.contains(&path) { Ok(()) } else { Err(format!("{path} is not a Devid site, folder or file")) }
 }
 
-fn run(cmd: &mut Command) -> Result<(), String> {
-    match cmd.stdout(Stdio::null()).stderr(Stdio::null()).status() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("failed ({s})")),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 struct Output {
     ok: bool,
     stdout: String,
@@ -694,6 +582,8 @@ struct Output {
 // shortcut: pipes are read only after the child exits, so a child printing more than the pipe
 // buffer (64 KB) would time out; fine for doctor and `--check`, which print a few lines.
 fn output(cmd: &mut Command, limit: Duration) -> Result<Output, String> {
+    // No console window on Windows for a console program the app runs.
+    devid_daemon::sys::no_console(cmd);
     let mut child =
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let start = Instant::now();
@@ -821,77 +711,5 @@ mod tests {
         assert!(!is_read(&Request::StopAll) && !is_read(&Request::Update { check: false }));
         assert!(is_read(&Request::MailList { query: String::new(), unread: false, limit: None }));
         assert!(!is_read(&Request::MailMessage { id: "a1".into() }), "opening a message marks it read");
-    }
-
-    #[test]
-    fn terminal_apps_run_command_files() {
-        let runs = |types: Value| runs_scripts(&types);
-        assert!(runs(
-            json!([{"CFBundleTypeRole": "Shell", "LSItemContentTypes": ["com.apple.terminal.shell-script"]}])
-        ));
-        assert!(runs(json!([{"CFBundleTypeRole": "Shell", "LSItemContentTypes": ["public.shell-script"]}])));
-        assert!(runs(json!([{"CFBundleTypeRole": "Shell", "CFBundleTypeExtensions": ["command", "tool"]}])));
-        assert!(
-            !runs(json!([{"CFBundleTypeRole": "Editor", "LSItemContentTypes": ["public.shell-script"]}])),
-            "an editor"
-        );
-        assert!(
-            !runs(json!([
-                {"CFBundleTypeRole": "Viewer", "LSItemContentTypes": ["com.apple.terminal.shell-script"]},
-                {"CFBundleTypeRole": "Shell", "LSItemContentTypes": ["public.unix-executable"]}
-            ])),
-            "the role and the type belong to one entry"
-        );
-        assert!(!runs(Value::Null));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn terminals_come_from_the_app_folders_terminal_first() {
-        let root = std::env::temp_dir().join(format!("devid-terminals-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (dir, app, role) in [
-            ("a", "Zeta", "Shell"),
-            ("a", "Terminal", "Shell"),
-            ("a", "Notes", "Editor"),
-            ("b", "Zeta", "Shell"),
-            ("b", "alpha", "Shell"),
-        ] {
-            let contents = root.join(dir).join(format!("{app}.app/Contents"));
-            std::fs::create_dir_all(&contents).unwrap();
-            let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-                 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeRole</key><string>{role}</string>\
-                 <key>LSItemContentTypes</key><array><string>com.apple.terminal.shell-script</string></array>\
-                 </dict></array></dict></plist>\n"
-            );
-            std::fs::write(contents.join("Info.plist"), plist).unwrap();
-        }
-        std::fs::create_dir_all(root.join("a/NoPlist.app")).unwrap();
-        let found = find_terminals(&[root.join("a"), root.join("b"), root.join("missing")]);
-        let names: Vec<&str> = found.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, ["Terminal", "alpha", "Zeta"]);
-        assert_eq!(found[2]["path"], root.join("a/Zeta.app").display().to_string(), "the first folder wins");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_client_runs_through_its_shim() {
-        let (sh, js) = client_files(Path::new("/Users/o'neil/.devid/bin/psql"), None, None);
-        assert_eq!(sh, "#!/bin/sh\nexec '/Users/o'\\''neil/.devid/bin/psql'\n");
-        assert_eq!(js, None);
-        let (sh, _) = client_files(Path::new("/t/bin/mysql"), Some(OsStr::new("/t")), None);
-        assert_eq!(sh, "#!/bin/sh\nexport DEVID_HOME='/t'\nexec '/t/bin/mysql'\n", "a test home goes along");
-    }
-
-    #[test]
-    fn mongodb_logs_in_from_a_file_not_the_command_line() {
-        let secret = db::password();
-        let (sh, js) =
-            client_files(Path::new("/h/bin/mongosh"), None, Some((Path::new("/h/run/in.js"), "root", &secret)));
-        assert_eq!(sh, "#!/bin/sh\n'/h/bin/mongosh' --shell --file '/h/run/in.js'\nrm -f '/h/run/in.js'\n");
-        let js = js.unwrap();
-        assert!(js.starts_with("try { require('fs').unlinkSync(\"/h/run/in.js\"); }"), "{js}");
-        assert!(js.contains(&format!("db.getSiblingDB('admin').auth(\"root\", \"{secret}\")")), "{js}");
     }
 }

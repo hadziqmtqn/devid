@@ -407,6 +407,15 @@ The Intel Mac's VMs were too slow for Windows Server 2025, so the owner rented a
 - **Not checked:** the three last pull requests together on a real Windows PC. The VPS ran #219's and #220's builds one at a time; the rc of 0.25.0 runs the combined build on the VM (W6).
 - **Still open:** the owner's calls under "What this changes" (signing, one Devid user per PC), and `devid --help`'s macOS wording (W6).
 
+## W5 in steps (2026-12-20)
+
+W5 brings the desktop app to Windows. Before it, `crates/gui` had never been built for Windows: CI's `gui` job builds it on Ubuntu, where the macOS calls compile but do nothing, and `tauri-build` needs `icons/icon.ico` on Windows. W5 lands as four pull requests, each with CI green:
+
+- **W5a, the app builds and its actions work:** `icons/icon.ico`; the app's macOS calls (`/usr/bin/open`, `pbcopy`, `osascript`, `.command` files, the login shell, inodes) move behind one module with a macOS side and a Windows side; on Windows: the default browser and editor through the shell, Explorer with the item selected, the clipboard, Windows' own folder dialog, a new console for Open in Terminal and for `devid setup`, `self-update` and `uninstall`, the terminals it finds (Windows Terminal, PowerShell 7, Windows PowerShell, Command Prompt) for a database's client, `devid` run directly with the user's environment from the registry (no login shell), no console window for the programs the app runs, one running copy (a second launch opens the first one's window), the notification-area icon that opens the window on a click and shows its menu on a right click, and no console window for the app itself; a `gui-windows` CI job that lints, tests and builds the release app.
+- **W5b, install and update:** `devid setup --gui` on Windows, a Start menu shortcut that carries the app's AppUserModelID, Open Devid at login through the user's `Run` key, `devid uninstall`, self-update of a running app, and the app's zip in `release.yml`.
+- **W5c, notifications and wording:** new mail as a Windows notification through the shortcut's AppUserModelID; the app's text names Explorer, this PC and Ctrl where it names Finder, this Mac and ⌘; the AI Agents page with `claude` and `codex` on Windows.
+- **W5d, the VM:** the app's checks on the Windows 11 VM, its idle RAM with the window open and closed, and the owner's try.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.

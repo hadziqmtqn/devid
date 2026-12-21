@@ -121,8 +121,8 @@ jobs:
 
   gui:
     # The desktop app (crates/gui, Phase 7) is not a default member, so the job above skips it.
-    # It ships for macOS only, but Linux compiles and lints all of it except a few
-    # `cfg(target_os = "macos")` lines, at a tenth of the cost. Those lines build on the
+    # It ships for macOS (Windows from Phase 17 W5, see gui-windows), and Linux compiles and lints
+    # its macOS side except a few `cfg(target_os = "macos")` lines, at a tenth of the cost. Those lines build on the
     # owner's Mac and in the release build (G4).
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -137,6 +137,33 @@ jobs:
           key: gui
       - run: cargo clippy -p devid-gui --all-targets -- -D warnings
       - run: cargo test -p devid-gui
+
+  gui-windows:
+    # Phase 17 W5 (D-066): the desktop app on Windows. Lints and tests the app with its Windows
+    # side (crates/gui/src/os/win.rs), then builds the release app as release.yml will, checks it
+    # starts with one copy and no console window, and keeps it for the VM's checks.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-windows
+      - run: cargo clippy -p devid-gui --all-targets -- -D warnings
+      - run: cargo test -p devid-gui
+      - run: cargo build --release -p devid-gui --features custom-protocol
+      - name: The app starts, keeps one copy and opens no console window
+        shell: pwsh
+        run: scripts/windows-app-smoke.ps1 target/release/devid-gui.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: devid-gui-windows-x86_64
+          path: target/release/devid-gui.exe
+          retention-days: 7
 
   db-e2e:
     # Phase 14 (D-061): the daemon installs MySQL, PostgreSQL and MongoDB from devid-binaries'
