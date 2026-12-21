@@ -28,10 +28,13 @@ objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSObject", "NSString", "NSUserNotification"] }
 
 [target.'cfg(windows)'.dependencies]
-# Phase 17 W5: the shell, Explorer, the clipboard, the folder dialog, one running copy, and the
-# Start menu shortcut with the app's AppUserModelID. The same `windows` crate Tauri's WebView2
-# side already uses.
+# Phase 17 W5: the shell, Explorer, the clipboard, the folder dialog, one running copy, the
+# Start menu shortcut with the app's AppUserModelID, and new-mail toasts. The same `windows` crate
+# Tauri's WebView2 side already uses.
 windows = { version = "0.62.2", features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "UI_Notifications",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Storage_EnhancedStorage",
