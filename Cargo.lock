@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "devid-cli"
-version = "0.24.0"
+version = "0.25.0-rc.1"
 dependencies = [
  "clap",
  "devid-daemon",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "devid-daemon"
-version = "0.24.0"
+version = "0.25.0-rc.1"
 dependencies = [
  "libc",
  "pem",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "devid-gui"
-version = "0.24.0"
+version = "0.25.0-rc.1"
 dependencies = [
  "devid-daemon",
  "objc2",
