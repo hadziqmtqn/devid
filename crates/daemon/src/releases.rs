@@ -121,19 +121,52 @@ fn announced_size(headers: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
+/// Tries a download up to 3 times, pausing 1 s and then 2 s, as `--retry 2` did. The retries are
+/// Devid's own: macOS 27's curl 8.14.1 exits 0 on any failure once `--retry` is passed, so a 404 or
+/// a missing file looked like a download.
 fn curl(url: &str, dest: &Path, extra: &[&str]) -> io::Result<()> {
-    let out = Command::new("curl")
-        .args(["-fsSL", "--retry", "2"])
-        .args(extra)
-        .arg("-o")
-        .arg(dest)
-        .arg(url)
-        .output()
-        .map_err(|e| err(format!("curl: {e}")))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(err(format!("download failed: {url}: {}", String::from_utf8_lossy(&out.stderr).trim())))
+    const TRIES: u64 = 3;
+    for attempt in 1..=TRIES {
+        let out = Command::new("curl")
+            .arg("-fsSL")
+            .args(extra)
+            .arg("-o")
+            .arg(dest)
+            .arg(url)
+            .output()
+            .map_err(|e| err(format!("curl: {e}")))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        match curl_error(out.status.code(), &stderr) {
+            None => return Ok(()),
+            Some(code) if attempt < TRIES && transient(code, &stderr) => {
+                std::thread::sleep(std::time::Duration::from_secs(attempt));
+            }
+            Some(_) => return Err(err(format!("download failed: {url}: {}", stderr.trim()))),
+        }
+    }
+    unreachable!("the last try returns")
+}
+
+/// curl's error code, or None for a download that worked. An error line (`curl: (22) …`, which
+/// `-S` prints) counts even with exit status 0, in case a curl misreports its status again.
+fn curl_error(status: Option<i32>, stderr: &str) -> Option<i32> {
+    match status {
+        Some(0) => stderr
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("curl: (")?.split_once(')')?.0.parse().ok())
+            .filter(|code| *code != 0),
+        Some(code) => Some(code),
+        None => Some(-1), // killed by a signal
+    }
+}
+
+/// The failures curl's `--retry` retries: the network for a moment (no DNS answer, no connection,
+/// a timeout, a dropped TLS handshake or reply) and HTTP 408, 429 and 5xx gateway errors.
+fn transient(code: i32, stderr: &str) -> bool {
+    match code {
+        6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 => true,
+        22 => ["408", "429", "500", "502", "503", "504"].iter().any(|s| stderr.contains(&format!("error: {s}"))),
+        _ => false,
     }
 }
 
@@ -359,6 +392,45 @@ pub fn newer(candidate: &str, installed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS 27's curl exits 0 for a missing file when `--retry` is passed; Devid must still say
+    /// the download failed, at once, since a missing file is not worth another try.
+    #[test]
+    fn a_missing_file_url_is_a_failed_download() {
+        let dir = std::env::temp_dir().join(format!("devid-curl-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.tar.gz");
+        let path = missing.to_string_lossy().replace('\\', "/");
+        let url = if cfg!(windows) { format!("file:///{path}") } else { format!("file://{path}") };
+        let dest = dir.join("out");
+        let start = std::time::Instant::now();
+        let e = curl(&url, &dest, &["--proto", "=file"]).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("download failed: {url}: curl: (37)")), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "no retry for a missing file");
+        fs::write(&missing, "x").unwrap();
+        curl(&url, &dest, &["--proto", "=file"]).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "x");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn curls_error_line_counts_even_with_exit_status_0() {
+        assert_eq!(curl_error(Some(0), ""), None);
+        assert_eq!(curl_error(Some(0), "curl: (22) The requested URL returned error: 404\n"), Some(22));
+        assert_eq!(curl_error(Some(0), "curl: (37) Couldn't open file /x\n"), Some(37));
+        assert_eq!(curl_error(Some(7), ""), Some(7));
+        assert_eq!(curl_error(None, ""), Some(-1));
+    }
+
+    #[test]
+    fn only_passing_failures_are_retried() {
+        assert!(transient(7, "curl: (7) Failed to connect"));
+        assert!(transient(28, ""));
+        assert!(transient(22, "curl: (22) The requested URL returned error: 503"));
+        assert!(!transient(22, "curl: (22) The requested URL returned error: 404"));
+        assert!(!transient(37, "curl: (37) Couldn't open file"));
+        assert!(!transient(1, "curl: (1) Protocol \"file\" disabled"));
+    }
 
     #[test]
     fn a_download_size_is_its_last_responses_content_length() {

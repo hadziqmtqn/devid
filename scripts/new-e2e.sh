@@ -142,8 +142,10 @@ for _ in $(seq 100); do "$DEVID" status >/dev/null 2>&1 && break; sleep 0.2; don
 "$DEVID" server install nginx >/dev/null
 url=https://getcomposer.org/download/latest-stable/composer.phar
 mkdir -p "$DEVID_HOME/composer"
-curl -fsSL --retry 3 --proto =https -o "$DEVID_HOME/composer/composer.phar" "$url"
-want="$(curl -fsSL --retry 3 --proto =https "$url.sha256sum" | cut -d' ' -f1)"
+# No --retry: macOS 27's curl then exits 0 on any failure. A loop of our own retries instead.
+retry() { for i in 1 2 3; do "$@" && return 0; [ "$i" = 3 ] || sleep "$i"; done; return 1; }
+retry curl -fsSL --proto =https -o "$DEVID_HOME/composer/composer.phar" "$url"
+want="$(retry curl -fsSL --proto =https "$url.sha256sum" | cut -d' ' -f1)"
 [ "$(sha256 "$DEVID_HOME/composer/composer.phar")" = "$want" ] || fail "composer.phar does not match its sha256"
 "$DEVID" park "$T/sites" >/dev/null
 echo "devid $("$DEVID" --version | cut -d' ' -f2), $("$BIN/php" -r 'echo "PHP ", PHP_VERSION;'), on $(uname -s) $(uname -m)"
