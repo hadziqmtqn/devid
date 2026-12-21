@@ -196,6 +196,18 @@ jobs:
         shell: pwsh
         run: scripts/windows-e2e.ps1 dist/devid-windows-x86_64.exe
 
+      - name: The desktop app
+        # Phase 17 W5b: devid-gui.exe in a zip, which `devid setup --gui` and self-update unpack into
+        # %LOCALAPPDATA%\Programs\Devid. Windows' own tar, as setup's.
+        shell: pwsh
+        run: |
+          cargo build --release -p devid-gui --features custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          scripts/windows-app-smoke.ps1 target/release/devid-gui.exe
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f dist/Devid-windows-x86_64.zip -C target/release devid-gui.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:SystemRoot\System32\tar.exe" -t -f dist/Devid-windows-x86_64.zip
+
       - name: install.ps1 in Windows PowerShell 5.1
         shell: powershell
         run: scripts/windows-install-e2e.ps1 dist/devid-windows-x86_64.exe
@@ -206,7 +218,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: devid-windows-x86_64
-          path: dist/devid-windows-x86_64.exe
+          path: |
+            dist/devid-windows-x86_64.exe
+            dist/Devid-windows-x86_64.zip
           if-no-files-found: error
 
   publish:
@@ -227,14 +241,15 @@ jobs:
           cp install.sh install.ps1 dist/
           echo "$VERSION" > dist/devid-version.txt
           (cd dist && sha256sum devid-darwin-x86_64 devid-darwin-arm64 devid-linux-x86_64 devid-windows-x86_64.exe \
-            install.sh install.ps1 devid-version.txt Devid-darwin-x86_64.zip Devid-darwin-arm64.zip > checksums.txt)
+            install.sh install.ps1 devid-version.txt Devid-darwin-x86_64.zip Devid-darwin-arm64.zip \
+            Devid-windows-x86_64.zip > checksums.txt)
           cat dist/checksums.txt
 
       - name: Publish to devid-binaries
         env:
           GH_TOKEN: ${{ secrets.DEVID_BINARIES_TOKEN }}
         run: |
-          ASSETS="dist/devid-darwin-x86_64 dist/devid-darwin-arm64 dist/devid-linux-x86_64 dist/devid-windows-x86_64.exe dist/install.sh dist/install.ps1 dist/devid-version.txt dist/Devid-darwin-x86_64.zip dist/Devid-darwin-arm64.zip dist/checksums.txt"
+          ASSETS="dist/devid-darwin-x86_64 dist/devid-darwin-arm64 dist/devid-linux-x86_64 dist/devid-windows-x86_64.exe dist/install.sh dist/install.ps1 dist/devid-version.txt dist/Devid-darwin-x86_64.zip dist/Devid-darwin-arm64.zip dist/Devid-windows-x86_64.zip dist/checksums.txt"
           # D-010's notice, on the page the landing page links to (D-032).
           NOTES="devid $VERSION for macOS on Intel (x86_64) and Apple silicon (arm64) and for Linux x86_64 (Ubuntu 24.04 and 26.04, and Arch Linux and the distributions built on it; the CLI and the TUI), and the Devid desktop app for macOS. 'devid new' makes a Laravel, WordPress, Symfony, CodeIgniter or Node.js project with each framework's own tool and serves it at https://<name>.test right away, with its database account if it needs one, or a WordPress network with '--multisite'. Every site also answers on one level of subdomains (shop.<name>.test), with a certificate that names them. Devid runs MySQL, PostgreSQL and MongoDB on request ('devid db start mysql'), each on 127.0.0.1 and off until started, with accounts and passwords made in one step, and an account may be let make databases for an app with one per tenant. Coding agents (Claude Code, Codex, Cursor, VS Code, Claude Desktop) can see your sites, PHP, logs, databases and mail through Devid's MCP server ('devid mcp add claude', or the app's AI Agents page), read-only unless added with '--allow-changes'; it runs only while the agent does. A personal project, provided as is, without warranty; tested by hand on an M1 with macOS 26, on Intel with macOS 14, and on Ubuntu 24.04, Arch Linux and CachyOS, and on GitHub's runners on every target before publishing. The macOS builds are ad-hoc signed, not notarized: install with the command below (no Gatekeeper prompt), adding '-s -- --gui' after 'sh' for the desktop app; a browser download needs 'xattr -dr com.apple.quarantine Devid.app'. 'devid setup' asks for sudo once: on macOS to add /etc/resolver/test, trust Devid's CA and forward ports 80/443 with pf; on Linux to send .test to Devid through systemd-resolved (turning it on where it is off), trust Devid's CA and redirect ports 80/443 with nftables. 'devid uninstall' undoes it; with '--purge' it keeps the databases' data unless '--delete-databases' is given. Install: curl -fsSL https://github.com/$BINARIES_REPO/releases/download/devid-latest/install.sh | sh"
           case "$VERSION" in

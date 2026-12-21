@@ -140,8 +140,9 @@ jobs:
 
   gui-windows:
     # Phase 17 W5 (D-066): the desktop app on Windows. Lints and tests the app with its Windows
-    # side (crates/gui/src/os/win.rs), then builds the release app as release.yml will, checks it
-    # starts with one copy and no console window, and keeps it for the VM's checks.
+    # side (crates/gui/src/os/win.rs), then builds the release app and its zip as release.yml does,
+    # checks it (windows-app-smoke.ps1: one copy, no console window, its Start menu shortcut, its
+    # window's web view), and keeps the zip for the VM's checks.
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -156,13 +157,16 @@ jobs:
       - run: cargo clippy -p devid-gui --all-targets -- -D warnings
       - run: cargo test -p devid-gui
       - run: cargo build --release -p devid-gui --features custom-protocol
-      - name: The app starts, keeps one copy and opens no console window
+      - name: The app starts, keeps one copy, makes its shortcut and opens its window
         shell: pwsh
-        run: scripts/windows-app-smoke.ps1 target/release/devid-gui.exe
+        run: |
+          scripts/windows-app-smoke.ps1 target/release/devid-gui.exe
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f Devid-windows-x86_64.zip -C target/release devid-gui.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
-          name: devid-gui-windows-x86_64
-          path: target/release/devid-gui.exe
+          name: Devid-windows-x86_64
+          path: Devid-windows-x86_64.zip
           retention-days: 7
 
   db-e2e:

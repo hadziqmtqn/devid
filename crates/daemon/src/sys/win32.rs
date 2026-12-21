@@ -68,7 +68,8 @@ use windows_sys::{
                 STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
             },
             Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+                TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
             },
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -85,9 +86,9 @@ use windows_sys::{
                 PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Registry::{
-                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, RRF_NOEXPAND,
-                RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
-                RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
+                RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey,
+                RegDeleteKeyValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
@@ -1654,6 +1655,17 @@ pub fn user_environment_value(name: &str) -> io::Result<Option<Vec<u16>>> {
 /// Value `name` of `key\<subkey>` as stored, of the types `flags` allows; None if there is none. Its
 /// trailing NULs are dropped; a REG_MULTI_SZ keeps the NULs between its strings.
 fn registry_value(key: HKEY, subkey: &[u16], name: &str, flags: u32) -> io::Result<Option<Vec<u16>>> {
+    Ok(registry_bytes(key, subkey, name, flags)?.map(|bytes| {
+        let mut data: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        while data.last() == Some(&0) {
+            data.pop();
+        }
+        data
+    }))
+}
+
+/// The bytes of value `name` of `key\<subkey>`, of the types `flags` allows; None if there is none.
+fn registry_bytes(key: HKEY, subkey: &[u16], name: &str, flags: u32) -> io::Result<Option<Vec<u8>>> {
     let value = wide(name);
     loop {
         let mut size = 0u32;
@@ -1666,7 +1678,7 @@ fn registry_value(key: HKEY, subkey: &[u16], name: &str, flags: u32) -> io::Resu
         if code != 0 {
             return Err(os_error(code));
         }
-        let mut data = vec![0u16; (size as usize).div_ceil(2)];
+        let mut data = vec![0u8; size as usize];
         let mut bytes = size;
         // SAFETY: `data` holds `bytes` bytes.
         let code = unsafe {
@@ -1679,22 +1691,74 @@ fn registry_value(key: HKEY, subkey: &[u16], name: &str, flags: u32) -> io::Resu
         if code != 0 {
             return Err(os_error(code));
         }
-        data.truncate(bytes as usize / 2);
-        while data.last() == Some(&0) {
-            data.pop();
-        }
+        data.truncate(bytes as usize);
         return Ok(Some(data));
     }
 }
 
 /// Deletes a value of `HKEY_CURRENT_USER\Environment`, if it is there.
 pub fn remove_user_environment_value(name: &str) -> io::Result<()> {
-    let (key, name) = (wide("Environment"), wide(name));
+    remove_user_value("Environment", name)
+}
+
+/// A string value of `HKEY_CURRENT_USER\<subkey>` (REG_SZ or REG_EXPAND_SZ, unexpanded); None if
+/// there is none.
+pub fn user_string(subkey: &str, name: &str) -> io::Result<Option<Vec<u16>>> {
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    registry_value(HKEY_CURRENT_USER, &wide(subkey), name, flags)
+}
+
+/// A REG_BINARY value of `HKEY_CURRENT_USER\<subkey>`; None if there is none.
+pub fn user_binary(subkey: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    registry_bytes(HKEY_CURRENT_USER, &wide(subkey), name, RRF_RT_REG_BINARY)
+}
+
+/// Writes `HKEY_CURRENT_USER\<subkey>\<name>` as REG_SZ, making the key if it is not there.
+pub fn set_user_string(subkey: &str, name: &str, value: &[u16]) -> io::Result<()> {
+    let (key, name) = (wide(subkey), wide(name));
+    let data: Vec<u16> = value.iter().copied().chain(Some(0)).collect();
+    // SAFETY: the strings end with NULs, and `data` holds the size given.
+    let code = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    if code != 0 { Err(os_error(code)) } else { Ok(()) }
+}
+
+/// Deletes a value of `HKEY_CURRENT_USER\<subkey>`, if it is there.
+pub fn remove_user_value(subkey: &str, name: &str) -> io::Result<()> {
+    let (key, name) = (wide(subkey), wide(name));
     // SAFETY: both strings end with NULs.
     match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
         0 | ERROR_FILE_NOT_FOUND => Ok(()),
         code => Err(os_error(code)),
     }
+}
+
+/// Every running process's ID, from a snapshot of the system's processes.
+pub fn process_ids() -> io::Result<Vec<u32>> {
+    // SAFETY: a snapshot of the system's processes; the handle is owned below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut pids = Vec::new();
+    // SAFETY: `entry` carries its size, as the walk requires.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        pids.push(entry.th32ProcessID);
+        // SAFETY: as for Process32FirstW.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    Ok(pids)
 }
 
 /// Writes `HKEY_CURRENT_USER\Environment\<name>` as REG_EXPAND_SZ, as Windows' own editor keeps

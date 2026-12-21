@@ -416,6 +416,16 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
 - **W5c, notifications and wording:** new mail as a Windows notification through the shortcut's AppUserModelID; the app's text names Explorer, this PC and Ctrl where it names Finder, this Mac and ⌘; the AI Agents page with `claude` and `codex` on Windows.
 - **W5d, the VM:** the app's checks on the Windows 11 VM, its idle RAM with the window open and closed, and the owner's try.
 
+**W5b as built (2026-12-20):**
+
+- **Where the app goes:** `%LOCALAPPDATA%\Programs\Devid\devid-gui.exe`, where Windows puts a program installed for one user, so `devid setup --gui` needs no administrator, as `~/Applications/Devid.app` needs no sudo. The release asset is `Devid-windows-x86_64.zip`, sha256-checked against `checksums.txt` and unpacked with Windows' own `tar.exe`.
+- **Updating a running app:** Windows does not let a running program's file be replaced or deleted, but it can be renamed. Setup moves each old file aside to `<name>.<pid>.old` and puts the new one at its path. The running app sees a new file there (`os::binary_id`) and restarts into it (D-027), and the next install deletes the `.old` files. A failed move puts the old files back.
+- **The Start menu shortcut:** `Devid.lnk` in the user's Start menu, with the AppUserModelID `dev.devid.app`. Setting that needs Windows' shell objects (COM), which the app already uses, so setup runs `devid-gui.exe --shortcut <path>` and the app writes the shortcut. The app gives its own process the same ID, so the taskbar keeps its window and a pinned shortcut on one button, and W5c's notifications can name the app.
+- **Open at login:** the value `Devid` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, `"<app>" --background`, written by the daemon as it writes the macOS login item. If the user turned it off in Task Manager's Startup apps, the app shows it as off, and turning it on in the app clears that.
+- **`devid uninstall`:** removes the Run value, ends the app (each process whose image is the installed `devid-gui.exe`), and deletes the shortcut and the app's folder.
+- **Checks:** a Windows unit test updates the app while a program runs from its path; another one writes, reads and removes the Run value under a test key. `DEVID_RUN_KEY` points the daemon at a test key too, so `tests/login.rs` never touches the user's own Run key. `windows-app-smoke.ps1` runs the app alone in a folder, as the zip holds it, and checks the shortcut and its AppUserModelID, and that the window's WebView2 processes start. `devid-gui.exe` names `WebView2Loader.dll`, but the loader is linked into the app, so the zip holds only `devid-gui.exe`. `release.yml` builds, checks and publishes the zip.
+- **Left for W5d:** `devid setup --gui` and a self-update from a real release on the VM, and whether the daemon, started by the boot task (S4U, D-068), writes the user's Run key as the signed-in user sees it.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.

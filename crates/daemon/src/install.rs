@@ -51,45 +51,73 @@ pub fn wp_cli_phar(paths: &Paths) -> PathBuf {
     paths.home.join("wp-cli/wp-cli.phar")
 }
 
-/// The desktop app's login item (D-031), separate from the daemon's LaunchAgent.
+/// The desktop app's login item (D-031), separate from the daemon's LaunchAgent. On Windows it is
+/// also the app's AppUserModelID, which its Start menu shortcut carries (Phase 17 W5b).
 pub const APP_LABEL: &str = "dev.devid.app";
 
+#[cfg(not(windows))]
 pub fn app_agent_plist_path() -> PathBuf {
     user_home().join("Library/LaunchAgents").join(format!("{APP_LABEL}.plist"))
 }
 
-/// The installed desktop app (Phase 7 G4): ~/Applications/Devid.app, no sudo.
+/// The installed desktop app (Phase 7 G4), with no sudo or administrator: ~/Applications/Devid.app
+/// on macOS; on Windows (W5b) the folder of the app's files under the user's own programs,
+/// `%LOCALAPPDATA%\Programs\Devid`, where Windows puts a program installed for one user.
 pub fn app_bundle() -> PathBuf {
-    user_home().join("Applications/Devid.app")
+    match cfg!(windows) {
+        true => user_home().join(r"AppData\Local\Programs\Devid"),
+        false => user_home().join("Applications/Devid.app"),
+    }
 }
 
 /// The app's binary, which the login item runs.
 pub fn default_app() -> PathBuf {
-    app_bundle().join("Contents/MacOS/devid-gui")
+    match cfg!(windows) {
+        true => app_bundle().join("devid-gui.exe"),
+        false => app_bundle().join("Contents/MacOS/devid-gui"),
+    }
+}
+
+/// Windows: the app's shortcut in the user's Start menu, from which it is opened and pinned. The
+/// app writes it itself (`devid-gui --shortcut <path>`), with its AppUserModelID.
+pub fn start_menu_shortcut() -> PathBuf {
+    user_home().join(r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Devid.lnk")
 }
 
 /// Opens the desktop app's menu-bar icon at login (`--background`), or stops doing so.
-/// Only writes or removes the plist: loading it now would start a second copy next to a running
-/// app; launchd reads it at the next login. Returns the app it opens, if any.
+/// Only writes or removes the login item: starting it now would start a second copy next to a
+/// running app; the system reads it at the next login. Returns the app it opens, if any.
 pub fn set_app_agent(enabled: bool, app: Option<&str>) -> Result<Option<String>, String> {
-    let plist = app_agent_plist_path();
     if !enabled {
-        return match fs::remove_file(&plist) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", plist.display())),
-            _ => Ok(None),
-        };
+        return remove_login_item().map(|_| None);
     }
     let app = app.map(PathBuf::from).unwrap_or_else(default_app);
     if !app.is_file() {
         return Err(format!("the Devid app is not installed at {}", app.display()));
     }
     let app = app.display().to_string();
-    fs::create_dir_all(plist.parent().expect("LaunchAgents folder")).map_err(|e| e.to_string())?;
-    fs::write(&plist, app_agent_plist(&app)).map_err(|e| format!("{}: {e}", plist.display()))?;
+    write_login_item(&app)?;
     Ok(Some(app))
 }
 
+#[cfg(not(windows))]
+fn remove_login_item() -> Result<(), String> {
+    let plist = app_agent_plist_path();
+    match fs::remove_file(&plist) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", plist.display())),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn write_login_item(app: &str) -> Result<(), String> {
+    let plist = app_agent_plist_path();
+    fs::create_dir_all(plist.parent().expect("LaunchAgents folder")).map_err(|e| e.to_string())?;
+    fs::write(&plist, app_agent_plist(app)).map_err(|e| format!("{}: {e}", plist.display()))
+}
+
 /// The app the login item opens, if there is one.
+#[cfg(not(windows))]
 pub fn app_agent_program() -> Option<String> {
     let text = fs::read_to_string(app_agent_plist_path()).ok()?;
     let args = &text[text.find("<key>ProgramArguments</key>")?..];
@@ -98,6 +126,7 @@ pub fn app_agent_program() -> Option<String> {
     Some(xml_unescape(&args[start..end]))
 }
 
+#[cfg(not(windows))]
 fn app_agent_plist(app: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -123,12 +152,98 @@ fn app_agent_plist(app: &str) -> String {
     )
 }
 
+#[cfg(not(windows))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+#[cfg(not(windows))]
 fn xml_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Windows (W5b): the login item is a value under the user's Run key, the list Windows starts at
+/// each sign-in and that Task Manager's Startup apps page shows and can turn off.
+#[cfg(windows)]
+mod run_key {
+    use crate::sys;
+    use std::ffi::OsStr;
+
+    pub const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Where Task Manager records a Run value the user turned off: its first byte is odd then.
+    pub const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    pub const VALUE: &str = "Devid";
+
+    /// The Run value's command: the app, quoted, with `--background`.
+    pub fn command(app: &str) -> String {
+        format!("\"{app}\" --background")
+    }
+
+    /// The program a Run command starts.
+    pub fn program(command: &str) -> Option<String> {
+        match command.strip_prefix('"') {
+            Some(rest) => rest.split_once('"').map(|(p, _)| p.to_string()),
+            None => command.split_whitespace().next().map(String::from),
+        }
+    }
+
+    /// Writes the value, and drops an earlier "off" from Task Manager: turning it on in the app
+    /// should start it at the next sign-in.
+    pub fn write(run: &str, approved: &str, app: &str) -> Result<(), String> {
+        sys::set_user_registry_string(run, VALUE, OsStr::new(&command(app)))
+            .map_err(|e| format!("HKCU\\{run}\\{VALUE}: {e}"))?;
+        let _ = sys::remove_user_registry_value(approved, VALUE);
+        Ok(())
+    }
+
+    pub fn remove(run: &str, approved: &str) -> Result<(), String> {
+        sys::remove_user_registry_value(run, VALUE).map_err(|e| format!("HKCU\\{run}\\{VALUE}: {e}"))?;
+        let _ = sys::remove_user_registry_value(approved, VALUE);
+        Ok(())
+    }
+
+    /// The app the value starts, unless there is none or Task Manager turned it off.
+    pub fn read(run: &str, approved: &str) -> Option<String> {
+        let command = sys::user_registry_string(run, VALUE).ok()??;
+        let off = sys::user_registry_bytes(approved, VALUE)
+            .ok()
+            .flatten()
+            .is_some_and(|b| b.first().is_some_and(|f| f & 1 == 1));
+        if off {
+            return None;
+        }
+        program(&command.to_string_lossy())
+    }
+}
+
+/// The Run key and Task Manager's key for it. `DEVID_RUN_KEY` names a key under HKCU to use
+/// instead, holding both as `Run` and `Approved`, so that tests never touch the user's own Run key,
+/// as `HOME` keeps them out of ~/Library/LaunchAgents on macOS.
+#[cfg(windows)]
+fn run_keys() -> (String, String) {
+    match std::env::var("DEVID_RUN_KEY").ok().filter(|k| !k.is_empty()) {
+        Some(key) => (format!(r"{key}\Run"), format!(r"{key}\Approved")),
+        None => (run_key::RUN.into(), run_key::APPROVED.into()),
+    }
+}
+
+#[cfg(windows)]
+fn remove_login_item() -> Result<(), String> {
+    let (run, approved) = run_keys();
+    run_key::remove(&run, &approved)
+}
+
+#[cfg(windows)]
+fn write_login_item(app: &str) -> Result<(), String> {
+    let (run, approved) = run_keys();
+    run_key::write(&run, &approved, app)
+}
+
+/// The app the login item opens, if there is one and Task Manager has not turned it off.
+#[cfg(windows)]
+pub fn app_agent_program() -> Option<String> {
+    let (run, approved) = run_keys();
+    run_key::read(&run, &approved)
 }
 
 /// The user's login shell from the user database. The daemon runs under launchd, whose
@@ -621,6 +736,7 @@ mod tests {
         assert_eq!(all_rc_files(home), want);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn app_login_item_round_trips_its_path() {
         let plist = app_agent_plist("/Users/a&b/Devid.app/Contents/MacOS/devid-gui");
@@ -630,5 +746,45 @@ mod tests {
         let start = args.find("<string>").unwrap() + 8;
         let end = start + args[start..].find("</string>").unwrap();
         assert_eq!(xml_unescape(&args[start..end]), "/Users/a&b/Devid.app/Contents/MacOS/devid-gui");
+    }
+
+    /// The Run value, under a key of the test's own rather than the user's real Run key.
+    #[cfg(windows)]
+    #[test]
+    fn app_login_item_in_the_run_key() {
+        use super::run_key::*;
+        let base = format!(r"Software\Devid-test-{}", std::process::id());
+        let (run, approved) = (format!(r"{base}\Run"), format!(r"{base}\Approved"));
+        let app = r"C:\Users\A B\AppData\Local\Programs\Devid\devid-gui.exe";
+        assert_eq!(command(app), format!("\"{app}\" --background"));
+        assert_eq!(program(&command(app)).as_deref(), Some(app));
+        assert_eq!(program(r"C:\x\devid-gui.exe --background").as_deref(), Some(r"C:\x\devid-gui.exe"));
+
+        assert_eq!(read(&run, &approved), None);
+        write(&run, &approved, app).unwrap();
+        assert_eq!(read(&run, &approved).as_deref(), Some(app));
+        // Task Manager's "Disabled": 03 then a time stamp.
+        let off = std::process::Command::new("reg")
+            .args([
+                "add",
+                &format!(r"HKCU\{approved}"),
+                "/v",
+                VALUE,
+                "/t",
+                "REG_BINARY",
+                "/d",
+                "030000000000000000000000",
+                "/f",
+            ])
+            .output()
+            .unwrap();
+        assert!(off.status.success());
+        assert_eq!(read(&run, &approved), None, "turned off in Task Manager");
+        write(&run, &approved, app).unwrap();
+        assert_eq!(read(&run, &approved).as_deref(), Some(app), "turning it on again clears that");
+        remove(&run, &approved).unwrap();
+        assert_eq!(read(&run, &approved), None);
+        remove(&run, &approved).unwrap();
+        let _ = std::process::Command::new("reg").args(["delete", &format!(r"HKCU\{base}"), "/f"]).output();
     }
 }

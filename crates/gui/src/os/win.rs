@@ -16,26 +16,30 @@ use windows::{
             CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError, GlobalFree, HANDLE, HWND, WAIT_ABANDONED,
             WAIT_OBJECT_0,
         },
+        Storage::EnhancedStorage::PKEY_AppUserModel_ID,
         System::{
             Com::CoTaskMemFree,
+            Com::StructuredStorage::{PROPVARIANT, PropVariantClear},
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-                CoInitializeEx,
+                CoInitializeEx, IPersistFile,
             },
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_UNICODETEXT,
             Threading::{CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject},
+            Variant::VT_LPWSTR,
         },
         UI::{
             Shell::{
-                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-                SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
+                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW,
+                PropertiesSystem::IPropertyStore, SHCreateItemFromParsingName, SHStrDupW, SIGDN_FILESYSPATH,
+                SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, ShellLink,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
-    core::{HRESULT, HSTRING, PCWSTR, w},
+    core::{HRESULT, HSTRING, Interface, PCWSTR, w},
 };
 
 /// The file manager, as the app's messages name it.
@@ -380,6 +384,48 @@ pub fn on_open_again(open: impl Fn() + Send + 'static) {
             open();
         }
     });
+}
+
+/// The app's AppUserModelID (W5b): its Start menu shortcut carries it, and the process says it
+/// too, so that the taskbar puts the app's window and a pin of the shortcut on one button, and
+/// notifications (W5c) name the app.
+pub const APP_ID: &str = devid_daemon::install::APP_LABEL;
+
+/// Gives this process the app's AppUserModelID, before it opens a window.
+pub fn set_app_id() {
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID)) };
+}
+
+/// Writes the Start menu shortcut `link` to this app, with the app's AppUserModelID, as `devid
+/// setup` asks (`devid-gui --shortcut <path>`). Windows' shell objects do this; no shell is shown.
+pub fn make_shortcut(link: &Path) -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let link = link.to_path_buf();
+    on_shell_thread(move || write_shortcut(&app, &link).map_err(|e| format!("{}: {e}", link.display())))?
+}
+
+fn write_shortcut(app: &Path, link: &Path) -> windows::core::Result<()> {
+    unsafe {
+        let shortcut: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shortcut.SetPath(&HSTRING::from(app.as_os_str()))?;
+        if let Some(dir) = app.parent() {
+            shortcut.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+        }
+        shortcut.SetDescription(w!("Local PHP and Node.js sites at .test"))?;
+        let store: IPropertyStore = shortcut.cast()?;
+        let mut value = PROPVARIANT::default();
+        let text = SHStrDupW(&HSTRING::from(APP_ID))?;
+        (*value.Anonymous.Anonymous).vt = VT_LPWSTR;
+        (*value.Anonymous.Anonymous).Anonymous.pwszVal = text;
+        let set = store.SetValue(&PKEY_AppUserModel_ID, &value).and_then(|_| store.Commit());
+        // Frees the string, which the variant owns.
+        let _ = PropVariantClear(&mut value);
+        set?;
+        shortcut.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+    }
 }
 
 #[cfg(test)]

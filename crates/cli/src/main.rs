@@ -110,7 +110,8 @@ enum Command {
         /// Never ask for a password; a system setup step that needs sudo is skipped and reported
         #[arg(long)]
         no_sudo: bool,
-        /// Also install the Devid desktop app into ~/Applications (an installed one is always updated)
+        /// Also install the Devid desktop app (macOS: ~/Applications; Windows: your programs and the
+        /// Start menu). An installed one is always updated
         #[arg(long)]
         gui: bool,
     },
@@ -226,11 +227,11 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
-    /// Open the Devid app (its menu-bar icon) at login
+    /// Open the Devid app (its menu-bar or notification-area icon) at login
     LoginItem {
         #[arg(value_parser = ["on", "off"])]
         state: String,
-        /// The app's binary (default: ~/Applications/Devid.app)
+        /// The app's binary (default: the installed app)
         #[arg(long)]
         app: Option<PathBuf>,
     },
