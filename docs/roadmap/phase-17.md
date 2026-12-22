@@ -456,7 +456,11 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
   - **Reading in parallel helps:** four threads opened 540 cold scripts in 4.5 s. Devid could read a site's known scripts ahead of PHP; not built.
   - **Dev Drive** (Windows 11) is Microsoft's own answer: Defender scans there after the file opens, not before. Not tried. Devid adds no Defender exclusion, since that would lower the user's protection.
   - **Decided (the owner, 2026-12-22):** 0.25.0 explains it in the guide's Troubleshooting page, with Dev Drive. `opcache.file_cache` and the parallel read come after 0.25.0.
-- **Left:** memory after the window closes, `claude` and `codex` on the AI Agents page, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
+- **AI agents (2026-12-22), with `devid mcp` over SSH:** Claude Code 2.1.355 and Codex 0.179.0, no account signed in.
+  - **From npm** (`claude.cmd`, `codex.cmd`) and **from their own installers** (`claude.exe`, `codex.exe`): add, list, add again with `--allow-changes`, and remove work, and `claude mcp list` says Connected. With npm's, a Devid folder with a space in its path is kept whole.
+  - **Found:** Claude Code's installer puts `claude.exe` in `~\.local\bin` and does not add that folder to PATH, so Devid called it not installed. Devid now also looks in `~/.local/bin`, after PATH, on every system. Codex's installer adds its folder itself.
+  - **Not checked:** the app's AI Agents page with the agents installed.
+- **Left:** memory after the window closes, the AI Agents page with the agents installed, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
 
 ## W3 in steps (2026-12-01)
 

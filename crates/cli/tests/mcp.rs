@@ -446,4 +446,18 @@ fn adding_devid_to_agents_with_their_own_commands() {
     fs::remove_file(bin.join("codex")).unwrap();
     let (ok, out) = run(&["mcp", "add", "codex"]);
     assert!(!ok && out.contains("`codex`, is not on PATH"), "{out}");
+
+    // Claude Code's own installer puts it in ~/.local/bin, which may not be on PATH; PATH comes first.
+    let local = root.join(".local/bin");
+    fs::create_dir_all(&local).unwrap();
+    stand_in(&local, "claude");
+    let command = || {
+        let (_, out) = run(&["mcp", "agents", "--json"]);
+        serde_json::from_str::<Value>(&out).unwrap()["agents"][0]["command"].clone()
+    };
+    assert_eq!(command(), bin.join("claude").display().to_string());
+    fs::remove_file(bin.join("claude")).unwrap();
+    assert_eq!(command(), local.join("claude").display().to_string());
+    let (ok, out) = run(&["mcp", "add", "claude"]);
+    assert!(ok && local.join("claude.entry").is_file(), "{out}");
 }
