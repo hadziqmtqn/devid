@@ -41,11 +41,9 @@ $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
 if ($target -ne $App) { throw "the shortcut opens '$target', not $App" }
 "ok  the Start menu shortcut opens the app, with AppUserModelID $id"
 
-# WebView2 lists its pages on this port, for the check of the window's page below.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
-
 # The first copy: the icon only, as at a sign-in.
-$first = Start-Process $App -ArgumentList '--background' -PassThru
+$log = Join-Path $work 'app.log'
+$first = Start-Process $App -ArgumentList '--background' -PassThru -RedirectStandardError $log
 Start-Sleep -Seconds 8
 if ($first.HasExited) { throw "the app ended at once (exit code $($first.ExitCode))" }
 "ok  the app runs with its icon only (pid $($first.Id), {0:N1} MB private)" -f ((Get-Process -Id $first.Id).PrivateMemorySize64 / 1MB)
@@ -71,14 +69,13 @@ if (-not $views) { throw 'the window opened no web view (no msedgewebview2.exe u
 
 # The app's page is in the window. In 0.25.0-rc.1 the window stayed blank and the page opened in the
 # browser instead, with the web view's processes running all the same.
-$page = $null
-for ($i = 0; $i -lt 30 -and -not $page; $i++) {
+$shown = $false
+for ($i = 0; $i -lt 30 -and -not $shown; $i++) {
   Start-Sleep -Seconds 1
-  try { $pages = @((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9333/json' -TimeoutSec 5).Content | ConvertFrom-Json | ForEach-Object { $_ }) } catch { $pages = @() }
-  $page = $pages | Where-Object { $_.url -like 'http://tauri.localhost/*' -and $_.title -eq 'Devid' } | Select-Object -First 1
+  $shown = [bool](Select-String -Path $log -Pattern 'the window shows the page "Devid"' -SimpleMatch -List)
 }
-if (-not $page) { throw "the window did not load the app's page; the web view has: $(($pages | ForEach-Object { $_.url }) -join ', ')" }
-"ok  the window shows the app's page ($($page.url))"
+if (-not $shown) { throw "the window did not load the app's page; the app said: $(Get-Content $log -Raw)" }
+"ok  the window shows the app's page"
 
 Stop-Process -Id $first.Id -Force
 Start-Sleep -Seconds 1

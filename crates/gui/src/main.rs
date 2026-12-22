@@ -141,6 +141,8 @@ pub fn open_window(app: &AppHandle, page: Option<&'static str>) {
         .center()
         // Links in an email open in the browser, never in the window (D-051).
         .on_navigation(mailview::navigate)
+        // Only the app's own page has this title: windows-app-smoke.ps1 reads it to know the page is up.
+        .on_document_title_changed(|_, title| eprintln!("devid-gui: the window shows the page {title:?}"))
         .on_new_window(|url, _| {
             mailview::navigate(&url);
             tauri::webview::NewWindowResponse::Deny
