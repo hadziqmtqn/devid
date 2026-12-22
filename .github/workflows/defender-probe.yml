@@ -12,14 +12,23 @@ jobs:
       - uses: actions/checkout@v7
       - shell: pwsh
         run: |
+          # A user's Defender: real time, cloud, no exclusions.
+          Remove-MpPreference -ExclusionPath 'C:\','D:\' -ErrorAction Continue
+          Set-MpPreference -DisableRealtimeMonitoring $false -MAPSReporting Advanced -DisableBlockAtFirstSeen $false -ErrorAction Continue
+          Start-Sleep 20
+          $s = Get-MpComputerStatus
+          "realtime $($s.RealTimeProtectionEnabled) behavior $($s.BehaviorMonitorEnabled) onaccess $($s.OnAccessProtectionEnabled) signatures $($s.AntivirusSignatureVersion)"
+          Get-MpPreference | Select-Object MAPSReporting, ExclusionPath, DisableRealtimeMonitoring | Format-List
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ValidateMapsConnection | Select-String 'success|ERROR'
+          $d = "$env:USERPROFILE\probe"; New-Item -ItemType Directory -Force $d | Out-Null
           foreach ($v in 'rc.1','rc.2') {
-            Invoke-WebRequest "https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-v0.25.0-$v/devid-windows-x86_64.exe" -OutFile "$v.exe"
-            "== $v " + (Get-FileHash "$v.exe").Hash.ToLower()
-            scripts/windows-defender-scan.ps1 -WarnOnly "$v.exe"
+            Invoke-WebRequest "https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-v0.25.0-$v/devid-windows-x86_64.exe" -OutFile "$d\$v.exe"
+            Copy-Item "$d\$v.exe" "$d\$v-copy.exe" -ErrorAction Continue
+            try { "$v runs: " + (& "$d\$v-copy.exe" --version) } catch { "$v : " + $_.Exception.Message }
           }
-          Get-MpPreference | Select-Object MAPSReporting, CloudBlockLevel, SubmitSamplesConsent, DisableRealtimeMonitoring, ExclusionPath | Format-List
-          "== rc.2 with cloud protection on"
-          Set-MpPreference -MAPSReporting Advanced -ErrorAction Continue
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ValidateMapsConnection
-          scripts/windows-defender-scan.ps1 -WarnOnly rc.2.exe
+          Start-Sleep 60
+          foreach ($f in Get-ChildItem $d) { try { $f.Name + ' ' + (Get-FileHash $f.FullName -ErrorAction Stop).Hash.Substring(0,12) } catch { $f.Name + ' : ' + $_.Exception.Message } }
+          "detections: " + @(Get-MpThreatDetection).Count
+          Get-MpThreatDetection | ForEach-Object { "$($_.ThreatID) " + ($_.Resources -join ' ; ') }
+          Get-MpThreat | ForEach-Object { $_.ThreatName }
           exit 0
