@@ -304,10 +304,11 @@ pub fn all_rc_files(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether `rc` has this install's exact PATH line; on Windows, whether the user's PATH in the
-/// registry has Devid's bin first.
+/// registry finds Devid's commands in its bin (`path_finds`).
 pub fn rc_has_line(paths: &Paths, rc: &Path) -> bool {
     if rc == Path::new(REGISTRY_PATH) {
-        return registry_path().is_ok_and(|path| path_with(&path, &bin_dir(paths).display().to_string(), true) == path);
+        return registry_path()
+            .is_ok_and(|path| path_finds(&path, &bin_dir(paths).display().to_string(), holds_a_command));
     }
     let line = rc_line(paths, rc);
     fs::read_to_string(rc).is_ok_and(|t| t.lines().any(|l| l == line))
@@ -356,19 +357,61 @@ fn registry_path() -> io::Result<String> {
     }
 }
 
+/// A PATH entry as Windows compares it: without case and without a trailing `\`.
+fn path_key(entry: &str) -> String {
+    entry.trim_end_matches('\\').to_lowercase()
+}
+
 /// `path`, a `;`-separated PATH, with `dir` first, or without it. Entries compare without case and
 /// without a trailing `\`, as Windows reads them. Everything else stays as it was, empty entries and
 /// a trailing `;` too, so that taking `dir` out gives back the user's PATH as it was.
 fn path_with(path: &str, dir: &str, on: bool) -> String {
-    let key = |e: &str| e.trim_end_matches('\\').to_lowercase();
     let rest: Vec<&str> = match path {
         "" => Vec::new(),
-        _ => path.split(';').filter(|e| e.is_empty() || key(e) != key(dir)).collect(),
+        _ => path.split(';').filter(|e| e.is_empty() || path_key(e) != path_key(dir)).collect(),
     };
     match on {
         true => std::iter::once(dir).chain(rest).collect::<Vec<_>>().join(";"),
         false => rest.join(";"),
     }
+}
+
+/// Whether `path`, a `;`-separated PATH, reaches `dir` before any folder that `shadows` it. Other
+/// folders may come first: Codex's installer, for one, puts its own there (Phase 17 W5d).
+fn path_finds(path: &str, dir: &str, shadows: impl Fn(&str) -> bool) -> bool {
+    path.split(';')
+        .filter(|e| !e.is_empty())
+        .find_map(|e| match path_key(e) == path_key(dir) {
+            true => Some(true),
+            false => shadows(e).then_some(false),
+        })
+        .unwrap_or(false)
+}
+
+/// Whether the folder of a PATH entry holds a program with the name of one of Devid's commands.
+fn holds_a_command(entry: &str) -> bool {
+    let dir = PathBuf::from(expand_vars(entry, |name| std::env::var(name).ok()));
+    commands().iter().any(|c| ["exe", "cmd", "bat", "com"].iter().any(|ext| dir.join(format!("{c}.{ext}")).is_file()))
+}
+
+/// `text` with each `%NAME%` that `var` knows replaced by its value, as Windows reads PATH.
+fn expand_vars(text: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        match after.split_once('%').and_then(|(name, tail)| Some((var(name)?, tail))) {
+            Some((value, tail)) => {
+                out.push_str(&value);
+                rest = tail;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out + rest
 }
 
 /// Append the PATH line once. Appending puts Devid's bin in front of earlier PATH entries, so its
@@ -661,6 +704,21 @@ mod tests {
         {
             assert_eq!(path_with(&path_with(before, bin, true), bin, false), before);
         }
+    }
+
+    /// Another program's folder may come before Devid's bin, unless it holds one of Devid's commands.
+    #[test]
+    fn the_registry_path_may_have_other_folders_before_devids_bin() {
+        let bin = r"C:\Users\me\.devid\bin";
+        let php = |e: &str| e == r"C:\xampp\php";
+        assert!(path_finds(&format!(r"C:\Codex\bin;{bin};C:\xampp\php"), bin, php));
+        assert!(path_finds(r";c:\users\ME\.devid\bin\;", bin, php), "case and a trailing `\\` do not count");
+        assert!(!path_finds(&format!(r"C:\xampp\php;{bin}"), bin, php), "another php comes first");
+        assert!(!path_finds(r"C:\Codex\bin;C:\Tools", bin, php) && !path_finds("", bin, php));
+
+        let var = |name: &str| (name == "USERPROFILE").then(|| r"C:\Users\me".to_string());
+        assert_eq!(expand_vars(r"%USERPROFILE%\bin", var), r"C:\Users\me\bin");
+        assert_eq!(expand_vars(r"D:\50%\%NOPE%\%USERPROFILE%", var), r"D:\50%\%NOPE%\C:\Users\me");
     }
 
     /// Startup files are Unix's: Windows keeps PATH in the registry (`path_with`).
