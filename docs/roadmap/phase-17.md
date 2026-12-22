@@ -433,6 +433,18 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
 - **AI Agents:** on Windows only names with one of PATHEXT's endings are programs. Before this, `claude` found the extensionless shell script npm puts beside `claude.cmd`, and Windows cannot run it. An agent's `mcp add` and `mcp remove` run with no console window, since the app has none.
 - **Left for W5d:** a toast and its click on the VM, which needs the installed app and its shortcut; `claude` and `codex` from npm and from Claude Code's native installer on the AI Agents page; the pages' wording read through on Windows.
 
+**W5d so far (2026-12-22):** 0.25.0-rc.1 on the Windows Server 2025 VPS (see "The VPS checks"), as the built-in Administrator, over an older build. The owner used the app over RDP.
+
+- **Passed on rc.1:**
+  - `install.ps1` with `--gui`; the app's one file; the Start menu shortcut and its AppUserModelID; every check in `devid doctor`.
+  - Open at login: the daemon runs from the boot task (S4U) in session 0, and its Run value lands in the user's own hive.
+  - After a reboot with nobody signed in, the daemon, nginx and the three databases started 13 s after the boot. At the sign-in the app started with its icon only.
+- **The window was blank, and `tauri.localhost` opened in the browser.** WebView2 has no URL schemes of an app's own, so on Windows the app's pages are `http://tauri.localhost` and an email's is `http://mailview.localhost`. `mailview::navigate` knew only `tauri:` and `mailview:` and sent the app's own page to the browser. Fixed in #230, with the email preview, which had the same gap. CI had passed because `windows-app-smoke.ps1` only saw WebView2's processes run; it now waits for the page itself.
+- **With #230's build, the owner's try passed:** the window, new mail as a toast and its click, the email preview, a site's actions, the pages' wording, the AI Agents page with no agent installed, and one window from the Start menu. The running app also restarted into the new file by itself.
+- **The owner's request:** the sidebar had an empty 52 px at its top, the room for macOS's window buttons. Outside macOS its sections now start 10 px from the top.
+- **Memory (private working set):** 1.4 MB with the icon only at the sign-in; 67.8 MB with the window open (the app 3 MB, WebView2's six processes the rest), with no CPU use.
+- **Left:** memory after the window closes, a self-update from rc.1 to rc.2, `claude` and `codex` on the AI Agents page, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.
