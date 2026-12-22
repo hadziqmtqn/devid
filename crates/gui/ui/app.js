@@ -1177,7 +1177,9 @@ function mailTools() {
 
 // The inbox, as on the canvas boards "Mail · Inbox" and "Mail · Inbox, empty": the messages on the
 // left, the open one on the right. Its email HTML shows in a sandboxed frame from the app's
-// `mailview:` scheme, without scripts (mailview.rs).
+// `mailview:` scheme, without scripts (mailview.rs). On Windows that scheme has an http address.
+
+const MAILVIEW = WIN ? 'http://mailview.localhost/' : 'mailview://localhost/';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -1279,7 +1281,7 @@ function mailContent() {
   if (I.tab === 'preview') {
     // sandbox before src: the frame never runs the email's scripts, nor gets the app's origin.
     if (msg.html) return h('div.mx-content.is-frame', {}, h('iframe.mx-frame', { sandbox: 'allow-popups', title: 'Email preview',
-      src: 'mailview://localhost/' + encodeURIComponent(msg.id) }));
+      src: MAILVIEW + encodeURIComponent(msg.id) }));
     return box(h('div.mx-plaintext', { role: 'document', 'aria-label': 'Email preview' }, msg.text || 'This message is empty.'));
   }
   if (I.tab === 'text') return box(h('pre.mx-pre', {}, msg.text || 'This message has no text part.'));

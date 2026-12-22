@@ -4,7 +4,7 @@
 #   - is a windowed program with no Visual C++ runtime to install first;
 #   - writes the Start menu shortcut `devid setup` asks it for, with its AppUserModelID (W5b);
 #   - starts with its icon only, as at a sign-in, and keeps one copy: a second launch ends and the
-#     first copy opens its window, whose web view (WebView2) starts.
+#     first copy opens its window, whose web view (WebView2) starts and loads the app's page.
 # Runs against a test home with no daemon: the app's icon then shows Devid as stopped.
 param([Parameter(Mandatory)][string]$App)
 $ErrorActionPreference = 'Stop'
@@ -41,6 +41,9 @@ $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
 if ($target -ne $App) { throw "the shortcut opens '$target', not $App" }
 "ok  the Start menu shortcut opens the app, with AppUserModelID $id"
 
+# WebView2 lists its pages on this port, for the check of the window's page below.
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+
 # The first copy: the icon only, as at a sign-in.
 $first = Start-Process $App -ArgumentList '--background' -PassThru
 Start-Sleep -Seconds 8
@@ -65,6 +68,17 @@ for ($i = 0; $i -lt 30 -and -not $views; $i++) {
 }
 if (-not $views) { throw 'the window opened no web view (no msedgewebview2.exe under the app)' }
 "ok  the window's web view started ({0} WebView2 process(es)), with no WebView2Loader.dll beside the app" -f $views.Count
+
+# The app's page is in the window. In 0.25.0-rc.1 the window stayed blank and the page opened in the
+# browser instead, with the web view's processes running all the same.
+$page = $null
+for ($i = 0; $i -lt 30 -and -not $page; $i++) {
+  Start-Sleep -Seconds 1
+  try { $pages = @((Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9333/json' -TimeoutSec 5).Content | ConvertFrom-Json | ForEach-Object { $_ }) } catch { $pages = @() }
+  $page = $pages | Where-Object { $_.url -like 'http://tauri.localhost/*' -and $_.title -eq 'Devid' } | Select-Object -First 1
+}
+if (-not $page) { throw "the window did not load the app's page; the web view has: $(($pages | ForEach-Object { $_.url }) -join ', ')" }
+"ok  the window shows the app's page ($($page.url))"
 
 Stop-Process -Id $first.Id -Force
 Start-Sleep -Seconds 1
