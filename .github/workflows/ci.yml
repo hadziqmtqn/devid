@@ -113,6 +113,10 @@ jobs:
       - name: install.ps1 in PowerShell 7
         shell: pwsh
         run: scripts/windows-install-e2e.ps1 target/release/devid.exe
+      # A warning here, a stop in release.yml: Defender's guess is not the pull request's fault.
+      - name: Microsoft Defender's verdict
+        shell: pwsh
+        run: scripts/windows-defender-scan.ps1 -WarnOnly target/release/devid.exe
       - uses: actions/upload-artifact@v7
         with:
           name: devid-windows-x86_64
@@ -163,6 +167,9 @@ jobs:
           scripts/windows-app-smoke.ps1 target/release/devid-gui.exe
           & "$env:SystemRoot\System32\tar.exe" -a -c -f Devid-windows-x86_64.zip -C target/release devid-gui.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Microsoft Defender's verdict
+        shell: pwsh
+        run: scripts/windows-defender-scan.ps1 -WarnOnly target/release/devid-gui.exe
       - uses: actions/upload-artifact@v7
         with:
           name: Devid-windows-x86_64

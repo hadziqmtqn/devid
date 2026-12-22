@@ -215,6 +215,10 @@ jobs:
         shell: pwsh
         run: scripts/windows-install-e2e.ps1 dist/devid-windows-x86_64.exe
 
+      - name: Microsoft Defender finds nothing in what is published
+        shell: pwsh
+        run: scripts/windows-defender-scan.ps1 dist/devid-windows-x86_64.exe target/release/devid-gui.exe dist/Devid-windows-x86_64.zip
+
       - uses: actions/upload-artifact@v7
         with:
           name: devid-windows-x86_64
