@@ -31,7 +31,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # Phase 17 W5: the shell, Explorer, the clipboard, the folder dialog, one running copy, the
 # Start menu shortcut with the app's AppUserModelID, and new-mail toasts. The same `windows` crate
 # Tauri's WebView2 side already uses.
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Data_Xml_Dom",
   "Foundation",
   "UI_Notifications",
