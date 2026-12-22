@@ -455,7 +455,7 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
   - **`opcache.file_cache`** does not help when cold (10 s after a signature update), since PHP still opens each source file. It does halve the first request after php-cgi's 10 s idle stop, from about 1.2 s to 0.6 s, for 16.5 MB on disk per Laravel site.
   - **Reading in parallel helps:** four threads opened 540 cold scripts in 4.5 s. Devid could read a site's known scripts ahead of PHP; not built.
   - **Dev Drive** (Windows 11) is Microsoft's own answer: Defender scans there after the file opens, not before. Not tried. Devid adds no Defender exclusion, since that would lower the user's protection.
-  - **Proposed:** the guide names the slow first request and Dev Drive; `opcache.file_cache` and the parallel read are for after 0.25.0. The owner decides.
+  - **Decided (the owner, 2026-12-22):** 0.25.0 explains it in the guide's Troubleshooting page, with Dev Drive. `opcache.file_cache` and the parallel read come after 0.25.0.
 - **Left:** memory after the window closes, `claude` and `codex` on the AI Agents page, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
 
 ## W3 in steps (2026-12-01)
