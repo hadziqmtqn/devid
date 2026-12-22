@@ -13,6 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Directory.Name -match '^\d' } |
     Sort-Object { [version]($_.Directory.Name -replace '-.*') } | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
 if (-not (Test-Path $mp)) { throw 'Microsoft Defender is not on this machine' }
