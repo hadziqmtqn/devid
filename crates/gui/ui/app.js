@@ -7,6 +7,8 @@ const { invoke } = window.__TAURI__.core;
 const daemon = (req) => invoke('daemon', { req });
 // The words for this system (Phase 17 W5c): main.rs sets DEVID_PLATFORM before this file runs.
 const WIN = window.DEVID_PLATFORM === 'windows';
+// Only macOS draws the window's buttons over the sidebar (app.css, .dv-lights).
+document.documentElement.classList.toggle('no-lights', !!window.DEVID_PLATFORM && window.DEVID_PLATFORM !== 'macos');
 const OS = WIN ? {
   here: 'this PC', files: 'Explorer', inFiles: '', key: 'Ctrl+', icon: 'notification-area icon', iconIn: 'the notification area',
   term: 'a terminal', Term: 'A terminal window', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
