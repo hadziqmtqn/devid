@@ -1,0 +1,25 @@
+name: Defender probe
+on:
+  push:
+    branches: [windows-defender-scan]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: |
+          foreach ($v in 'rc.1','rc.2') {
+            Invoke-WebRequest "https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-v0.25.0-$v/devid-windows-x86_64.exe" -OutFile "$v.exe"
+            "== $v " + (Get-FileHash "$v.exe").Hash.ToLower()
+            scripts/windows-defender-scan.ps1 -WarnOnly "$v.exe"
+          }
+          Get-MpPreference | Select-Object MAPSReporting, CloudBlockLevel, SubmitSamplesConsent, DisableRealtimeMonitoring, ExclusionPath | Format-List
+          "== rc.2 with cloud protection on"
+          Set-MpPreference -MAPSReporting Advanced -ErrorAction Continue
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ValidateMapsConnection
+          scripts/windows-defender-scan.ps1 -WarnOnly rc.2.exe
+          exit 0
