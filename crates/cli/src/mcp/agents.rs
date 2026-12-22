@@ -251,13 +251,18 @@ fn quote(arg: &str) -> String {
     }
 }
 
-/// A program on PATH. On Windows only names with one of PATHEXT's extensions are programs, so
-/// `claude` finds the `claude.cmd` (or the native installer's `claude.exe`) that runs, and never
-/// the extensionless shell script npm puts beside `claude.cmd` (Phase 17 W5c).
+/// An agent's program: on PATH, or in `~/.local/bin`, where Claude Code's own installer puts it.
+/// On Windows that installer does not add the folder to PATH, only asks the user to (Phase 17 W5d).
+///
+/// On Windows only names with one of PATHEXT's extensions are programs, so `claude` finds the
+/// `claude.cmd` (or the native installer's `claude.exe`) that runs, and never the extensionless
+/// shell script npm puts beside `claude.cmd` (Phase 17 W5c).
 fn find_program(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = std::env::var_os("PATH");
     let exts = program_extensions(cfg!(windows), std::env::var("PATHEXT").ok().as_deref());
-    std::env::split_paths(&path)
+    path.iter()
+        .flat_map(std::env::split_paths)
+        .chain([devid_daemon::paths::user_home().join(".local").join("bin")])
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         .find(|p| p.is_file())
 }
