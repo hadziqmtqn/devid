@@ -28,7 +28,8 @@ pub fn opened(reply: &Value) {
     *OPENED.lock().unwrap() = Some(reply["message"].clone());
 }
 
-/// `mailview://localhost/<id>`: that message's HTML, ready for the frame.
+/// `mailview://localhost/<id>` (on Windows `http://mailview.localhost/<id>`, see `own_page`): that
+/// message's HTML, ready for the frame.
 pub fn reply(path: &str) -> Response<Vec<u8>> {
     let (status, body) = match page(path) {
         Ok(html) => (StatusCode::OK, html),
@@ -117,8 +118,10 @@ fn escape(text: &str) -> String {
 /// clicked in an email opens in the browser instead. WebKit asks this before a link with
 /// `target="_blank"` makes a new window, so those links come here too.
 pub fn navigate(url: &Url) -> bool {
+    if own_page(url, cfg!(windows)) {
+        return true;
+    }
     match url.scheme() {
-        "tauri" | "mailview" | "about" => true,
         "http" | "https" | "mailto" => {
             // In the default browser (crate::os), off the main thread, which asks this.
             let url = url.to_string();
@@ -126,6 +129,19 @@ pub fn navigate(url: &Url) -> bool {
                 let _ = crate::os::open_url(&url);
             });
             false
+        }
+        _ => false,
+    }
+}
+
+/// The app's own pages and email pages. WebView2 has no URL schemes of an app's own, so on Windows
+/// they are `http://tauri.localhost` and `http://mailview.localhost`, which the web view answers
+/// itself. Elsewhere those two are web addresses like any other.
+fn own_page(url: &Url, windows: bool) -> bool {
+    match url.scheme() {
+        "tauri" | "mailview" | "about" => true,
+        "http" if windows => {
+            matches!(url.host_str(), Some("tauri.localhost" | "mailview.localhost")) && url.port().is_none()
         }
         _ => false,
     }
@@ -181,6 +197,26 @@ mod tests {
             "x-apple.systempreferences:",
         ] {
             assert!(!navigate(&url(other)), "{other}");
+        }
+    }
+
+    #[test]
+    fn on_windows_the_apps_pages_have_http_addresses() {
+        let own = |u: &str, windows| own_page(&Url::parse(u).unwrap(), windows);
+        for page in ["http://tauri.localhost/", "http://tauri.localhost/index.html", "http://mailview.localhost/AbC123"]
+        {
+            assert!(own(page, true), "{page}");
+            assert!(!own(page, false), "{page}");
+        }
+        for web in [
+            "http://localhost/",
+            "http://hello.test/",
+            "https://tauri.localhost/",
+            "http://tauri.localhost:8000/",
+            "http://tauri.localhost.example.com/",
+            "http://example.com/tauri.localhost",
+        ] {
+            assert!(!own(web, true), "{web}");
         }
     }
 }
