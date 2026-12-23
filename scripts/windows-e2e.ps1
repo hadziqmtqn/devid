@@ -185,7 +185,17 @@ echo extension_loaded('imagick') ? 'imagick' : 'no imagick', ', ', getenv('LDAPT
     WaitFor 'imagick and ldap in the site right after the install' {
         (TryPage 'blog.test' '/catalog.php') -eq 'imagick, certificates'
     }
-    # That request left a php-cgi with their DLLs loaded, which Windows does not delete.
+    # That request left a php-cgi with their DLLs loaded, which Windows does not delete, and a PHP in
+    # a terminal keeps them for as long as it runs: each change still works.
+    Copy-Item $Devid (Join-Path $work 'php8.5.exe')
+    $terminal = Start-Process -FilePath (Join-Path $work 'php8.5.exe') -PassThru -NoNewWindow `
+        -ArgumentList '-S', '127.0.0.1:18999', '-t', $public
+    WaitFor 'imagick in the PHP in a terminal' {
+        (& curl.exe -s -m 10 'http://127.0.0.1:18999/catalog.php') -eq 'imagick, certificates'
+    }
+    foreach ($change in 'remove', 'install', 'remove', 'install') { Devid php ext $change 8.5 imagick | Write-Host }
+    Stop-Process -Id $terminal.Id
+    WaitFor 'the PHP in the terminal to end with its command' { -not (Listening 18999) } 5
     foreach ($name in 'imagick', 'ldap') { Devid php ext remove 8.5 $name | Write-Host }
     WaitFor 'the site without them right after the removal' { (TryPage 'blog.test' '/catalog.php') -eq 'no imagick, none' }
     $left = Get-ChildItem (Join-Path $env:DEVID_HOME 'php-ext\8.5') -Force -ErrorAction SilentlyContinue
