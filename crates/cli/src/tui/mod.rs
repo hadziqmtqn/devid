@@ -401,6 +401,7 @@ pub fn run(paths: &Paths) -> Result<Option<Vec<String>>, String> {
 mod tests {
     use super::app::{App, Focus, Page};
     use super::ui::draw;
+    use devid_daemon::platform;
     use ratatui::{Terminal, backend::TestBackend, style::Color};
     use serde_json::{Value, json};
 
@@ -589,14 +590,17 @@ mod tests {
         ];
         let text = render(&a).0;
         assert!(text.contains("* nginx") && text.contains("1.30.6"), "{text}");
-        assert!(text.contains("80/443"), "standard ports via the pf redirect are explained");
-        assert!(!text.contains("not redirected"), "no warning while the redirect works");
+        // Windows has no redirect: its web server holds 80 and 443 itself.
+        let redirects = platform::REDIRECT.is_some();
+        assert_eq!(text.contains("80/443"), redirects, "a redirect is explained where there is one: {text}");
+        assert!(!text.contains("✗ 80/443"), "no warning while the ports answer: {text}");
         // D-047: another app switched pf off on loopback; the header and the Server page say so.
         let mut st = status();
         st["standard_ports_ok"] = json!(false);
         a.status = Ok(st);
         let text = render(&a).0;
-        assert!(text.contains("✗ 80/443 not redirected"), "{text}");
+        let header = if redirects { "✗ 80/443 not redirected" } else { "✗ 80/443 do not answer" };
+        assert!(text.contains(header), "{text}");
         assert!(text.contains("✗ 80/443 do not reach it"), "{text}");
         a.status = Ok(status());
         a.page = Page::Logs;
