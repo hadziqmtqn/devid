@@ -410,6 +410,15 @@ pub fn doctor(paths: &Paths) -> Result<(), String> {
     }
 }
 
+/// Whether a part of Devid still starts, by the daemon's `status`.
+fn starting(status: &serde_json::Value) -> bool {
+    let each = |list: &'static str| status[list].as_array().into_iter().flatten();
+    status["server_status"] == "starting"
+        || status["mail"]["state"] == "starting"
+        || each("php").any(|p| p["status"] == "starting")
+        || each("databases").any(|d| d["state"] == "starting")
+}
+
 /// Read-only health checks with a fix for every problem (also shown in the TUI Settings page).
 pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     let mut checks = Vec::new();
@@ -458,7 +467,15 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     );
     check(platform::service_loaded(), &format!("{} runs", platform::SERVICE), "run `devid setup`");
 
-    let status = request(paths, &Request::Status);
+    // Right after setup, an update or a boot, the databases still start, which is no problem yet.
+    let patience = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        let status = request(paths, &Request::Status);
+        if !status.as_ref().is_ok_and(starting) || Instant::now() > patience {
+            break status;
+        }
+        sleep(Duration::from_millis(250));
+    };
     let daemon_up = status.is_ok();
     match status {
         Ok(s) => {
@@ -610,8 +627,18 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
         false => format!("delete {}", target.display()),
     };
     step(dry_run, &what, || {
-        delete_all_but(&target, keep.then_some(data.as_path()));
-        Ok(String::new())
+        let moved = move_running_exe(&target);
+        // Windows lets go of an ended program's files a moment later.
+        let mut left = Vec::new();
+        wait_until(Duration::from_secs(5), || {
+            left = delete_all_but(&target, keep.then_some(data.as_path()));
+            left.is_empty()
+        });
+        Ok(match (left.first(), moved) {
+            (Some(path), _) => format!("{} is left; delete it once nothing runs from it", path.display()),
+            (None, Some(exe)) => format!("the devid that runs now moved to {}", exe.display()),
+            (None, None) => String::new(),
+        })
     })?;
     if keep {
         let mut sorted = databases;
@@ -631,18 +658,28 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
     Ok(())
 }
 
-/// Delete `target`, or with `keep`, everything in it but that.
-fn delete_all_but(target: &Path, keep: Option<&Path>) {
-    let Some(keep) = keep else {
-        let _ = std::fs::remove_dir_all(target);
-        return;
+/// On Windows, moves this devid to the temporary folder when it runs from `target`, and returns
+/// where it went. Windows does not delete a running program but renames it, and every command in
+/// `~/.devid/bin` is a name of this one file (`install::install_binary`), so the last one stayed.
+fn move_running_exe(target: &Path) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok().filter(|_| cfg!(windows))?;
+    exe.starts_with(std::fs::canonicalize(target).ok()?).then_some(())?;
+    let moved = std::env::temp_dir().join(format!("devid-uninstalled-{}.old", std::process::id()));
+    std::fs::rename(&exe, &moved).ok().map(|()| moved)
+}
+
+/// Delete `target`, or with `keep`, everything in it but that. Returns what could not be deleted.
+fn delete_all_but(target: &Path, keep: Option<&Path>) -> Vec<std::path::PathBuf> {
+    let mut doomed = match keep {
+        None => vec![target.to_path_buf()],
+        Some(_) => std::fs::read_dir(target).into_iter().flatten().flatten().map(|e| e.path()).collect(),
     };
-    for entry in std::fs::read_dir(target).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path != keep {
-            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
-        }
+    doomed.retain(|path| Some(path.as_path()) != keep);
+    for path in &doomed {
+        let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
     }
+    doomed.retain(|path| path.symlink_metadata().is_ok());
+    doomed
 }
 
 fn fetch_latest(paths: &Paths, name: &str) -> Result<std::path::PathBuf, String> {
@@ -728,11 +765,11 @@ mod tests {
         // A link goes, not what it points to. Windows makes one only in Developer Mode.
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("php"), dir.join("php-link")).unwrap();
-        super::delete_all_but(&dir, Some(&dir.join("data")));
+        assert!(super::delete_all_but(&dir, Some(&dir.join("data"))).is_empty());
         let left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, ["data"]);
         assert!(dir.join("data/mysql-8.4/mysql").is_dir());
-        super::delete_all_but(&dir, None);
+        assert!(super::delete_all_but(&dir, None).is_empty());
         assert!(!dir.exists());
     }
 

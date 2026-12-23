@@ -13,6 +13,7 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap},
 };
 use serde_json::Value;
+use std::path::Path;
 
 fn color(app: &App, c: Color) -> Style {
     if app.no_color { Style::default() } else { Style::default().fg(c) }
@@ -411,8 +412,9 @@ fn draw_databases(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
         if let Some(sock) = d["socket"].as_str() {
             lines.push(Line::raw(format!("Socket:       {}", tilde(sock))));
         }
-        let data = format!("{}/data/{engine}-{}", s(&status["home"]), s(&d["series"]));
-        lines.push(Line::raw(format!("Data:         {} (kept when you stop or uninstall)", tilde(&data))));
+        let data = Path::new(s(&status["home"])).join("data").join(format!("{engine}-{}", s(&d["series"])));
+        let data = tilde(&data.display().to_string());
+        lines.push(Line::raw(format!("Data:         {data} (kept when you stop or uninstall)")));
         let installed: Vec<&str> = d["installed"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
         if installed.len() > 1 {
             lines.push(Line::raw(format!("Installed:    {}", installed.join(", "))));
