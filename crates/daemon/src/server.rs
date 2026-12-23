@@ -521,6 +521,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
     let stage = Instant::now();
     fs::create_dir_all(paths.run_dir())?;
     let listener = bind(&paths)?;
+    db::remove_run_files(&paths);
     timing::took("socket", stage);
     let stage = Instant::now();
     if ca::ensure_ca(&paths, &config.tld)? {
