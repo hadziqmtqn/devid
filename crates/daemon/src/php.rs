@@ -370,7 +370,22 @@ pub fn env(paths: &Paths, version: &str) -> Vec<(String, std::ffi::OsString)> {
             env.push(("PATH".into(), joined));
         }
     }
+    if cfg!(windows) {
+        env.extend(ldap_cacert(paths, version, Path::new(LDAP_CONF)).map(|ca| ("LDAPTLS_CACERT".into(), ca.into())));
+    }
     env
+}
+
+/// OpenLDAP's config file, where PHP's Windows builds look for it.
+pub(crate) const LDAP_CONF: &str = r"C:\openldap\sysconf\ldap.conf";
+
+/// The certificates for the ldap extension on Windows, which trusts none by itself and so refused
+/// every ldaps:// server: the bundle PHP itself uses. None when the user has set OpenLDAP up, by
+/// variable or in `conf`, since this variable would override their file.
+pub(crate) fn ldap_cacert(paths: &Paths, version: &str, conf: &Path) -> Option<PathBuf> {
+    let own = ["LDAPTLS_CACERT", "LDAPCONF", "LDAPRC"].iter().any(|v| std::env::var_os(v).is_some()) || conf.exists();
+    let installed = || crate::phpext::installed(paths, version).iter().any(|ext| ext.name == "ldap");
+    (!own && installed()).then(|| crate::ca::cacert(paths))
 }
 
 /// How the supervisor runs PHP for `version`: php-fpm, or on Windows Devid's own pool
