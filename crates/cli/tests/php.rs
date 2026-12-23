@@ -46,6 +46,7 @@ fn php_install_use_supervise() {
     }
     let ini = fs::read_to_string(home.join("php/8.5/etc/php.ini")).unwrap();
     assert!(ini.contains(&format!("curl.cainfo = {}", ini_path(&home.join("ca").join("cacert.pem")))), "{ini}");
+    assert_eq!(ini.contains("\nmax_execution_time = 60\n"), cfg!(windows), "{ini}");
     match cfg!(windows) {
         true => assert!(
             fs::read_to_string(home.join("php/8.5/etc/conf.d/devid-windows.ini"))
