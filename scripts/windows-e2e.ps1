@@ -176,6 +176,22 @@ echo curl_exec($c) === false ? 'curl: ' . curl_error($c) : 'https ok', "\n";
     WaitFor 'php-cgi to stop when idle' { (Count 'php-cgi') -eq 0 } 30
     Write-Host 'ok: every php-cgi stopped once PHP was idle'
 
+    Step 'catalog extensions in a site: DLLs of their own, and ldap''s certificates'
+    Set-Content (Join-Path $public 'catalog.php') @'
+<?php
+echo extension_loaded('imagick') ? 'imagick' : 'no imagick', ', ', getenv('LDAPTLS_CACERT') ? 'certificates' : 'none';
+'@
+    Devid php ext install 8.5 imagick ldap | Write-Host
+    WaitFor 'imagick and ldap in the site right after the install' {
+        (TryPage 'blog.test' '/catalog.php') -eq 'imagick, certificates'
+    }
+    # That request left a php-cgi with their DLLs loaded, which Windows does not delete.
+    foreach ($name in 'imagick', 'ldap') { Devid php ext remove 8.5 $name | Write-Host }
+    WaitFor 'the site without them right after the removal' { (TryPage 'blog.test' '/catalog.php') -eq 'no imagick, none' }
+    $left = Get-ChildItem (Join-Path $env:DEVID_HOME 'php-ext\8.5') -Force -ErrorAction SilentlyContinue
+    if ($left) { Fail "left in php-ext: $left" }
+    Write-Host 'ok: extensions work in the site at once, and go while PHP runs with them'
+
     Step 'a new site through nginx -s reload'
     Devid link shop --path (Join-Path $work 'sites\shop') | Write-Host
     WaitFor 'shop.test' { (Page 'shop.test') -eq 'shop cgi-fcgi' }

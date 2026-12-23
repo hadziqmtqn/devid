@@ -269,7 +269,7 @@ fn place(paths: &Paths, version: &str, entry: &Entry, unpacked: &Path) -> io::Re
     let base = root(paths, version);
     fs::create_dir_all(&base)?;
     let dest = base.join(name);
-    let backup = base.join(format!(".{name}.old"));
+    let backup = replaced(paths, version, name);
     let ini = ini(paths, version, name);
     let old_ini = fs::read_to_string(&ini).ok();
     let _ = fs::remove_dir_all(&backup);
@@ -301,6 +301,26 @@ fn place(paths: &Paths, version: &str, entry: &Entry, unpacked: &Path) -> io::Re
     php::write_config(paths, version)
 }
 
+/// Where the files of `name` wait to be deleted once newer ones or its removal took their place.
+fn replaced(paths: &Paths, version: &str, name: &str) -> PathBuf {
+    root(paths, version).join(format!(".{name}.old"))
+}
+
+/// Deletes the files of `name` that newer ones or its removal replaced. Windows keeps a DLL while a
+/// program has it loaded, and a moment after that program has ended, so there it tries for 2 s.
+pub fn delete_replaced(paths: &Paths, version: &str, name: &str) {
+    if check_name(name).is_err() {
+        return;
+    }
+    let dir = replaced(paths, version, name);
+    for _ in 0..if cfg!(windows) { 20 } else { 1 } {
+        if fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Turn `name` off for PHP `version` and delete its files. The caller restarts php-fpm.
 pub fn remove(paths: &Paths, version: &str, name: &str) -> io::Result<()> {
     php::check_supported(version)?;
@@ -309,11 +329,21 @@ pub fn remove(paths: &Paths, version: &str, name: &str) -> io::Result<()> {
     if !dest.exists() {
         return Err(err(format!("{name} is not installed for PHP {version}")));
     }
-    match fs::remove_file(ini(paths, version, name)) {
+    let ini = ini(paths, version, name);
+    let body = fs::read_to_string(&ini).ok();
+    match fs::remove_file(&ini) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    fs::remove_dir_all(&dest)?;
+    // Aside first: Windows does not delete a DLL that a PHP still has loaded, such as an
+    // `artisan serve` in a terminal, but it renames the folder.
+    let aside = replaced(paths, version, name);
+    let _ = fs::remove_dir_all(&aside);
+    if let Err(e) = fs::rename(&dest, &aside) {
+        let _ = body.map(|body| fs::write(&ini, body));
+        return Err(e);
+    }
+    delete_replaced(paths, version, name);
     php::write_config(paths, version)
 }
 

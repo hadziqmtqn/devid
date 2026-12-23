@@ -158,10 +158,15 @@ impl Supervisor {
 
     /// Restart one service on its current spec (e.g. new binaries after a reinstall).
     pub fn restart(&self, name: &str) {
+        self.restart_on(name, Spec::clone);
+    }
+
+    /// Restart one service on the spec that `next` makes of its current one, once it has stopped.
+    pub fn restart_on(&self, name: &str, next: impl FnOnce(&Spec) -> Spec) {
         let _changing = self.changes.lock().unwrap();
         let Some(slot) = self.slots.lock().unwrap().remove(name) else { return };
-        let spec = slot.spec.clone();
         stop_slot(&slot);
+        let spec = next(&slot.spec);
         self.slots.lock().unwrap().insert(name.to_string(), spawn(name.to_string(), spec));
     }
 
@@ -170,6 +175,17 @@ impl Supervisor {
     /// from (D-066), so there the service stops first and starts again once `put` is done, whether
     /// it worked or not. On Unix it keeps running until `put` has worked.
     pub fn replace<T, E>(&self, name: &str, put: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        self.replace_on(name, Spec::clone, put)
+    }
+
+    /// `replace`, for a `put` that also changes the service's spec: it starts again on the one that
+    /// `next` makes once `put` is done.
+    pub fn replace_on<T, E>(
+        &self,
+        name: &str,
+        next: impl FnOnce(&Spec) -> Spec,
+        put: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         let _changing = self.changes.lock().unwrap();
         let take = || {
             let slot = self.slots.lock().unwrap().remove(name);
@@ -186,7 +202,8 @@ impl Supervisor {
             stopped => stopped,
         };
         if let Some(slot) = stopped {
-            self.slots.lock().unwrap().insert(name.to_string(), spawn(name.to_string(), slot.spec.clone()));
+            let spec = next(&slot.spec);
+            self.slots.lock().unwrap().insert(name.to_string(), spawn(name.to_string(), spec));
         }
         result
     }
@@ -667,6 +684,37 @@ mod tests {
         assert_eq!(pid() != Some(before), cfg!(windows), "a failed install leaves it alone on Unix");
         assert_eq!(sup.replace("none", || Ok::<_, ()>(1)), Ok(1), "nothing to restart");
         assert!(!sup.state().contains_key("none"));
+        sup.stop_all();
+    }
+
+    /// PHP's environment follows its extensions (`php::env`), so the spec it ran with is out of
+    /// date once one came or went. Its next start takes the new one, and `reconcile` then finds
+    /// nothing left to change.
+    #[test]
+    fn a_service_restarts_on_a_new_spec() {
+        let sup = Supervisor::new();
+        sup.reconcile(&BTreeMap::from([("php".to_string(), service("exec sleep 30"))]));
+        let pid = || match sup.state().get("php") {
+            Some(ProcState::Running(pid)) => Some(*pid),
+            _ => None,
+        };
+        let with = |value: &str| Spec { env: vec![("EXT".into(), value.into())], ..service("exec sleep 30") };
+        let env = || sup.slots.lock().unwrap()["php"].spec.env.clone();
+        wait_until("running", || pid().is_some());
+
+        let before = pid();
+        sup.restart_on("php", |_| with("restart"));
+        wait_until("running on the restart's spec", || pid().is_some_and(|p| Some(p) != before));
+        assert_eq!(env(), with("restart").env);
+
+        let before = pid();
+        assert_eq!(sup.replace_on("php", |_| with("replace"), || Ok::<_, ()>(1)), Ok(1));
+        wait_until("running on the replacement's spec", || pid().is_some_and(|p| Some(p) != before));
+        assert_eq!(env(), with("replace").env);
+
+        let before = pid();
+        sup.reconcile(&BTreeMap::from([("php".to_string(), with("replace"))]));
+        assert_eq!(pid(), before, "already on the wanted spec");
         sup.stop_all();
     }
 
