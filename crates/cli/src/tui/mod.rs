@@ -518,6 +518,7 @@ mod tests {
         a.status = Ok(st);
         a.focus = Focus::Page;
         let text = render(&a).0;
+        let data = if cfg!(windows) { r".devid\data\mysql-8.4 (kept" } else { ".devid/data/mysql-8.4 (kept" };
         for want in [
             "8.4 (8.4.13)",
             "● running",
@@ -525,7 +526,7 @@ mod tests {
             "○ off",
             "✗ failed",
             "Main account: root",
-            "/data/mysql-8.4",
+            data,
             "enter actions",
         ] {
             assert!(text.contains(want), "{want:?} in\n{text}");
