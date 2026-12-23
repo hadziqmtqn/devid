@@ -498,6 +498,16 @@ Fixed for 0.25.0-rc.4, all found by the check of rc.3 below:
 - **`devid doctor` called a database that still starts a problem,** for example right after a self-update: MongoDB takes about 7 s on the VPS. It now waits up to 15 s first, on every system.
 - **The TUI's data folder** still read `~\.devid/data/mysql-8.4`.
 
+Fixed after rc.4, found by its check below:
+
+- **A command from `~\.devid\bin` got in its program's way.** Windows cannot replace a process, so `php.exe` there, a hard link to devid, starts the real PHP and waits for it.
+  - **Ctrl+C ended the command at once, but not always the program.** On a query in `mysql` it gave the shell's prompt back while `mysql` went on reading from the same window, so what one typed next went to `mysql`. A PHP script that handles Ctrl+C itself did the same.
+  - **Ending the command left the program running,** which kept its port and its extensions' files: `php -S` went on after its `php8.5.exe` was ended.
+  - **Now** the command leaves Ctrl+C to the program, returns the program's exit code, and holds it in a job that ends with the command (`sys::win32::run_in_place`). What the program itself starts stays out of that job, so a script's background process lives on as it does without Devid.
+- **An extension could not be removed a second time while an older PHP still ran:** "The directory is not empty. (os error 145)". A PHP in a terminal held the files that the first removal had put aside, and there was one name for them. Each change now takes a free name, and later ones delete what nothing uses any more. An update whose new files do not load puts them aside the same way, so the previous version comes back for certain.
+- **A Laravel project's first page could come back empty.** PHP ends a page after 30 s (`max_execution_time`), and on Windows that counts waiting too, here for Defender's scans. Right after the install below, laravel.test answered after 32.7 s with nothing; the project's log has the same limit from the day before; and with the limit set to 1 s, a page that hit it early got a 500 with 0 bytes. A new `php.ini` on Windows now allows 60 s, as long as nginx waits. One that is there already stays as it is.
+- **A unit test of the supervisor** failed once in rc.4's release build: on a busy Mac its script got SIGTERM before it had set out to ignore it. The test now waits for that.
+
 **rc.3 on the VPS from scratch (2026-12-23),** which has 6 GB of RAM since that day. Passed:
 
 - **Self-update** from rc.2 with rc.3's own release files: 12 s, the app included. They came from a folder on the VPS, since an rc is never the newest release.
@@ -511,14 +521,21 @@ Fixed for 0.25.0-rc.4, all found by the check of rc.3 below:
 - **A reboot:** the databases stopped in 5.5 s, and Devid served the sites again 12 s into the boot, with nobody signed in.
 - **Earlier that day, with rc.2 and PHP 8.5:** imagick draws text and SVG text with Windows' own fonts (143 found). mongodb uses OpenSSL with Windows' certificate store, so it trusts public servers and Devid's own `.test` certificates, and refuses an unknown CA. After two stops of the VPS without a clean shutdown, Devid came back by itself.
 
-**Share is half checked:** Devid found the `cloudflared` of Cloudflare's own installer, which got an address and connected ("Registered tunnel connection"). Cloudflare then never put the address in its DNS (100 s and more, error 1016 at its edge), so no page opened through a link. After a few links in a row it also answered 429.
+**Share was half checked:** Devid found the `cloudflared` of Cloudflare's own installer, which got an address and connected ("Registered tunnel connection"), but no page opened through a link within 100 s (error 1016 at Cloudflare's edge). After a few links in a row Cloudflare also answered 429. rc.4's check below found why.
 
-**To check with rc.4:**
+**rc.4 on the VPS (2026-12-23).** Passed:
 
-- An extension in a site right after its install, its removal while PHP runs with it, and `devid uninstall --purge`.
-- In the app, over RDP: New project's path and "Open in Terminal", "Copy path" and the PHP log on the Logs page, the Extensions window.
-- In the TUI, over RDP: opening a site, Open in Terminal.
-- A page through Share.
+- **Self-update** from rc.3 with rc.4's own release files: 16 s. `devid doctor` right after it waited for the databases that still started and said "all good".
+- **Extensions in a site:** imagick, ldap and mongodb worked in hello.test right after one `devid php ext install`, and went while a php-cgi and a PHP in a terminal had them loaded.
+- **`devid uninstall --purge`** by the installed `devid.exe`: 9 s. Only `~\.devid\data` was left, and the running exe in the temporary folder.
+- **`install.ps1 --gui`** from the published release: 30 s, "all good". The three databases started on the kept data with the same accounts, and the files on the release page are the ones CI built and scanned.
+- **Share:** a page opened through a link 332 s after Devid printed it, over HTTP/2 with a valid certificate, and `--stop` ended it. Since about 2026-12-15, Cloudflare puts a new `trycloudflare.com` address in its DNS only minutes after it gives it out ([cloudflare/cloudflared#1835](https://github.com/cloudflare/cloudflared/issues/1835)). The guide's Share section says so.
+- **The TUI's** Databases page shows `~\.devid\data\mysql-8.4`.
+
+**Left for the owner over RDP:**
+
+- In the app: New project's path and "Open in Terminal", "Copy path" and the PHP log on the Logs page, the Extensions window.
+- In the TUI: opening a site, Open in Terminal.
 
 Windows' own curl 8.8.0 on that VPS (build 26100.1742, no updates) exits 43 on every ECDSA certificate when `-w` is given, github.com's as well as Devid's. Checks there leave `-w` out.
 
