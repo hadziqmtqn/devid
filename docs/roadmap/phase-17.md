@@ -475,6 +475,8 @@ Going through every page of the guide against the Windows code turned up places 
 - **Share** looked for `cloudflared` in Homebrew's folders and named them in its error. On Windows it looks in the folders of Cloudflare's 64-bit and 32-bit installers, then `~\.local\bin`, `~\bin` and PATH.
 - **`devid --help`** no longer says "for macOS", "LaunchAgent" or "your password"; the TUI's uninstall question names UAC.
 - **Words for programs that Windows does not have.** The CLI, the TUI and the app said php-fpm where Windows runs php-cgi, "the pf redirect" where the web server has the ports itself, "LaunchAgent", `exec $SHELL`, Homebrew and nvm. What differs is a constant in `platform/` now (`FPM`, `REDIRECT`, `NODE_FROM`, `NODE_NEWER`), so Linux's TUI says "nftables" too. A self-update that skipped the elevated step says "needs an administrator", which the app recognizes as it does "needs your password".
+- **`devid php ext list` left out 18 extensions,** mbstring, curl, openssl, gd, intl and pdo_mysql among them, though every site had them. The list came from `php -n -m`, and Windows' PHP loads those from DLLs that `conf.d/devid-windows.ini` names, which `-n` skips. The app's Extensions window and the MCP tool `php_extensions` read the same list, so an AI agent would have called them missing. The list now adds the DLLs.
+- **Xdebug for PHP 8.6** has no Windows build yet, and turning it on said "reinstall PHP 8.6", which would not help. The error now says that there is none yet.
 
 ## W3 in steps (2026-12-01)
 

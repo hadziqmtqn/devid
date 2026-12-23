@@ -307,14 +307,34 @@ const WINDOWS_EXTENSIONS: [&str; 34] = [
     "zlib",
 ];
 
+/// The extensions above that `version`'s build has as DLLs; none elsewhere, where builds have no
+/// `ext` folder.
+fn windows_dlls(paths: &Paths, version: &str) -> Vec<&'static str> {
+    let ext = dir(paths, version).join("ext");
+    WINDOWS_EXTENSIONS.into_iter().filter(|name| ext.join(format!("php_{name}.dll")).is_file()).collect()
+}
+
+/// The extensions every site of `version` has, for `devid php ext list`: what `php -n -m` lists
+/// (`listed`) and, on Windows, what devid-windows.ini loads from DLLs, which `-n` leaves out.
+pub fn bundled(paths: &Paths, version: &str, listed: Vec<String>) -> Vec<String> {
+    let mut all = listed;
+    for name in windows_dlls(paths, version) {
+        let name = if name == "opcache" { "Zend OPcache" } else { name };
+        if !all.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            all.push(name.to_string());
+        }
+    }
+    all.sort_by_key(|n| n.to_lowercase()); // as PHP lists them
+    all
+}
+
 /// Windows (D-066): `conf.d/devid-windows.ini`, which Devid owns, turns on the extensions above
 /// that the build has as DLLs, so php.ini stays the owner's.
 fn write_windows_ini(paths: &Paths, version: &str) -> io::Result<()> {
     let ext = dir(paths, version).join("ext");
-    let lines: String = WINDOWS_EXTENSIONS
-        .iter()
-        .filter(|name| ext.join(format!("php_{name}.dll")).is_file())
-        .map(|name| match *name {
+    let lines: String = windows_dlls(paths, version)
+        .into_iter()
+        .map(|name| match name {
             "opcache" => "zend_extension=opcache\n".to_string(),
             _ => format!("extension={name}\n"),
         })
@@ -439,7 +459,12 @@ pub fn set_extension(paths: &Paths, version: &str, ext: &str, enabled: bool) -> 
     }
     let so = module(paths, version, ext);
     if !so.is_file() {
-        return Err(err(format!("{} is missing; reinstall PHP {version}", so.display())));
+        // Windows' builds take both DLLs from their makers, who may have none yet for a new PHP
+        // series: Xdebug had none for 8.6 on 2026-12-19.
+        return Err(err(match cfg!(windows) {
+            true => format!("PHP {version} for Windows comes without {ext}, which has no Windows build for it yet"),
+            false => format!("{} is missing; reinstall PHP {version}", so.display()),
+        }));
     }
     let body = match ext {
         // Debugging only when an IDE/browser asks for it (XDEBUG_TRIGGER / XDEBUG_SESSION), so normal
@@ -528,6 +553,14 @@ mod tests {
         assert!(!ini.contains("gd") && !ini.contains("oci8"), "only Devid's, and only those it has: {ini}");
         assert!(ini.contains(&format!("extension_dir = {}\n", ini_path(&ext))));
         assert!(ini.contains("cgi.force_redirect = 0\n"));
+
+        // `php -n -m` does not read that ini, so the list of what sites have adds its DLLs.
+        let listed = ["Core", "ctype", "mbstring", "zlib"].map(String::from).to_vec();
+        assert_eq!(
+            bundled(&paths, "8.4", listed.clone()),
+            ["Core", "ctype", "curl", "exif", "mbstring", "Zend OPcache", "zlib"]
+        );
+        assert_eq!(bundled(&paths, "8.5", listed.clone()), listed, "a build without DLLs has what PHP lists");
         fs::remove_dir_all(home).unwrap();
     }
 }
