@@ -6,7 +6,7 @@
 
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass
 - [ ] The desktop app changed: `cargo clippy -p devid-gui --all-targets -- -D warnings` and `cargo test -p devid-gui` pass
-- [ ] Tried on a Mac (macOS version, Intel or Apple silicon):
+- [ ] Tried on (macOS version and Mac, Linux distribution, or Windows version):
 - [ ] A screen changed: screenshots below
 
 ## Docs

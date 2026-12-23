@@ -1,6 +1,6 @@
 # Devid
 
-Native local PHP development app for macOS (Herd-like, no Homebrew, no VM). Rust workspace (`daemon`, `cli`, `helper`). v1 has a CLI and a TUI, with no GUI (D-012).
+Native local PHP and Node.js development app for macOS, Linux (Ubuntu and Arch, D-057, D-059) and Windows 11 (D-066); Herd-like, no Homebrew, no VM. Rust workspace: `crates/daemon` (the library), `crates/cli` (the `devid` binary, with the TUI) and `crates/gui` (the desktop app, Tauri v2, on macOS and Windows; D-023). All logic stays in the daemon (D-012).
 
 ## Read first
 
@@ -10,14 +10,15 @@ Native local PHP development app for macOS (Herd-like, no Homebrew, no VM). Rust
 
 ## Current stage
 
-Phase 1 (spike) is done. Phase 2 (daemon + CLI) is in progress; the milestones are in `docs/roadmap/phase-2.md`. Rust code lives in `crates/`. Before pushing, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test`; CI (`.github/workflows/ci.yml`, Ubuntu) runs the same checks on every PR. Spike scripts stay in `spike/`.
+The phase table in `PROJECT_CONTEXT.md` says what is done and what is next; each phase has a plan in `docs/roadmap/`. Before pushing, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test`, and the last two with `-p devid-gui` too when the app changes; CI (`.github/workflows/ci.yml`, Ubuntu and Windows) runs the same checks on every PR. Spike scripts stay in `spike/`.
 
 ## Hard constraints
 
 - Target machine (D-052): Apple M1, 8 cores, 8 GB RAM, macOS 26. Idle RAM, CPU and battery cost matter in every design choice, and RAM is the tightest. Intel Macs stay supported, so work that is heavy on 2 cores still needs a reason.
 - No Homebrew and no VM dependency at runtime.
-- PHP 8.3, 8.4, 8.5 and 8.6 (see D-009 and D-062), static builds, php-fpm with `pm = ondemand`.
-- One global web server: nginx by default, Caddy or Apache as alternatives (D-015).
+- PHP 8.3, 8.4, 8.5 and 8.6 (see D-009 and D-062), started on demand: static builds with php-fpm (`pm = ondemand`), or on Windows the PHP project's NTS builds with php-cgi in a pool the daemon runs (D-066).
+- One global web server: nginx by default, Caddy or Apache as alternatives (D-015); Apache on macOS only.
+- What differs per operating system stays behind `crates/daemon/src/platform/`, `crates/daemon/src/sys/` and `crates/gui/src/os/` (D-019), so check a change on the other systems too: paths, separators, wording.
 - Databases: Devid runs its own MySQL, PostgreSQL and MongoDB (D-061) next to DBngin's, which the owner still uses; never start, stop or touch DBngin's servers.
 
 ## Working rules

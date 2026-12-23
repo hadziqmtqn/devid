@@ -5,21 +5,21 @@ body:
   - type: markdown
     attributes:
       value: |
-        Devid is a personal project, provided as is. It is tested by hand on an M1 Mac with macOS 26, an Intel Mac with macOS 14, Ubuntu 24.04, Arch Linux and CachyOS, so replies may take a while.
+        Devid is a personal project, provided as is. It is tested by hand on an M1 Mac with macOS 26, an Intel Mac with macOS 14, Ubuntu 24.04, Arch Linux, CachyOS, Windows 11 and Windows Server 2025, so replies may take a while.
         This repository is public: remove anything private (user names, project names, domains, tokens) from what you paste.
   - type: input
     id: version
     attributes:
       label: Devid version
       description: Output of `devid --version`
-      placeholder: devid 0.20.0
+      placeholder: devid 0.25.0
     validations:
       required: true
   - type: input
     id: macos
     attributes:
       label: System
-      description: "macOS: output of `sw_vers -productVersion; uname -m` (x86_64 is Intel, arm64 is Apple silicon). Linux: output of `grep PRETTY_NAME /etc/os-release; uname -m; echo $SHELL`"
+      description: "macOS: output of `sw_vers -productVersion; uname -m` (x86_64 is Intel, arm64 is Apple silicon). Linux: output of `grep PRETTY_NAME /etc/os-release; uname -m; echo $SHELL`. Windows: output of `cmd /c ver`"
       placeholder: 14.8, x86_64
     validations:
       required: true
@@ -29,8 +29,8 @@ body:
       label: Where does it happen?
       multiple: true
       options:
-        - Install or setup (install.sh, devid setup)
-        - Desktop app (Devid.app or its menu-bar icon)
+        - Install or setup (install.sh, install.ps1, devid setup)
+        - Desktop app (its window, or its icon in the menu bar or the notification area)
         - TUI
         - CLI command
         - Sites in the browser (.test, HTTPS)
