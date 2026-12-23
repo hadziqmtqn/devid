@@ -461,7 +461,9 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
   - **Found:** Claude Code's installer puts `claude.exe` in `~\.local\bin` and does not add that folder to PATH, so Devid called it not installed. Devid now also looks in `~/.local/bin`, after PATH, on every system. Codex's installer adds its folder itself.
   - **Found:** Codex's installer puts its folder before Devid's in the user's PATH, and `devid doctor` then said that Devid's was missing. Another folder may now come first, unless it holds one of Devid's commands, such as `php.exe`.
   - **The app's AI Agents page, with #233's build:** the owner's try over RDP passed with both agents from their own installers. With Allow changes on, `.claude.json` and Codex's `config.toml` both hold `devid.exe mcp --allow-changes`. The message that shows the command breaks `--allow-changes` after its first hyphen (cosmetic, open).
-- **Left:** memory after the window closes, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
+- **Memory after the window closes (2026-12-23):** 1.2 MB, as before it was ever opened. Closing ends the app and WebView2's six processes, and the app starts again as its icon only (D-027), within 4 s. Measured over SSH on a copy of rc.2's app with a test home, closed with the message its X button sends: 1.2 MB, then 55.5 MB with the window open, then 1.2 MB. With the owner's sites it was 64 to 79 MB open.
+- **The VPS lost power once** (2026-12-22, no clean shutdown). After the next boot, with nobody signed in, every check in `devid doctor` was good.
+- **Left:** Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
 
 ## W6: what writing the guide found (2026-12-23)
 
