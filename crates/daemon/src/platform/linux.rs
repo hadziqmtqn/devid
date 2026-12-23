@@ -34,6 +34,12 @@ pub const CLOUDFLARED_DIRS: &[&str] = &["/usr/local/bin"];
 /// Wayland's, then X11's clipboard tools; the first that runs wins.
 pub const COPY_COMMANDS: &[&[&str]] =
     &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]];
+/// What runs PHP, and what brings ports 80/443 to the web server, as messages name them.
+pub const FPM: &str = "php-fpm";
+pub const REDIRECT: Option<&str> = Some("nftables");
+/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
+pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
 pub const REDIRECT_FIX: &str =
     "the nftables redirect is not loaded (a firewall tool may have flushed the ruleset); run `devid helper install`";
 pub const SERVICE: &str = "systemd user unit devid.service";

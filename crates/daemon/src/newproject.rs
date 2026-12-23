@@ -568,7 +568,7 @@ impl Runner {
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .output()
-            .map_err(|_| "no Node.js found (nvm's default, or node on your login shell's PATH)".to_string())?;
+            .map_err(|_| format!("no Node.js found ({})", crate::platform::NODE_FROM))?;
         parse_node_version(&String::from_utf8_lossy(&out.stdout))
             .ok_or_else(|| "`node --version` printed no version".to_string())
     }
@@ -757,8 +757,12 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
     let range = r.npm(&parent, &["view", app.framework, "engines.node"])?.trim().trim_matches('\'').to_string();
     if !range.is_empty() && !node_satisfies(v, &range) {
         return Err(format!(
-            "{} needs Node.js {range}; this is {}.{}.{} (`nvm install --lts` gets a newer one)",
-            app.framework, v.0, v.1, v.2
+            "{} needs Node.js {range}; this is {}.{}.{} ({})",
+            app.framework,
+            v.0,
+            v.1,
+            v.2,
+            crate::platform::NODE_NEWER
         ));
     }
     host.step(node_create_step(o.template));
@@ -1067,7 +1071,7 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Val
             let kits: Vec<&str> = t.kits.iter().copied().filter(|k| !k.is_empty()).collect();
             let mut limits = Vec::new();
             if t.node.is_some() && node.is_none() {
-                limits.push("needs Node.js; none found (nvm's default, or node on your login shell's PATH)".into());
+                limits.push(format!("needs Node.js; none found ({})", crate::platform::NODE_FROM));
             }
             if t.key != "static" && t.node.is_none() && !php_installed {
                 limits.push("no PHP installed; `devid php install 8.5`".to_string());

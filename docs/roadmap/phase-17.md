@@ -474,6 +474,7 @@ Going through every page of the guide against the Windows code turned up places 
 - **`devid park ~\Projects`** in Command Prompt or Windows PowerShell, which leave `~` to the program, looked for a folder named `~`. The CLI expands it on Windows, as the TUI did.
 - **Share** looked for `cloudflared` in Homebrew's folders and named them in its error. On Windows it looks in the folders of Cloudflare's 64-bit and 32-bit installers, then `~\.local\bin`, `~\bin` and PATH.
 - **`devid --help`** no longer says "for macOS", "LaunchAgent" or "your password"; the TUI's uninstall question names UAC.
+- **Words for programs that Windows does not have.** The CLI, the TUI and the app said php-fpm where Windows runs php-cgi, "the pf redirect" where the web server has the ports itself, "LaunchAgent", `exec $SHELL`, Homebrew and nvm. What differs is a constant in `platform/` now (`FPM`, `REDIRECT`, `NODE_FROM`, `NODE_NEWER`), so Linux's TUI says "nftables" too. A self-update that skipped the elevated step says "needs an administrator", which the app recognizes as it does "needs your password".
 
 ## W3 in steps (2026-12-01)
 

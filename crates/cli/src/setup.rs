@@ -49,9 +49,13 @@ pub struct Pick {
 /// The exit code of `setup --no-sudo` when it skipped a sudo step.
 pub const NEEDS_PASSWORD_EXIT: u8 = 3;
 
-/// The message for a skipped sudo step; the desktop app looks for "needs your password".
-pub const NEEDS_PASSWORD: &str =
-    "system setup (.test DNS, ports 80/443, CA trust) needs your password: run `devid setup` in Terminal";
+/// The message for a skipped sudo step; the desktop app looks for "needs your password", or on
+/// Windows "needs an administrator".
+pub const NEEDS_PASSWORD: &str = if cfg!(windows) {
+    "system setup (.test DNS, CA trust) needs an administrator: run `devid setup` in a terminal"
+} else {
+    "system setup (.test DNS, ports 80/443, CA trust) needs your password: run `devid setup` in Terminal"
+};
 
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
 pub use devid_daemon::platform::REDIRECT_FIX;
@@ -428,7 +432,9 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     let missing: Vec<String> =
         rcs.iter().filter(|rc| !install::rc_has_line(paths, rc)).map(|rc| rc.display().to_string()).collect();
     let path_fix = if missing.is_empty() {
-        "Devid's PATH line is in place; open a new terminal or run `exec $SHELL`".to_string()
+        // Windows' shells cannot read a changed PATH again.
+        let reload = if cfg!(windows) { "" } else { " or run `exec $SHELL`" };
+        format!("Devid's PATH line is in place; open a new terminal{reload}")
     } else {
         "run `devid path on` (or Add to PATH in the app's Settings), then open a new terminal".to_string()
     };
@@ -444,7 +450,11 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     check(
         ours("php"),
         &format!("php on PATH is Devid's shim (now: {})", on_path("php").unwrap_or_else(|| "none".into())),
-        &format!("{path_fix} (Devid's bin must come before Homebrew)"),
+        &if cfg!(windows) {
+            format!("{path_fix}; Windows puts the system's Path before yours, so take another PHP's folder out of it")
+        } else {
+            format!("{path_fix} (Devid's bin must come before Homebrew)")
+        },
     );
     check(platform::service_loaded(), &format!("{} runs", platform::SERVICE), "run `devid setup`");
 

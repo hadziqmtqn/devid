@@ -96,7 +96,7 @@ fn self_update_checks_verifies_and_hands_over() {
     assert!(!o.status.success());
     assert!(
         stderr(&o).contains("devid 9.9.9 is installed, but its system setup")
-            && stderr(&o).contains("needs your password"),
+            && stderr(&o).contains(if cfg!(windows) { "needs an administrator" } else { "needs your password" }),
         "{}",
         stderr(&o)
     );

@@ -40,6 +40,13 @@ pub const OPEN_COMMAND: &str = "explorer";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
 /// Where cloudflared's 64-bit and 32-bit MSI put it, for Share (D-037).
 pub const CLOUDFLARED_DIRS: &[&str] = &[r"C:\Program Files\cloudflared", r"C:\Program Files (x86)\cloudflared"];
+/// What runs PHP, as messages name it: Windows has no php-fpm (D-066). Nor has it a redirect: the web
+/// server listens on ports 80 and 443 itself.
+pub const FPM: &str = "php-cgi";
+pub const REDIRECT: Option<&str> = None;
+/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+pub const NODE_FROM: &str = "node on your PATH";
+pub const NODE_NEWER: &str = "https://nodejs.org has a newer one";
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
 /// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";

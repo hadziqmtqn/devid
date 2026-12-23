@@ -12,11 +12,15 @@ document.documentElement.classList.toggle('no-lights', !!window.DEVID_PLATFORM &
 const OS = WIN ? {
   here: 'this PC', files: 'Explorer', inFiles: '', key: 'Ctrl+', icon: 'notification-area icon', iconIn: 'the notification area',
   term: 'a terminal', Term: 'A terminal window', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
+  fpm: 'php-cgi', builds: 'The PHP project\'s own Windows builds.', extFor: 'Windows', nodeFrom: 'node on your PATH', node: 'the Node.js on your PATH',
+  portsLost: 'Another program holds port 80 or 443. The health check in Settings names it.',
   notify: 'A Windows notification with the sender and the subject. Turn Devid\'s notifications off or on in Windows Settings › System › Notifications.',
   notifyOn: 'Notifications are on',
 } : {
   here: 'this Mac', files: 'Finder', inFiles: ' in Finder', key: '⌘', icon: 'menu-bar icon', iconIn: 'the menu bar',
   term: 'Terminal', Term: 'Terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
+  fpm: 'php-fpm', builds: 'Static builds for Intel and Apple silicon Macs.', extFor: 'macOS', nodeFrom: 'nvm’s default, or node on your login shell’s PATH', node: 'your Node from nvm',
+  portsLost: 'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM, Parallels Desktop or Internet Sharing. Run devid helper install in Terminal to restore it.',
   notify: 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.',
   notifyOn: 'Notifications are on; if macOS asks, choose Options, then Allow',
 };
@@ -368,7 +372,7 @@ async function act(label, run, done, where = '') {
 const restart = (service) => act('Restarting ' + service + '…', () => daemon({ cmd: 'restart', service }), 'Restarted ' + service, 'card');
 const startAll = () => act('Starting…', () => daemon({ cmd: 'start_all' }), 'Started all services', 'card');
 async function stopAll() {
-  if (await ask('Stop all services?', 'The web server and every php-fpm stop. Sites are down until you start them.', 'Stop all'))
+  if (await ask('Stop all services?', 'The web server and every ' + OS.fpm + ' stop. Sites are down until you start them.', 'Stop all'))
     act('Stopping…', () => daemon({ cmd: 'stop_all' }), 'Stopped all services', 'card');
 }
 const openTarget = (target) => act('Opening…', () => invoke('open', { target }), (msg) => msg);
@@ -548,7 +552,7 @@ function npTool(np) {
 function npFacts(np) {
   const st = S.status, meta = NP_TPL[np.tpl] || {}, eng = npEngine(np), out = [];
   if (meta.group === 'js') {
-    out.push([np.node ? 'Your Node.js ' + np.node + ' and npm' : 'No Node.js found: nvm’s default, or node on your login shell’s PATH', !np.node]);
+    out.push([np.node ? 'Your Node.js ' + np.node + ' and npm' : 'No Node.js found: ' + OS.nodeFrom, !np.node]);
     out.push(['Dev server on a free port from ' + meta.port + ', started by the site’s first visit', false]);
   } else if (eng) {
     const d = (st.databases || []).find((x) => x.engine === eng), label = dbLabel(eng);
@@ -896,7 +900,7 @@ function npReady(np) {
           btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in Terminal', () => openTarget({ what: 'terminal', path: r.path }))),
         row(h('span.np-k', {}, 'Serves'), h('span.dv-grow', {}, serves)),
         r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'npm run dev'), ' on port ' + r.port,
-          tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with your Node from nvm.'))) : null,
+          tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with ' + OS.node + '.'))) : null,
         vite ? row(h('span.np-k', {}, 'Command'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'vite'), ' · ', h('span.dv-mono', {}, vite.run),
           tip('Saved for the site, for hot reload while you work. Started from Devid, Vite serves HTTPS with the site’s certificate.')),
         btn('Start', startVite)) : null),
@@ -1958,7 +1962,7 @@ function siteDetail(s) {
     typeSet ? btn('Use detected', () => act('Saving…', () => daemon({ cmd: 'app_reset', ...site }), host + ' follows detection again'), 'ghost') : null,
     dropdown('Type', s.preset, PRESETS.map(([key, name]) => ({ value: key, label: name + (key === s.detected ? ' (detected)' : '') })),
       (v) => set({ preset: v }, host + ' is now ' + presetLabel(v)))),
-    row(titled('Serve as', { php: '.php files go to php-fpm; other files are served as they are.',
+    row(titled('Serve as', { php: '.php files go to ' + OS.fpm + '; other files are served as they are.',
       static: 'Files only, from the web root; no PHP runs.',
       proxy: 'Every request goes to the dev server, WebSockets included.' }[s.mode] +
       ' In every mode, https://' + host + ' keeps its certificate from the Devid CA.'),
@@ -2200,14 +2204,14 @@ function phpPage(d) {
       return row(h('span.dv-vbadge', {}, v),
         h('div.dv-grow', {}, h('div.dv-line', {}, h('span.dv-strong', {}, 'PHP ' + v),
           p.default ? h('span.dv-chip.accent', {}, 'Default') : null,
-          p.status === 'failed' ? h('span.dv-chip.bad', {}, 'php-fpm failed') : null),
-        h('div.dv-sub', {}, 'php-fpm ' + p.status + (p.pid ? ' (pid ' + p.pid + ')' : ''))),
+          p.status === 'failed' ? h('span.dv-chip.bad', {}, OS.fpm + ' failed') : null),
+        h('div.dv-sub', {}, OS.fpm + ' ' + p.status + (p.pid ? ' (pid ' + p.pid + ')' : ''))),
         btn('Extensions', () => openExtensions(v)),
         btn('php.ini', () => act('Opening…', () => invoke('open', { target: { what: 'php_ini', version: v } }),
-          (m) => { toast(m, false, 'Restart php-fpm ' + v + ' after you save it.'); })),
+          (m) => { toast(m, false, 'Restart ' + OS.fpm + ' ' + v + ' after you save it.'); })),
         btn('Restart', () => restart(service)));
     })),
-    h('p.dv-sub.dv-note', {}, 'Static builds for Intel and Apple silicon Macs. Updates are in Settings.'),
+    h('p.dv-sub.dv-note', {}, OS.builds + ' Updates are in Settings.'),
   ];
 }
 
@@ -2316,7 +2320,7 @@ function logSources(d) {
     const php = /^php(\d)(\d+)-fpm\.log$/.exec(name);
     if (php && take(name)) {
       const version = php[1] + '.' + php[2];
-      groups[2].items.unshift({ name, label: 'PHP ' + version + ' · php-fpm', on: st.php.some((p) => p.version === version && p.status === 'running') });
+      groups[2].items.unshift({ name, label: 'PHP ' + version + ' · ' + OS.fpm, on: st.php.some((p) => p.version === version && p.status === 'running') });
     }
   }
   const sites = d.sites.map((s) => {
@@ -2648,7 +2652,7 @@ function settingsPage() {
     h('h2.dv-h2', {}, 'Health check'),
     card(
       row(text('Health check', doc?.error || (doc?.checks ? (doc.checks.filter((c) => !c.ok).length ? plural(doc.checks.filter((c) => !c.ok).length, 'problem') + ' found' : 'All good') :
-        'Checks services, ports, DNS, certificates and php-fpm.')),
+        'Checks services, ports, DNS, certificates and ' + OS.fpm + '.')),
       busyBtn('doctor', doc?.checks ? 'Check again' : 'Check now', () => act('Checking…', async () => {
         try { S.doctor = { checks: await invoke('doctor') }; } catch (e) { S.doctor = { error: String(e) }; }
       }, null, 'doctor'))),
@@ -2809,12 +2813,12 @@ function runtimeItem(auto) {
   const running = state === 'running', failed = state === 'failed';
   const items = running || failed ? u.items : changes;
   const shorts = items.map(changeShort);
-  const restarts = (c) => isPhp(c) ? 'php-fpm ' + c.what.slice(4) : ['nginx', 'caddy'].includes(c.what) ? c.what : '';
+  const restarts = (c) => isPhp(c) ? OS.fpm + ' ' + c.what.slice(4) : ['nginx', 'caddy'].includes(c.what) ? c.what : '';
   const now = (c) => ({
     downloading: u.size ? humanSize(u.got || 0) + ' of ' + humanSize(u.size) : humanSize(u.got || 0),
     checking: 'Checking sha256…',
     installing: 'Installing' + (restarts(c) ? ' · ' + restarts(c) + ' restarts' : '…'),
-    restarting: 'Restarting php-fpm ' + c.what.split(' ').pop(),
+    restarting: 'Restarting ' + OS.fpm + ' ' + c.what.split(' ').pop(),
   })[u.phase] || 'Starting…';
   const steps = !(running || failed) ? [] : items.map((c, i) => {
     const name = changeName(c);
@@ -2886,7 +2890,7 @@ async function updateDevid(again = false) {
     S.upd.dv = null;
     S.devid = { text: reply.text, available: false };
     toast(reply.text);
-  } else if (/needs your password/.test(error)) {
+  } else if (/needs (your password|an administrator)/.test(error)) {
     S.upd.dv = null;
     if (await ask('Finish in ' + OS.term + '?', error.replace(/`/g, '') + '.', 'Open ' + OS.term))
       act('Opening ' + OS.term + '…', () => invoke('in_terminal', { action: 'setup' }), (m) => m);
@@ -2962,7 +2966,7 @@ function renderExt() {
     h('p.dv-sub', {}, 'Built-in extensions are always on. Add more from the Devid catalog.'),
     h('div.dv-tabs-row', {}, tabs),
     body,
-    h('p.dv-sub', {}, 'Built for PHP ' + v + ' on Intel Macs, from Devid\'s catalog only. Nothing is compiled on your Mac.'),
+    h('p.dv-sub', {}, 'Built for PHP ' + v + ' on ' + OS.extFor + ', from Devid\'s catalog only. Nothing is compiled on ' + OS.here + '.'),
     h('div.dv-dialog-btns', {}, h('button.dv-btn.primary', { type: 'button', onclick: closeDialog, disabled: locked }, 'Done'))),
   () => { if (!locked) closeDialog(); });
 }
@@ -2979,17 +2983,17 @@ function extInstalled(x, locked) {
       h('input.dv-switch', { type: 'checkbox', role: 'switch', 'aria-label': name, checked: on, disabled: locked,
         onchange: (e) => extRun('Turning ' + name + ' ' + (e.target.checked ? 'on' : 'off') + '…',
           () => daemon({ cmd: 'php_ext', version: v, ext: name, enabled: e.target.checked }),
-          name + ' ' + (e.target.checked ? 'on' : 'off') + ' for PHP ' + v + ' (php-fpm restarted)') })))),
+          name + ' ' + (e.target.checked ? 'on' : 'off') + ' for PHP ' + v + ' (' + OS.fpm + ' restarted)') })))),
     h('div.dv-section', {}, 'From the catalog'),
     card(catalog.length ? catalog.map((e) => {
       if (x.removing === e.name) return row(h('div.dv-status-line.dv-grow', { role: 'status' }, 'Removing ' + e.name + '…'));
       if (x.ask?.remove === e.name)
         return h('div.dv-row.is-asking', { role: 'alertdialog', 'aria-labelledby': 'rm-t' },
-          text(h('span.dv-strong', { id: 'rm-t' }, 'Remove ' + e.name + ' ' + e.version + ' from PHP ' + v + '?'), 'php-fpm ' + v + ' restarts; code that uses it stops working.'),
+          text(h('span.dv-strong', { id: 'rm-t' }, 'Remove ' + e.name + ' ' + e.version + ' from PHP ' + v + '?'), OS.fpm + ' ' + v + ' restarts; code that uses it stops working.'),
           h('button.dv-btn', { type: 'button', onclick: () => { x.ask = null; renderExt(); } }, 'Cancel'),
           h('button.dv-btn.danger', { type: 'button', 'data-focus': true, onclick: () => {
             x.ask = null; x.removing = e.name;
-            extRun('', () => daemon({ cmd: 'php_ext_remove', version: v, name: e.name }), e.name + ' removed from PHP ' + v + ' (php-fpm restarted)');
+            extRun('', () => daemon({ cmd: 'php_ext_remove', version: v, name: e.name }), e.name + ' removed from PHP ' + v + ' (' + OS.fpm + ' restarted)');
           } }, 'Remove'));
       return row(text([h('span.dv-mono', {}, e.name), ' ', h('span.dv-sub.dv-mono', {}, e.version)], EXT_INFO[e.name] || ''),
         h('button.dv-btn.danger-text', { type: 'button', disabled: locked, onclick: () => { x.ask = { remove: e.name }; renderExt(); } }, 'Remove'));
@@ -3007,7 +3011,7 @@ function extCatalog(x, locked) {
   const bar = x.ask === 'install'
     ? h('div.dv-row.is-asking.go', { role: 'alertdialog', 'aria-labelledby': 'inst-t' },
       text(h('span.dv-strong', { id: 'inst-t' }, 'Install ' + andList(names) + ' for PHP ' + v + '?'),
-        'About ' + humanSize(size) + ' from Devid\'s releases (sha256-checked). php-fpm ' + v + ' restarts once, so its sites pause for a second or two.'),
+        'About ' + humanSize(size) + ' from Devid\'s releases (sha256-checked). ' + OS.fpm + ' ' + v + ' restarts once, so its sites pause for a second or two.'),
       h('button.dv-btn', { type: 'button', onclick: () => { x.ask = null; renderExt(); } }, 'Cancel'),
       h('button.dv-btn.primary', { type: 'button', 'data-focus': true, onclick: () => installExtensions(chosen.map((e) => e.name)) }, 'Install'))
     : h('div.dv-bar', {},
@@ -3070,7 +3074,7 @@ function progressText(p) {
   switch (p.phase) {
     case 'downloading': return 'Installing ' + n + ' ' + p.name + '… ' + p.percent + '%';
     case 'checking': return 'Checking ' + n + ' ' + p.name + '… ' + p.percent + '%';
-    case 'restarting': return 'Restarting php-fpm ' + p.version + '… ' + p.percent + '%';
+    case 'restarting': return 'Restarting ' + OS.fpm + ' ' + p.version + '… ' + p.percent + '%';
     default: return 'Starting… ' + p.percent + '%';
   }
 }
@@ -3082,7 +3086,7 @@ function installSummary(reply) {
   const failed = results.filter((r) => !r.ok).map((r) => r.name + ' (' + String(r.error || '?').split('\n')[0] + ')');
   const parts = [];
   if (ok.length) parts.push('Installed ' + ok.join(', '));
-  if (reply.restarted) parts.push('php-fpm ' + reply.version + ' restarted');
+  if (reply.restarted) parts.push(OS.fpm + ' ' + reply.version + ' restarted');
   if (failed.length) parts.push((parts.length ? 'failed: ' : 'Failed: ') + failed.join(', '));
   return { text: parts.join(' · '), failed: failed.length > 0 };
 }
@@ -3180,7 +3184,7 @@ function portsBanner() {
   if (S.status?.standard_ports_ok !== false) return null;
   return h('div.dv-banner.warn', { role: 'status' }, h('span.dv-dot.warn'),
     text(h('span.dv-strong', {}, 'Sites do not answer on ports 80 and 443'),
-      'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM, Parallels Desktop or Internet Sharing. Run devid helper install in Terminal to restore it.'));
+      OS.portsLost));
 }
 
 function go(key) {

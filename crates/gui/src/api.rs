@@ -372,8 +372,8 @@ fn mcp_reply(out: &Output) -> Value {
 
 /// `devid self-update --no-sudo` in the background, as an app updates itself: download, check,
 /// install, restart the daemon and swap Devid.app; `relaunch` then opens the new version. A step
-/// that needs sudo is not run; the error says so ("needs your password") and the page offers
-/// Terminal for it.
+/// that needs sudo is not run; the error says so ("needs your password", or on Windows "needs an
+/// administrator") and the page offers Terminal for it.
 #[tauri::command]
 pub async fn self_update() -> Result<Value, String> {
     // A step left by an update that was cut off must not show as this one's.

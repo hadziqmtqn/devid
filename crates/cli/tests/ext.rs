@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use devid_daemon::platform::FPM;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -166,7 +167,7 @@ fn catalog_extensions_install_update_remove() {
 
     // Install: files outside the PHP folder, the ini in conf.d, the archive's sha256 recorded.
     let o = ok(&["php", "ext", "install", "8.5", "apcu"]);
-    assert!(o.contains("installed apcu 5.1.28 · php-fpm 8.5 restarted"), "{o}");
+    assert!(o.contains(&format!("installed apcu 5.1.28 · {FPM} 8.5 restarted")), "{o}");
     let dir = home.join("php-ext/8.5/apcu");
     assert!(dir.join(ext_file("apcu")).is_file());
     let ini = fs::read_to_string(home.join("php/8.5/etc/conf.d/devid-apcu.ini")).unwrap();
@@ -180,7 +181,8 @@ fn catalog_extensions_install_update_remove() {
     // Several at once: each on its own, one php-fpm restart; a failure does not undo the others.
     let o = devid(&home, &["php", "ext", "install", "8.5", "imagick", "broken"]);
     assert!(!o.status.success(), "a failed extension makes the command fail");
-    assert!(out(&o).contains("installed imagick 3.8.1 · php-fpm 8.5 restarted · failed: broken"), "{}", out(&o));
+    let summary = format!("installed imagick 3.8.1 · {FPM} 8.5 restarted · failed: broken");
+    assert!(out(&o).contains(&summary), "{}", out(&o));
     assert!(stderr(&o).contains("broken: broken does not load in PHP 8.5") && stderr(&o).contains("Unable to load"));
     assert!(home.join("php-ext/8.5/imagick").join(ext_file("imagick")).is_file());
     assert!(!home.join("php-ext/8.5/broken").exists());
