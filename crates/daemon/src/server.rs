@@ -174,6 +174,13 @@ impl State {
         out
     }
 
+    /// Restart PHP `version` on a spec made now. Its environment names what its extensions need
+    /// (`php::env`: the folders of their DLLs, ldap's certificates), so with the spec it ran with, one
+    /// that just came would not work in the sites until something else changed.
+    fn restart_php(&self, version: &str) {
+        self.supervisor.restart_on(&php_service(version), |_| php::spec(&self.paths, version));
+    }
+
     /// Bring every service in line with `config`: php-fpm for the default version and every
     /// version a site uses (if installed), and nginx with a freshly rendered config.
     /// Fails without changing anything if nginx rejects the new config.
@@ -793,7 +800,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                 return Err(format!("PHP {version} is not installed"));
             }
             php::set_extension(&state.paths, &version, &ext, enabled).map_err(|e| e.to_string())?;
-            state.supervisor.restart(&php_service(&version));
+            state.restart_php(&version);
             Ok(json!({"ok": true, "version": version, "ext": ext, "enabled": enabled}))
         }
         Request::PhpExtCatalog { version } => {
@@ -815,8 +822,10 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             Ok(json!({"ok": true, "progress": job.as_ref().map(ExtJob::json)}))
         }
         Request::PhpExtRemove { version, name } => {
-            phpext::remove(&state.paths, &version, &name).map_err(|e| e.to_string())?;
-            state.supervisor.restart(&php_service(&version));
+            windows_stops(state, &version, || phpext::remove(&state.paths, &version, &name))?;
+            if !cfg!(windows) {
+                state.restart_php(&version);
+            }
             Ok(json!({"ok": true, "version": version, "name": name}))
         }
         Request::PhpExtList { version } => {
@@ -843,7 +852,10 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                 let running: Vec<String> = state.supervisor.state().into_keys().collect();
                 return Err(format!("{service} is not running (running: {})", running.join(", ")));
             }
-            state.supervisor.restart(&service);
+            match service.strip_prefix("php-") {
+                Some(version) => state.restart_php(version),
+                None => state.supervisor.restart(&service),
+            }
             Ok(json!({"ok": true, "restarted": service}))
         }
         Request::ServiceStop { service } | Request::ServiceStart { service }
@@ -2010,7 +2022,8 @@ fn install_extensions(state: &State, version: &str, names: &[String]) -> Result<
     let restarted = results.iter().any(|r| r["ok"] == true);
     if restarted {
         update(&|j| j.phase = "restarting");
-        state.supervisor.restart(&php_service(version));
+        state.restart_php(version);
+        names.iter().for_each(|name| phpext::delete_replaced(&state.paths, version, name));
     }
     Ok(json!({"ok": true, "version": version, "results": results, "restarted": restarted}))
 }
@@ -2905,7 +2918,7 @@ fn apply_updates(
             && let Some(version) = ext_version(Some(p)).filter(|v| ext_version(plan.get(i + 1)).as_ref() != Some(v))
         {
             update(&|j| j.phase = "restarting");
-            state.supervisor.restart(&php_service(&version));
+            state.restart_php(&version);
         }
         if result.is_err() {
             break;
@@ -2926,7 +2939,10 @@ fn apply_updates(
 /// Runs `change` on PHP `version`'s extensions, with its php-cgi stopped on Windows and started
 /// again after it; on Unix php-fpm restarts once after a version's changes instead.
 fn windows_stops(state: &State, version: &str, change: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
-    let result = if cfg!(windows) { state.supervisor.replace(&php_service(version), change) } else { change() };
+    let result = match cfg!(windows) {
+        true => state.supervisor.replace_on(&php_service(version), |_| php::spec(&state.paths, version), change),
+        false => change(),
+    };
     result.map_err(|e| e.to_string())
 }
 
