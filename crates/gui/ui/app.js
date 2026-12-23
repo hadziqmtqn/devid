@@ -2317,7 +2317,7 @@ function logSources(d) {
     const web = /^(nginx|caddy|apache)-(\w+)\.log$/.exec(name);
     if (web && take(name)) groups[1].items.push({ name, label: (SERVERS[web[1]]?.label || web[1]) + ' · ' + (web[2] === 'error' ? 'errors' : web[2]),
       on: st.server === web[1] && st.server_status === 'running' });
-    const php = /^php(\d)(\d+)-fpm\.log$/.exec(name);
+    const php = /^php(\d)(\d+)-(?:fpm|cgi)\.log$/.exec(name);
     if (php && take(name)) {
       const version = php[1] + '.' + php[2];
       groups[2].items.unshift({ name, label: 'PHP ' + version + ' · ' + OS.fpm, on: st.php.some((p) => p.version === version && p.status === 'running') });
@@ -2343,7 +2343,7 @@ function logSources(d) {
 function logsPage(d) {
   const L = S.log;
   if (!d.logs.includes(L.name)) {
-    const php = 'php' + (S.status.default_php || '').replace('.', '') + '-fpm.log';
+    const php = OS.fpm.replace('php', 'php' + (S.status.default_php || '').replace('.', '')) + '.log';
     pickLog(d.logs.includes(php) ? php : d.logs[0] || null, false);
   }
   if (!L.name) return [card(h('div.dv-empty.dv-sub', {}, 'No log files yet.'))];

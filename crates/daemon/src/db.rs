@@ -650,6 +650,21 @@ fn run_file(paths: &Paths, stem: &str, ext: &str) -> PathBuf {
     paths.run_dir().join(format!("{stem}-{}-{n}.{ext}", std::process::id()))
 }
 
+/// Deletes the `run_file`s an earlier daemon left when it ended during a client run, as at a shutdown
+/// of Windows: they hold Devid's own passwords. For the daemon's start, once it has the socket.
+pub fn remove_run_files(paths: &Paths) {
+    for entry in fs::read_dir(paths.run_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = |stem: &str, ext: &str| {
+            let n = name.strip_prefix(stem).and_then(|n| n.strip_suffix(ext));
+            n.is_some_and(|n| n.split('-').count() == 2 && n.chars().all(|c| c.is_ascii_digit() || c == '-'))
+        };
+        if ours("mongosh-", ".js") || ours("mysql-devid-", ".cnf") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Run a mongosh script against the server on `port` and return what it printed; the script,
 /// credentials included, goes in through a file only the user can read rather than the command line.
 fn mongo_script(paths: &Paths, port: u16, js: &str) -> io::Result<String> {
@@ -1349,6 +1364,22 @@ mod tests {
             slash(client_bin(&p, Engine::Postgresql, "18", "psql")),
             format!("/h/.devid/db/postgresql-18/bin/{}", exe("psql"))
         );
+    }
+
+    #[test]
+    fn the_start_removes_client_files_of_an_earlier_daemon() {
+        let home = std::env::temp_dir().join(format!("devid-db-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let p = Paths { home: home.clone() };
+        fs::create_dir_all(p.run_dir()).unwrap();
+        let left = [run_file(&p, "mongosh", "js"), run_file(&p, "mysql-devid", "cnf")];
+        let kept = ["devid.sock", "mysql.pid", "mongosh-notes.js", "mysql-devid-1.cnf"].map(|n| p.run_dir().join(n));
+        for file in left.iter().chain(&kept) {
+            fs::write(file, "x").unwrap();
+        }
+        remove_run_files(&p);
+        assert!(left.iter().all(|f| !f.exists()) && kept.iter().all(|f| f.exists()));
+        fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
