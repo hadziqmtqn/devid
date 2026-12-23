@@ -24,6 +24,12 @@ pub const OPEN_COMMAND: &str = "open";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["pbcopy"]];
 /// Homebrew's folders, where Share finds `cloudflared` (D-037).
 pub const CLOUDFLARED_DIRS: &[&str] = &["/usr/local/bin", "/opt/homebrew/bin"];
+/// What runs PHP, and what brings ports 80/443 to the web server, as messages name them.
+pub const FPM: &str = "php-fpm";
+pub const REDIRECT: Option<&str> = Some("pf");
+/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
+pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
 pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM, Parallels \
      Desktop or Internet Sharing); run `devid helper install`";

@@ -55,7 +55,7 @@ const TOOLS: &[Tool] = &[
         name: "php_versions",
         title: "PHP versions",
         description: "The PHP versions Devid has installed, which one is the default, whether \
-            each one's php-fpm runs, and whether Xdebug and PCOV are on.",
+            each one runs, and whether Xdebug and PCOV are on.",
         input: no_input,
     },
     Tool {
@@ -171,7 +171,7 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
             name: "php_extension",
             title: "Xdebug or PCOV",
             description: "Turn Xdebug or PCOV on or off for one PHP version (default: the PHP of \
-                this project's site). That version's php-fpm restarts.",
+                this project's site). That version restarts.",
             input: php_extension_input,
         },
         destructive: false,

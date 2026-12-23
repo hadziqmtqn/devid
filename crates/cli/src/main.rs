@@ -53,6 +53,7 @@ mod tui;
 use clap::{Parser, Subcommand};
 use devid_daemon::{
     paths::Paths,
+    platform::FPM,
     protocol::{Request, request},
     server,
 };
@@ -908,7 +909,9 @@ fn shell_path(paths: &Paths, state: Option<&str>) -> Result<(), String> {
                 (true, true) => println!("Devid's commands are already on PATH ({})", files(&rcs)),
                 (true, false) => {
                     println!("put {} first on PATH in {}", install::bin_dir(paths).display(), files(&changed));
-                    println!("open a new terminal (or run `exec $SHELL`) to use: {}", install::commands().join(", "));
+                    // Windows' shells cannot read a changed PATH again.
+                    let reload = if cfg!(windows) { "" } else { " (or run `exec $SHELL`)" };
+                    println!("open a new terminal{reload} to use: {}", install::commands().join(", "));
                 }
                 (false, true) => println!("Devid's PATH line is not in {}", files(&rcs)),
                 (false, false) => {
@@ -1743,7 +1746,8 @@ fn print_templates(list: &serde_json::Value) {
             println!("  {:<12} {:<14} ! {}", "", "", s(limit));
         }
     }
-    println!("The Node.js templates use your own Node (nvm's default) and npm.");
+    let from = if cfg!(windows) { "from your PATH" } else { "nvm's default" };
+    println!("The Node.js templates use your own Node ({from}) and npm.");
 }
 
 struct NewArgs {
@@ -1889,7 +1893,7 @@ pub fn ext_progress_text(p: &serde_json::Value) -> String {
     match p["phase"].as_str() {
         Some("downloading") => format!("installing {i}/{n} {}… {pct}%", s(&p["name"])),
         Some("checking") => format!("checking {i}/{n} {}… {pct}%", s(&p["name"])),
-        Some("restarting") => format!("restarting php-fpm {}… {pct}%", s(&p["version"])),
+        Some("restarting") => format!("restarting {FPM} {}… {pct}%", s(&p["version"])),
         _ => format!("starting… {pct}%"),
     }
 }
@@ -1913,7 +1917,7 @@ pub fn ext_install_summary(reply: &serde_json::Value) -> (String, bool) {
         parts.push(format!("installed {}", ok.join(", ")));
     }
     if reply["restarted"] == true {
-        parts.push(format!("php-fpm {} restarted", reply["version"].as_str().unwrap_or("?")));
+        parts.push(format!("{FPM} {} restarted", reply["version"].as_str().unwrap_or("?")));
     }
     if !failed.is_empty() {
         parts.push(format!("failed: {}", failed.join(", ")));
@@ -1988,7 +1992,7 @@ fn php_ext(
         }
         ["remove", version, name] => {
             send(Request::PhpExtRemove { version: version.to_string(), name: name.to_string() })
-                .map(|_| println!("{name} removed from PHP {version} (php-fpm restarted)"))
+                .map(|_| println!("{name} removed from PHP {version} ({FPM} restarted)"))
         }
         ["list", version] => send(Request::PhpExtList { version: version.to_string() }).map(|v| {
             let names = |l: &serde_json::Value| -> Vec<String> {
@@ -2018,7 +2022,7 @@ fn php_ext(
         }),
         [version, ext, state @ ("on" | "off")] => {
             send(Request::PhpExt { version: version.to_string(), ext: ext.to_string(), enabled: *state == "on" })
-                .map(|_| println!("{ext} {state} for PHP {version} (php-fpm restarted)"))
+                .map(|_| println!("{ext} {state} for PHP {version} ({FPM} restarted)"))
         }
         _ => Err("usage: devid php ext <ver> xdebug|pcov on|off, or devid php ext available|list <ver>, \
                   or devid php ext install <ver> <name>..., or devid php ext remove <ver> <name>"

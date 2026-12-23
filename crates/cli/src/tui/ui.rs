@@ -4,6 +4,7 @@
 use super::app::{
     AccountsView, App, ExtView, Focus, InputFor, Mode, NewField, NewView, Page, PickFor, Secret, human_size,
 };
+use devid_daemon::{paths::user_home, platform};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -49,8 +50,9 @@ fn state(app: &App, status: &str) -> Span<'static> {
 }
 
 fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+    let home = user_home().display().to_string();
+    match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
         _ => path.to_string(),
     }
 }
@@ -79,7 +81,8 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             spans.push(state(app, s(&st["server_status"])));
             // D-047: right after the server, so a narrow terminal does not cut it off.
             if st["standard_ports_ok"] == false {
-                spans.push(Span::styled(" ✗ 80/443 not redirected", bad(app)));
+                let what = if platform::REDIRECT.is_some() { "not redirected" } else { "do not answer" };
+                spans.push(Span::styled(format!(" ✗ 80/443 {what}"), bad(app)));
             }
             spans.push(Span::raw(format!(
                 "  ·  PHP {} default  ·  {} sites  ·  v{}",
@@ -125,7 +128,10 @@ fn draw_page(frame: &mut Frame, app: &App, area: Rect) {
             let text = vec![
                 Line::styled("The Devid daemon is not running.", bad(app)),
                 Line::raw(""),
-                Line::raw("Start it with:  devid setup        (installs and starts the LaunchAgent)"),
+                Line::raw(format!(
+                    "Start it with:  devid setup        (installs and starts the {})",
+                    platform::SERVICE
+                )),
                 Line::raw("or run once:    devid daemon run"),
                 Line::raw(""),
                 Line::styled(format!("({e})"), Style::default().add_modifier(Modifier::DIM)),
@@ -240,7 +246,7 @@ fn draw_php(frame: &mut Frame, app: &App, _status: &Value, area: Rect) {
         ],
     )
     .header(
-        Row::new(["Version", "php-fpm", "", "Extensions", ""]).style(Style::default().add_modifier(Modifier::BOLD)),
+        Row::new(["Version", platform::FPM, "", "Extensions", ""]).style(Style::default().add_modifier(Modifier::BOLD)),
     );
     frame.render_widget(table, area);
 }
@@ -269,8 +275,8 @@ fn draw_server(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
             status["https_port"],
             if status["standard_ports_ok"] == false {
                 format!("; ✗ 80/443 do not reach it: {}", crate::setup::REDIRECT_FIX)
-            } else if status["standard_ports"] == true {
-                "; reached on 80/443 through the pf redirect".to_string()
+            } else if let Some(redirect) = platform::REDIRECT.filter(|_| status["standard_ports"] == true) {
+                format!("; reached on 80/443 through the {redirect} redirect")
             } else {
                 String::new()
             }

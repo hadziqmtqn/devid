@@ -3,6 +3,7 @@
 
 use devid_daemon::{
     newproject::{self, TEMPLATES},
+    platform::FPM,
     protocol::Request,
     sites,
 };
@@ -809,8 +810,8 @@ impl App {
         items.push(('e', "Extensions… (install from the catalog)".to_string()));
         items.push(('x', format!("Turn Xdebug {}", if on("xdebug") { "off" } else { "on" })));
         items.push(('c', format!("Turn pcov {}", if on("pcov") { "off" } else { "on" })));
-        items.push(('i', "Edit php.ini (restarts php-fpm after)".to_string()));
-        items.push(('r', "Restart php-fpm".to_string()));
+        items.push(('i', format!("Edit php.ini (restarts {FPM} after)")));
+        items.push(('r', format!("Restart {FPM}")));
         items
     }
 
@@ -1025,7 +1026,7 @@ impl App {
                         ExtChange::Install(names) => Effect::ExtInstall { version, names },
                         ExtChange::Remove(name) => Effect::Daemon {
                             request: Request::PhpExtRemove { version: version.clone(), name: name.clone() },
-                            done: format!("{name} removed from PHP {version} (php-fpm restarted)"),
+                            done: format!("{name} removed from PHP {version} ({FPM} restarted)"),
                         },
                     })
                 }
@@ -1093,7 +1094,7 @@ impl App {
             }
             KeyCode::Char('S') if self.page == Page::Server => {
                 self.mode = Mode::Confirm {
-                    question: "Stop the web server and every php-fpm? Sites are down until you start them.".into(),
+                    question: format!("Stop the web server and every {FPM}? Sites are down until you start them."),
                     request: Box::new(Request::StopAll),
                     done: "stopped all services".into(),
                 };
@@ -1470,7 +1471,7 @@ impl App {
                 let list: Vec<String> = picked.iter().map(|r| format!("{} {}", r.name, r.version)).collect();
                 let size = human_size(picked.iter().map(|r| r.size).sum());
                 let question = format!(
-                    "Install {} for PHP {}? About {size} from Devid's releases (sha256-checked); php-fpm {} restarts once, so its sites pause for a second or two.",
+                    "Install {} for PHP {}? About {size} from Devid's releases (sha256-checked); {FPM} {} restarts once, so its sites pause for a second or two.",
                     list.join(", "),
                     v.version,
                     v.version
@@ -1485,7 +1486,7 @@ impl App {
                 match &row.installed {
                     Some(have) => {
                         let question = format!(
-                            "Remove {} {have} from PHP {}? php-fpm {} restarts; code that uses it stops working.",
+                            "Remove {} {have} from PHP {}? {FPM} {} restarts; code that uses it stops working.",
                             row.name, v.version, v.version
                         );
                         let version = v.version.clone();
