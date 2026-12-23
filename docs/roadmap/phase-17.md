@@ -327,7 +327,7 @@ On GitHub's Windows runners (Windows Server 2025), except where a question names
 - **Web servers and Mailpit from the release:** `devid server install nginx` failed with "The system cannot find the file specified": the archive holds `nginx.exe` and Devid looked for `nginx`. Caddy and Mailpit had the same fault, and Mailpit's version line names `mailpit.exe`. CI's Windows jobs install with `--from`, so they never saw it. Fixed in PR #203; with it, a site served `https://hello.test/` through Windows' own curl.exe, with the CA trusted and no `-k`.
 - **The nginx worker** gets a `conhost.exe` without a window, about 7 MB.
 - **While the daemon is down,** `devid status` seemed to print nothing and exit 1 (the check script hid its output; it does say so), and `devid doctor` suggests `devid helper install` for `.test`, when the daemon is the cause.
-- **`devid --help`** still says "Local PHP development for macOS" (W6).
+- **`devid --help`** still says "Local PHP development for macOS" (fixed in W6).
 
 ### The start at a login (2026-12-17)
 
@@ -405,7 +405,7 @@ The Intel Mac's VMs were too slow for Windows Server 2025, so the owner rented a
 - **Pull requests:** #204 (a logon task per user), #205 (the clean stop at sign-out and shutdown), #206 (the doctor and a stopped daemon), #207 (`install.ps1` and the Windows build in `release.yml`), #208 (self-update), #210 (`devid update`), #212 (Mail, databases and `devid new` in `windows-e2e`), #213 (PostgreSQL with a restricted token), #214 (the start's timing), #215 (the web server's ready port), #216 (the stand-in's pid), #217 (on demand in `windows-e2e`), #218 (the daemon ends before its databases), #219 (no console windows, logged stops, MongoDB) and #220 (D-068); devid-binaries#31 (the Visual C++ runtime beside the programs). #218, #219 and #220 were merged in that order with merge commits; the conflicts between them kept #218's console per service (`Spec::console`) and #219's logging of a failed stop.
 - **Done when:** the release workflow's dry run 49117156430 (2026-12-13, main 6e1ba97) built macOS (arm64, x86_64), Linux and Windows and passed their smoke tests. Since then every pull request's CI has built the release `devid.exe` (`windows-release`) and run `windows-e2e`, `windows-setup` and the other platforms' end to end tests; #220's merge (03a1b85) passed all of them.
 - **Not checked:** the three last pull requests together on a real Windows PC. The VPS ran #219's and #220's builds one at a time; the rc of 0.25.0 runs the combined build on the VM (W6).
-- **Still open:** the owner's calls under "What this changes" (signing, one Devid user per PC), and `devid --help`'s macOS wording (W6).
+- **Still open:** the owner's calls under "What this changes" (signing, one Devid user per PC). `devid --help`'s macOS wording was fixed in W6.
 
 ## W5 in steps (2026-12-20)
 
@@ -462,6 +462,18 @@ W5 brings the desktop app to Windows. Before it, `crates/gui` had never been bui
   - **Found:** Codex's installer puts its folder before Devid's in the user's PATH, and `devid doctor` then said that Devid's was missing. Another folder may now come first, unless it holds one of Devid's commands, such as `php.exe`.
   - **Not checked:** the app's AI Agents page with the agents installed.
 - **Left:** memory after the window closes, the AI Agents page with the agents installed, and Windows 11's own parts (Smart App Control, the Home edition), which a server does not have.
+
+## W6: what writing the guide found (2026-12-23)
+
+Going through every page of the guide against the Windows code turned up places that still behaved or read as on macOS. Fixed:
+
+- **The app joined and compared paths with `/`,** while the daemon's paths have `\` there. New project sent `C:\Users\me\Sites/shop`; "Copy path" on the Logs page answered "no log named …"; a parked folder counted 0 sites inside it; the Document root showed as a full path; the data folder's lines mixed both separators. `app.js` now uses one `SEP`, and `api.rs` compares file names.
+- **"~/Sites, made and parked"** in New project kept the `\\?\` that `fs::canonicalize` puts before a drive path, which cmd.exe refuses as its folder. It goes through `paths::canonical` now, as every other path does.
+- **The TUI's Open in Terminal** still answered "comes to Windows in Phase 17 W5". It opens Windows Terminal, else PowerShell 7, else Windows PowerShell, each in a window of its own.
+- **The TUI said "failed (exit code: 1)" after it opened a site:** Explorer exits with 1 when it opened the URL (checked on the VPS). On Windows only a failed start counts now.
+- **`devid park ~\Projects`** in Command Prompt or Windows PowerShell, which leave `~` to the program, looked for a folder named `~`. The CLI expands it on Windows, as the TUI did.
+- **Share** looked for `cloudflared` in Homebrew's folders and named them in its error. On Windows it looks in the folders of Cloudflare's 64-bit and 32-bit installers, then `~\.local\bin`, `~\bin` and PATH.
+- **`devid --help`** no longer says "for macOS", "LaunchAgent" or "your password"; the TUI's uninstall question names UAC.
 
 ## W3 in steps (2026-12-01)
 

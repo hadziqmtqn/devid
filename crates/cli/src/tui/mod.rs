@@ -111,14 +111,19 @@ fn open_terminal(path: &str) -> (String, bool) {
     (format!("opened a terminal in {path}"), false)
 }
 
+/// Opens `url` in the default browser. Explorer exits with 1 after it opened one, so on Windows only
+/// a failed start is a failure.
+fn open_url(url: &str) -> (String, bool) {
+    use std::process::{Command, Stdio};
+    match Command::new(platform::OPEN_COMMAND).arg(url).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        Ok(s) if !s.success() && !cfg!(windows) => (format!("failed ({s})"), true),
+        Ok(_) => (format!("opened {url}"), false),
+        Err(e) => (e.to_string(), true),
+    }
+}
+
 /// Carry out an effect; the result becomes the message line.
 fn perform(effect: Effect, paths: &Paths) -> (String, bool) {
-    use std::process::{Command, Stdio};
-    let run = |cmd: &mut Command, done: String| match cmd.stdout(Stdio::null()).stderr(Stdio::null()).status() {
-        Ok(s) if s.success() => (done, false),
-        Ok(s) => (format!("failed ({s})"), true),
-        Err(e) => (e.to_string(), true),
-    };
     match effect {
         Effect::Daemon { request: req, done } => match request(paths, &req) {
             // A start that went through but will likely fail (a busy dev server port) says why.
@@ -128,7 +133,7 @@ fn perform(effect: Effect, paths: &Paths) -> (String, bool) {
             },
             Err(e) => (e, true),
         },
-        Effect::OpenUrl(url) => run(Command::new(platform::OPEN_COMMAND).arg(&url), format!("opened {url}")),
+        Effect::OpenUrl(url) => open_url(&url),
         Effect::OpenTerminal(path) => open_terminal(&path),
         Effect::Update { check } => match request(paths, &Request::Update { check }) {
             Ok(v) => {

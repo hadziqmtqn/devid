@@ -22,6 +22,8 @@ pub const ELEVATE_WITH: &str = "sudo";
 pub const SYSTEM_SETUP: &str = "system setup (.test DNS, ports 80/443, CA trust)";
 pub const OPEN_COMMAND: &str = "open";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["pbcopy"]];
+/// Homebrew's folders, where Share finds `cloudflared` (D-037).
+pub const CLOUDFLARED_DIRS: &[&str] = &["/usr/local/bin", "/opt/homebrew/bin"];
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
 pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM, Parallels \
      Desktop or Internet Sharing); run `devid helper install`";

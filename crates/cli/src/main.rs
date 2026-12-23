@@ -63,7 +63,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "devid", version, about = "Local PHP development for macOS")]
+#[command(name = "devid", version, about = "Local PHP and Node.js development: every project at https://<name>.test")]
 struct Cli {
     /// Without a command, `devid` opens the TUI (in a terminal).
     #[command(subcommand)]
@@ -90,7 +90,7 @@ enum Command {
         #[command(subcommand)]
         action: PhpAction,
     },
-    /// Install Devid for this user: binary, PATH, LaunchAgent, composer, the system setup, then PHP and a web server
+    /// Install Devid for this user: binary, PATH, background service, composer, the system setup, then PHP and a web server
     Setup {
         /// Only print what would change
         #[arg(long)]
@@ -107,7 +107,8 @@ enum Command {
         /// Do not install a web server
         #[arg(long, conflicts_with = "server")]
         no_server: bool,
-        /// Never ask for a password; a system setup step that needs sudo is skipped and reported
+        /// Never ask for an administrator (sudo, or UAC on Windows); a system setup step that needs one is
+        /// skipped and reported
         #[arg(long)]
         no_sudo: bool,
         /// Also install the Devid desktop app (macOS: ~/Applications; Windows: your programs and the
@@ -128,7 +129,7 @@ enum Command {
         #[arg(long, requires = "purge")]
         delete_databases: bool,
     },
-    /// One-time system setup that needs your password (.test DNS, ports 80/443, CA trust)
+    /// One-time system setup that needs an administrator (.test DNS, ports 80/443, CA trust)
     Helper {
         #[command(subcommand)]
         action: HelperAction,
@@ -157,7 +158,8 @@ enum Command {
         /// Only show whether a newer devid exists
         #[arg(long)]
         check: bool,
-        /// Never ask for a password; a system setup step that needs sudo is skipped and reported
+        /// Never ask for an administrator (sudo, or UAC on Windows); a system setup step that needs one is
+        /// skipped and reported
         #[arg(long)]
         no_sudo: bool,
     },
@@ -523,7 +525,7 @@ enum AppAction {
 
 #[derive(Subcommand)]
 enum HelperAction {
-    /// Set up .test DNS, ports 80/443 and CA trust (asks for your password once)
+    /// Set up .test DNS, ports 80/443 and CA trust (asks for an administrator once: sudo, or UAC on Windows)
     Install {
         /// Only print what would change
         #[arg(long)]
@@ -596,7 +598,7 @@ enum PhpAction {
 
 #[derive(Subcommand)]
 enum DaemonAction {
-    /// Run the daemon in the foreground (used by the LaunchAgent)
+    /// Run the daemon in the foreground (used by the background service)
     Run,
     /// Ask the running daemon to stop
     Stop,
@@ -636,9 +638,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// `~/x` -> the user's home and `/x` (`~\x` too on Windows); the daemon needs absolute paths (it
+/// also checks they exist).
+pub fn expand_tilde(path: &str) -> String {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\')) => {
+            format!("{}{rest}", devid_daemon::paths::user_home().display())
+        }
+        _ => path.to_string(),
+    }
+}
+
 /// Absolute form of `path` (default: the current folder); the daemon has a different cwd.
 fn abs(path: Option<PathBuf>) -> Result<String, String> {
-    let path = path.unwrap_or_else(|| PathBuf::from("."));
+    let mut path = path.unwrap_or_else(|| PathBuf::from("."));
+    // Command Prompt and Windows PowerShell pass `~\Projects` on as it is; other shells expand it.
+    if cfg!(windows) {
+        path = path.to_str().map(expand_tilde).map_or(path, PathBuf::from);
+    }
     let abs = std::path::absolute(&path).map_err(|e| e.to_string())?;
     // Resolve `.`/`..` and symlinks when the folder exists, so links match the real path.
     Ok(devid_daemon::paths::canonical(&abs).unwrap_or(abs).display().to_string())
@@ -2166,5 +2183,27 @@ fn elevate(paths: &Paths, mut args: Vec<std::ffi::OsString>) -> Result<(), Strin
              blocked devid.exe (Smart App Control), or the step could not reach this terminal"
         )),
         _ => Err(format!("helper failed (exit code {code})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tilde() {
+        let home = devid_daemon::paths::user_home().display().to_string();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/a"), format!("{home}/a"));
+        assert_eq!(expand_tilde("~other/a"), "~other/a");
+        assert_eq!(expand_tilde("/abs"), "/abs");
+    }
+
+    /// `devid park ~/Projects` in a shell that leaves `~` to the program, as Windows' own do.
+    #[test]
+    fn windows_paths_may_start_with_a_tilde() {
+        let folder = devid_daemon::paths::user_home().join("devid-no-such-folder");
+        let typed = abs(Some("~/devid-no-such-folder".into())).unwrap();
+        assert_eq!(typed == folder.display().to_string(), cfg!(windows), "{typed}");
     }
 }

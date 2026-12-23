@@ -20,6 +20,10 @@ const OS = WIN ? {
   notify: 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.',
   notifyOn: 'Notifications are on; if macOS asks, choose Options, then Allow',
 };
+// The daemon's paths separate folders with \ on Windows, so paths made or compared here do too.
+const SEP = WIN ? '\\' : '/';
+const inFolder = (path, folder) => path.startsWith(folder + SEP);
+const fileName = (path) => path.split(SEP).pop();
 const SUPPORTED_PHP = ['8.3', '8.4', '8.5', '8.6']; // php::SUPPORTED (D-009, D-062)
 const SERVERS = {
   nginx: { label: 'nginx', hint: 'Fast and familiar if you come from Valet or Forge.', recommended: true },
@@ -388,7 +392,7 @@ const PAGES = {
   mail: { title: 'Mail', heading: () => (S.mailSettings && S.status?.mail?.state === 'running' ? 'Mail settings' : 'Mail'), sub: mailSub,
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
   databases: { title: 'Databases', sub: () => 'MySQL, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
-  logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + '/log.', load: loadLogs, render: logsPage },
+  logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + SEP + 'log.', load: loadLogs, render: logsPage },
   agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage },
   settings: { title: 'Settings', sub: () => 'Preferences for Devid on ' + OS.here + '.', load: async () => ({}), render: settingsPage },
 };
@@ -627,7 +631,7 @@ function npSync(np) {
   const parent = np.folder === 'other' ? np.other : np.folder === 'sites' ? '~/Sites' : np.folder;
   const hint = $('np-name-h'), input = $('np-name'), create = $('np-create');
   if (hint) {
-    hint.textContent = np.name && issue ? issue : 'https://' + (np.name || 'name') + '.' + (S.status?.tld || 'test') + ' · ' + parent + '/' + (np.name || 'name');
+    hint.textContent = np.name && issue ? issue : 'https://' + (np.name || 'name') + '.' + (S.status?.tld || 'test') + ' · ' + parent + SEP + (np.name || 'name');
     hint.className = 'np-hint' + (np.name && issue ? ' is-err' : '');
   }
   if (input) input.setAttribute('aria-invalid', String(!!(np.name && issue)));
@@ -777,7 +781,7 @@ async function npCreate(np) {
       parent = await invoke('sites_folder');
       await daemon({ cmd: 'park', path: parent });
     }
-    np.path = parent + '/' + np.name;
+    np.path = parent + SEP + np.name;
     np.reply = await daemon({ cmd: 'new_project', template: np.tpl, name: np.name, path: np.path, php: np.php || null,
       db: np.db && np.db !== t.dbs[0] ? np.db : null, kit: np.kit || null,
       multisite: np.tpl === 'wordpress' && np.multisite ? np.multisite : null });
@@ -812,7 +816,7 @@ async function npPoll(np) {
         if ((s.state === 'done' || s.state === 'failed') && !t.end) t.end = now;
       }
       np.steps = p.steps;
-      np.logName = (p.log || '').split('/').pop();
+      np.logName = fileName(p.log || '');
     }
     if (np.logName) {
       const r = await daemon({ cmd: 'log_read', name: np.logName, offset: null });
@@ -924,7 +928,7 @@ function sitesPage(d) {
   const st = S.status;
   const installed = st.php.map((p) => p.version);
   const ignored = d.ignored || [];
-  const inside = (list, folder) => list.filter((x) => !x.linked && x.path.startsWith(folder + '/')).length;
+  const inside = (list, folder) => list.filter((x) => !x.linked && inFolder(x.path, folder)).length;
   const out = [];
   if (st.server_status === 'stopped')
     out.push(h('div.dv-banner.warn', { role: 'status' }, h('span.dv-dot.warn'),
@@ -1013,7 +1017,7 @@ function siteRow(s, installed, parked) {
           if (await ask('Unlink ' + host + '?', 'The folder itself is not touched.', 'Unlink', true))
             act('Unlinking…', () => daemon({ cmd: 'unlink', name: s.name }), 'Unlinked ' + s.name);
         } } : { label: 'Remove site…', danger: true, run: async () => {
-          const folder = parked.find((f) => s.path.startsWith(f + '/')) || '';
+          const folder = parked.find((f) => inFolder(s.path, f)) || '';
           if (await ask('Remove ' + host + '?', 'Devid stops serving it and ignores ' + s.path + ' inside ' + folder + '; the folder itself is not touched.', 'Remove', true))
             act('Removing…', () => daemon({ cmd: 'ignore', site: s.name }), (r) => 'Removed ' + host + '; find it under Removed to serve it again');
         } },
@@ -1134,7 +1138,7 @@ async function turnOnMail() {
 }
 
 async function clearMail(m) {
-  if (await ask('Delete all ' + plural(m.total, 'message') + '?', 'They are deleted from ' + S.status.home + '/mail. This can\'t be undone.', 'Delete', true))
+  if (await ask('Delete all ' + plural(m.total, 'message') + '?', 'They are deleted from ' + S.status.home + SEP + 'mail. This can\'t be undone.', 'Delete', true))
     act('Deleting…', () => daemon({ cmd: 'mail_clear' }), () => {
       Object.assign(S.inbox, { cur: null, msg: null, extra: null, stay: null });
       return 'Deleted all mail';
@@ -1384,7 +1388,7 @@ async function deleteMail(id) {
 }
 
 const saveAttachment = (id, a) => daemon({ cmd: 'mail_save', id, part: a.part })
-  .then((r) => toast('Saved ' + r.path.split('/').pop() + ' to Downloads'), (e) => toast(String(e), true));
+  .then((r) => toast('Saved ' + fileName(r.path) + ' to Downloads'), (e) => toast(String(e), true));
 
 function listKey(e) {
   const I = S.inbox;
@@ -1455,7 +1459,7 @@ function mailSetup(m) {
       switchRow('sw-mail-notify', 'Notify on new mail', OS.notify, m.notify,
         (on) => mailSet(on ? 'Turning on…' : 'Turning off…', { notify: on }, on ? OS.notifyOn : 'No notifications for new mail'))),
     h('h2.dv-h2', {}, 'Storage'),
-    card(row(text('Mail folder', h('span.dv-mono', {}, st.home + '/mail')), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: st.home + '/mail' })))),
+    card(row(text('Mail folder', h('span.dv-mono', {}, st.home + SEP + 'mail')), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: st.home + SEP + 'mail' })))),
   ];
 }
 
@@ -1475,7 +1479,7 @@ function mailOff(m) {
         h('div.up-meta', {}, h('span', {}, dl.size ? humanSize(dl.got) + ' of ' + humanSize(dl.size) : 'Starting…'), h('span', {}, dl.size ? pct + '%' : '')))
       : [h('div.ml-cta', {}, busyBtn('mail-on', 'Turn on Mail', turnOnMail, 'primary')),
         h('div.dv-sub.ml-fine', {}, m.installed
-          ? 'Mailpit ' + (m.version || '') + ' is installed. The mail it caught is still in ' + S.status.home + '/mail.'
+          ? 'Mailpit ' + (m.version || '') + ' is installed. The mail it caught is still in ' + S.status.home + SEP + 'mail.'
           : 'Downloads Mailpit (about 11 MB, MIT license) from Devid\'s releases.')]);
 }
 
@@ -1662,7 +1666,7 @@ function dbServer(d, data) {
       d.error ? row(h('div.dv-grow.dv-error', { role: 'alert' }, d.error)) : null),
     d.state === 'running' ? dbAccounts(d, data)
       : h('div.db-off.dv-sub', {}, e.label + ' ' + (DB_IDLE[d.state] || 'is off') + '. Its data and accounts stay in ',
-        h('span.dv-mono', {}, d.data || S.status.home + '/data'), '.'),
+        h('span.dv-mono', {}, d.data || S.status.home + SEP + 'data'), '.'),
     h('h2.dv-h2', {}, 'Settings'),
     card(dbPortRow(d), dbSeriesRow(d, data.avail)),
     h('h2.dv-h2', {}, 'Storage'),
@@ -1748,7 +1752,7 @@ function dbSeriesRow(d, avail) {
 async function switchDbSeries(d, to) {
   const e = DB_ENGINES[d.engine];
   const fetch = (d.installed || []).includes(to) ? '' : ', downloaded first';
-  const old = d.series ? ' ' + d.series + '\'s data stays in ' + (d.data || S.status.home + '/data') + '.' : '';
+  const old = d.series ? ' ' + d.series + '\'s data stays in ' + (d.data || S.status.home + SEP + 'data') + '.' : '';
   if (await ask('Run ' + e.label + ' ' + to + ' instead?', e.label + ' ' + to + ' starts with data of its own' + fetch + '.' + old, 'Use ' + to))
     startDb(d.engine, to);
 }
@@ -1936,7 +1940,7 @@ function siteDetail(s) {
   const host = siteHost(s);
   const site = { site: s.name, cwd: '/' };
   const set = (fields, done) => act('Saving…', () => daemon({ cmd: 'app_set', ...site, ...fields }), done);
-  const rel = s.docroot === s.path ? '.' : s.docroot.startsWith(s.path + '/') ? s.docroot.slice(s.path.length + 1) : s.docroot;
+  const rel = s.docroot === s.path ? '.' : inFolder(s.docroot, s.path) ? s.docroot.slice(s.path.length + 1) : s.docroot;
   const typeSet = !!s.app?.preset;
   const installed = st.php.map((p) => p.version);
   const versions = installed.includes(s.php) ? installed : [...installed, s.php];
@@ -2017,7 +2021,7 @@ function siteDetail(s) {
     card(cmds.length ? [...cmds.map((c) => commandRow(c, req, s.on_demand, host)), viteNote(s)] : h('div.dv-empty', {}, h('div.dv-strong', {}, 'No commands yet'),
       h('div.dv-sub', {}, 'Add the commands you run in ' + OS.term + ' for this project, such as a dev server or a queue worker.'))),
     panel && h('div.dv-logbar', {}, h('span.dv-strong', {}, 'Log'),
-      h('span.dv-sub.dv-mono.dv-grow.dv-ellipsis', {}, (st.home || '~/.devid') + '/log/' + panel.log),
+      h('span.dv-sub.dv-mono.dv-grow.dv-ellipsis', {}, [st.home || '~/.devid', 'log', panel.log].join(SEP)),
       btn('Hide', () => { S.logPanel = null; renderPage(); }, 'ghost')),
     box,
     ...(s.mode === 'proxy' ? [
@@ -2342,7 +2346,7 @@ function logsPage(d) {
   const src = logSources(d);
   const cur = [...src.groups, ...src.sites].flatMap((g) => g.items).find((x) => x.name === L.name) || { name: L.name, label: L.name };
   const title = cur.site ? cur.site + ' · ' + cur.label : cur.label;
-  const path = (S.status.home || '~/.devid') + '/log/' + L.name;
+  const path = [S.status.home || '~/.devid', 'log', L.name].join(SEP);
   const box = h('div.dv-log.lg-log', { id: 'logbox', role: 'log', tabindex: '0', 'aria-label': title, onscroll: (e) => {
     const el = e.currentTarget;
     if (!el.isConnected) return; // a redraw replaced it; all its sizes read 0

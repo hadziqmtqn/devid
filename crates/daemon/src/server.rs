@@ -1637,9 +1637,10 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             let (site, dir, _) = site_commands(state, site, &cwd)?;
             let bin = cloudflared().ok_or_else(|| {
                 format!(
-                    "cloudflared is not in {CLOUDFLARED_PLACES}. Get it from \
+                    "cloudflared is not in {}, ~/.local/bin, ~/bin or the daemon's PATH. Get it from \
                      https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ \
-                     and put it in one of those folders (Devid uses an existing one and does not download it)."
+                     and put it in one of those folders (Devid uses an existing one and does not download it).",
+                    crate::platform::CLOUDFLARED_DIRS.join(", ")
                 )
             })?;
             let config = state.config.lock().unwrap().clone();
@@ -1794,19 +1795,15 @@ fn cloudflared() -> Option<PathBuf> {
     cloudflared_dirs(&crate::paths::user_home(), &path).into_iter().map(|d| d.join(&name)).find(|p| p.is_file())
 }
 
-/// Where `cloudflared` is looked for, in order: Homebrew's folders; the user's own bin folders,
-/// where an install without Homebrew puts it (the official macOS download is a bare binary); then
-/// the daemon's PATH. Under launchd that PATH holds only the system folders, so a cloudflared that
-/// a terminal finds in ~/.local/bin was missed before.
+/// Where `cloudflared` is looked for, in order: where its installer puts it (Homebrew's folders, or
+/// on Windows its MSI's); the user's own bin folders, for a bare binary such as the official macOS
+/// download; then the daemon's PATH. Under launchd that PATH holds only the system folders, so a
+/// cloudflared that a terminal finds in ~/.local/bin was missed before; on Windows a running daemon
+/// does not see what an installer adds to PATH.
 fn cloudflared_dirs(home: &Path, path: &std::ffi::OsStr) -> Vec<PathBuf> {
-    [PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin"), home.join(".local/bin"), home.join("bin")]
-        .into_iter()
-        .chain(std::env::split_paths(path))
-        .collect()
+    let installers = crate::platform::CLOUDFLARED_DIRS.iter().map(PathBuf::from);
+    installers.chain([home.join(".local/bin"), home.join("bin")]).chain(std::env::split_paths(path)).collect()
 }
-
-/// Where Share looked, for its error when cloudflared is missing.
-const CLOUDFLARED_PLACES: &str = "/usr/local/bin, /opt/homebrew/bin, ~/.local/bin, ~/bin or the daemon's PATH";
 
 /// A proxy site's dev server port held by a program Devid did not start (none of the site's
 /// commands runs): a dev server on that port would only fail with EADDRINUSE in its log, so the
@@ -2968,19 +2965,15 @@ fn check_updates(state: &State) {
 
 #[cfg(test)]
 mod tests {
-    #[cfg_attr(windows, ignore = "W3d: cloudflared's folders on Windows")]
     #[test]
     fn cloudflared_is_also_found_in_the_users_own_bin_folders() {
         use std::path::{Path, PathBuf};
-        let home = Path::new("/Users/me");
-        let dirs = super::cloudflared_dirs(home, std::ffi::OsStr::new("/usr/bin:/bin"));
-        let at = |d: &str| dirs.iter().position(|x| x == Path::new(d)).unwrap_or_else(|| panic!("{d} in {dirs:?}"));
-        // Homebrew's folders keep their place, the user's own come next, launchd's PATH last.
-        assert!(at("/usr/local/bin") < at("/opt/homebrew/bin"));
-        assert!(at("/opt/homebrew/bin") < at("/Users/me/.local/bin"));
-        assert!(at("/Users/me/.local/bin") < at("/Users/me/bin"));
-        assert!(at("/Users/me/bin") < at("/usr/bin"));
-        assert_eq!(dirs.last(), Some(&PathBuf::from("/bin")));
+        let path = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+        let dirs = super::cloudflared_dirs(Path::new("/Users/me"), &path);
+        // Its installer's folders keep their place, the user's own come next, the daemon's PATH last.
+        let installers = crate::platform::CLOUDFLARED_DIRS.iter().map(PathBuf::from);
+        let rest = ["/Users/me/.local/bin", "/Users/me/bin", "/usr/bin", "/bin"].map(PathBuf::from);
+        assert_eq!(dirs, installers.chain(rest).collect::<Vec<_>>());
     }
 
     #[test]

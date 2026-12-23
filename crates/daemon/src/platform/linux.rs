@@ -29,6 +29,8 @@ pub const ELEVATE_WITH: &str = "sudo";
 /// What the system setup sets up, as setup and uninstall name it.
 pub const SYSTEM_SETUP: &str = "system setup (.test DNS, ports 80/443, CA trust)";
 pub const OPEN_COMMAND: &str = "xdg-open";
+/// Where Share finds `cloudflared` before the user's own folders and PATH (D-037).
+pub const CLOUDFLARED_DIRS: &[&str] = &["/usr/local/bin"];
 /// Wayland's, then X11's clipboard tools; the first that runs wins.
 pub const COPY_COMMANDS: &[&[&str]] =
     &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]];
