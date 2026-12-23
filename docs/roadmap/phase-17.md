@@ -481,6 +481,15 @@ Going through every page of the guide against the Windows code turned up places 
 - **Files with Devid's own database passwords stayed in `run`** (18 on the VPS): the ones a `mongosh` or `mysqladmin` run reads, which the daemon deletes afterwards, unless Windows shuts down in between. Only the user can read them. The daemon now deletes them at its start, on every system.
 - **The doctor's advice for a held port** named `devid daemon restart`, which does not exist. It now says `devid setup`, which moves the web server off a held 80 or 443 by itself and restarts the daemon. For the DNS it no longer offers another port, since the NRPT rule can only name a server, not its port. A one-off check found no other `devid …` command in the code, the README, the installers or the guide that does not exist.
 
+**To check with the final rc,** on the VPS from scratch: these have only run on CI's Windows runners or not at all.
+
+- `install.ps1` with `--gui` after `devid uninstall --purge`, then setup, a site and its subdomain in Edge, Chrome and Firefox, a reboot, a self-update and uninstall.
+- `devid park ~\Projects` in PowerShell and in Command Prompt.
+- In the app: New project's path and "Open in Terminal", "Copy path" and the PHP log on the Logs page, the Extensions window.
+- In the TUI: opening a site, Open in Terminal, the data folder's path.
+- Share with the `cloudflared` of Cloudflare's own installer.
+- Which fonts imagick draws text with, and which certificates mongodb and ldap trust. The guide names macOS and Linux only.
+
 ## W3 in steps (2026-12-01)
 
 W3 is the largest milestone, so it lands as five pull requests. Each one keeps CI green, its `windows` job included.
