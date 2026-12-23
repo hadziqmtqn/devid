@@ -11,7 +11,9 @@ use std::{
     ffi::c_void,
     io,
     mem::size_of,
+    os::windows::io::AsRawHandle,
     path::Path,
+    process::Command,
     ptr::{null, null_mut},
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
@@ -74,11 +76,12 @@ use windows_sys::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-                JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
-                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+                JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+                TerminateJobObject,
             },
             LibraryLoader::GetModuleHandleW,
             Pipes::{
@@ -541,8 +544,8 @@ fn check_server(pipe: &Handle) -> io::Result<()> {
     }
 }
 
-/// A new job object that ends every process in it when its last handle closes.
-fn kill_on_close_job() -> io::Result<Handle> {
+/// A new job object that ends every process in it when its last handle closes, with `limits` too.
+fn kill_on_close_job(limits: JOB_OBJECT_LIMIT) -> io::Result<Handle> {
     // SAFETY: no attributes and no name; the handle is owned below.
     let job = unsafe { CreateJobObjectW(null(), null()) };
     if job.is_null() {
@@ -551,7 +554,7 @@ fn kill_on_close_job() -> io::Result<Handle> {
     let job = Handle(job);
     let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
         BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
-            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | limits,
             ..Default::default()
         },
         ..Default::default()
@@ -575,13 +578,39 @@ fn kill_on_close_job() -> io::Result<Handle> {
 /// closes. Children join their parent's job, so no service or command outlives the daemon, even
 /// when it is killed (W1). The handle stays open until the process exits.
 pub fn contain_children() -> io::Result<()> {
-    let job = kill_on_close_job()?;
+    let job = kill_on_close_job(0)?;
     // SAFETY: both handles are valid; GetCurrentProcess's needs no closing.
     if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
         return Err(last_error());
     }
     std::mem::forget(job);
     Ok(())
+}
+
+/// Runs `cmd` for a shim and returns its exit code. Windows cannot replace the shim's process with
+/// the program's, so the shim keeps out of the way until the program ends:
+/// - Ctrl+C is the program's to handle: psql cancels a query on it and goes on.
+/// - Whoever ends the shim means the program, so a job ends that too. What the program itself
+///   starts stays out of the job and may outlive it, as without a shim.
+pub fn run_in_place(cmd: &mut Command) -> io::Result<i32> {
+    let job = kill_on_close_job(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)?;
+    let handler: unsafe extern "system" fn(u32) -> BOOL = leave_to_the_program;
+    // SAFETY: the handler is a plain function that lives as long as the process.
+    unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+    let mut program = cmd.spawn()?;
+    // SAFETY: both handles are open. It fails for a program that has already ended, and need not work.
+    unsafe { AssignProcessToJobObject(job.0, program.as_raw_handle()) };
+    Ok(program.wait()?.code().unwrap_or(1))
+}
+
+/// The console sends its events to the shim and to the program. Windows ends a process that returns
+/// from any but Ctrl+C and Ctrl+Break, such as the window closing, and the shim's job would take the
+/// program along: the shim waits, and ends with the program.
+extern "system" fn leave_to_the_program(event: u32) -> BOOL {
+    if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    1
 }
 
 /// The jobs of the running user commands, by the pid of each one's first process: the number that
@@ -607,7 +636,7 @@ impl Group {
     /// # Safety
     /// `process` is an open handle to process `pid`.
     pub unsafe fn adopt(process: HANDLE, pid: u32) -> io::Result<Self> {
-        let job = Arc::new(kill_on_close_job()?);
+        let job = Arc::new(kill_on_close_job(0)?);
         // SAFETY: the job's handle is open, and the caller promises the process's.
         if unsafe { AssignProcessToJobObject(job.0, process) } == 0 {
             return Err(last_error());

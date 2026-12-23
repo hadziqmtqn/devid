@@ -481,12 +481,12 @@ pub fn exec(cmd: &mut Command) -> io::Error {
     std::os::unix::process::CommandExt::exec(cmd)
 }
 
-/// Windows cannot replace a running process, so the shim waits for the program and exits with
+/// Windows cannot replace a running process, so the shim runs beside the program and exits with
 /// its code.
 #[cfg(windows)]
 pub fn exec(cmd: &mut Command) -> io::Error {
-    match cmd.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+    match win32::run_in_place(cmd) {
+        Ok(code) => std::process::exit(code),
         Err(e) => e,
     }
 }

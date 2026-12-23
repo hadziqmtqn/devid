@@ -19,7 +19,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::exit,
+    process::{Command, exit},
     thread,
     time::Duration,
 };
@@ -118,12 +118,34 @@ fn php(args: &[String], setting: &dyn Fn(&str) -> String) {
     match args.first().map(String::as_str) {
         Some(first) if first.ends_with("composer.phar") => composer(&args[1..]),
         Some("artisan") => append(&home().join("calls"), &format!("artisan {}\n", args[1..].join(" "))),
+        Some("wait") => wait_for_break(),
+        Some("background") => {
+            Command::new(env::current_exe().expect("own path")).arg("wait").spawn().expect("php wait");
+        }
         _ if args.iter().any(|a| a == "-m") => modules(args),
         _ if all.contains("echo PHP_VERSION;") => println!("{}", setting("full")),
         _ if all.contains("PHP API") => println!("{}", setting("api")),
         _ if all.contains("getenv") => println!("magick={}", env::var("MAGICK_CONFIGURE_PATH").unwrap_or_default()),
         _ => println!("{}", setting("version")),
     }
+}
+
+/// `php wait` runs until something ends it. On Ctrl+Break it takes a moment to clean up, then exits
+/// with 5, as a script with `sapi_windows_set_ctrl_handler` can.
+fn wait_for_break() -> ! {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+        }
+        extern "system" fn clean_up(_event: u32) -> i32 {
+            thread::sleep(Duration::from_millis(500));
+            exit(5)
+        }
+        // SAFETY: the handler is a plain function.
+        unsafe { SetConsoleCtrlHandler(clean_up, 1) };
+    }
+    run("php")
 }
 
 /// `composer create-project <package> <folder>` makes a folder that looks like the package's;
