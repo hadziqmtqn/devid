@@ -158,9 +158,6 @@ fn stop_shutdown_service() -> String {
     )
 }
 
-/// D-068: the preshutdown service. A copy of this devid under Program Files runs as LocalService,
-/// with no privilege but the one every process has, starts at boot, and has a minute at shutdown.
-/// `sc create` fails when the service exists, and `sc config` then sets the same.
 /// The service's access list: Windows' default for a new service, which lets only interactive and
 /// service logons read its state, and the same read rights for any signed-in user, so `devid
 /// doctor` over SSH sees it too (the VPS, 2026-12-19). Starting, stopping and changing it stay with
@@ -168,20 +165,25 @@ fn stop_shutdown_service() -> String {
 const SHUTDOWN_SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)\
      (A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWLOCRRC;;;AU)";
 
-fn shutdown_service_actions() -> Vec<Action> {
+/// D-068: the preshutdown service. A copy of this devid under Program Files runs as LocalService,
+/// with no privilege but the one every process has, starts at boot, and has a minute at shutdown.
+/// An `installed` one is only configured again: `sc create` would fail, and setup's output would show
+/// "CreateService FAILED 1073".
+fn shutdown_service_actions(installed: bool) -> Vec<Action> {
     let exe = shutdown_service_dir().join("devid-shutdown.exe");
     let current = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("devid.exe"));
     let bin = format!("\"{}\" daemon shutdown-service", exe.display());
     let config = |verb: &'static str| -> Vec<&str> {
         vec![verb, SHUTDOWN_SERVICE, "binPath=", &bin, "start=", "auto", "obj=", r"NT AUTHORITY\LocalService"]
     };
-    let mut create = config("create");
-    create.extend(["DisplayName=", "Devid shutdown"]);
     let key = format!(r"HKLM:\SYSTEM\CurrentControlSet\Services\{SHUTDOWN_SERVICE}");
-    vec![
-        powershell_step(&stop_shutdown_service()),
-        Action::Copy { from: current, to: exe.clone() },
-        sc(&create, true),
+    let mut actions = vec![powershell_step(&stop_shutdown_service()), Action::Copy { from: current, to: exe.clone() }];
+    if !installed {
+        let mut create = config("create");
+        create.extend(["DisplayName=", "Devid shutdown"]);
+        actions.push(sc(&create, true));
+    }
+    actions.extend([
         sc(&config("config"), false),
         sc(
             &[
@@ -198,7 +200,8 @@ fn shutdown_service_actions() -> Vec<Action> {
              Start-Service -Name {SHUTDOWN_SERVICE}",
             ps_quote(&key)
         )),
-    ]
+    ]);
+    actions
 }
 
 /// The service and its folder go. The program may hold its file a moment after the stop.
@@ -230,7 +233,7 @@ pub fn install_actions(plan: &Plan) -> Vec<Action> {
         },
         powershell_step(&nrpt_install_script(&plan.tld)),
     ];
-    actions.extend(shutdown_service_actions());
+    actions.extend(shutdown_service_actions(shutdown_service().is_some()));
     actions
 }
 
@@ -250,7 +253,8 @@ pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
     let rule = nrpt_rules()
         .is_ok_and(|(local, _)| local.iter().any(|(names, servers)| sends_to_devid(names, servers, &plan.tld)));
     let trusted = ca_der(&plan.ca_cert).is_some_and(|der| crate::sys::in_machine_root(&der).unwrap_or(false));
-    let mut status = vec![("NRPT rule", rule), ("CA trusted", trusted), ("shutdown service", shutdown_service_runs())];
+    let mut status =
+        vec![("NRPT rule", rule), ("CA trusted", trusted), ("shutdown service", shutdown_service() == Some(true))];
     // A standard account cannot have the boot task (`Start`), so only an administrator's setup is
     // missing it.
     if crate::sys::boot_task_possible() {
@@ -259,15 +263,15 @@ pub fn system_status(plan: &Plan) -> Vec<(&'static str, bool)> {
     status
 }
 
-/// Whether the preshutdown service runs (D-068).
+/// Whether the preshutdown service is installed, and then whether it runs (D-068).
 #[cfg(windows)]
-fn shutdown_service_runs() -> bool {
-    crate::sys::shutdown_service_running() == Some(true)
+fn shutdown_service() -> Option<bool> {
+    crate::sys::shutdown_service_running()
 }
 
 #[cfg(not(windows))]
-fn shutdown_service_runs() -> bool {
-    false
+fn shutdown_service() -> Option<bool> {
+    None
 }
 
 /// The CA certificate at `path` in DER, as the Root store keeps it.
@@ -1002,7 +1006,7 @@ mod tests {
     /// Uninstall stops it before it removes it and its folder.
     #[test]
     fn the_elevated_step_installs_the_shutdown_service_and_uninstall_removes_it() {
-        let install = shutdown_service_actions();
+        let install = shutdown_service_actions(false);
         let copy = install.iter().position(|a| matches!(a, Action::Copy { .. })).expect("a copy");
         match &install[copy] {
             Action::Copy { to, .. } => {
@@ -1029,7 +1033,10 @@ mod tests {
             assert!(args.windows(2).any(|w| w == ["obj=", r"NT AUTHORITY\LocalService"]), "{args:?}");
             assert!(args.windows(2).any(|w| w == ["start=", "auto"]));
         }
-        assert!(matches!(&install[copy + 1], Action::Run { ok_to_fail: true, .. }), "create fails once it exists");
+        let again = shutdown_service_actions(true);
+        let creates = |a: &Action| matches!(a, Action::Run { args, .. } if args[0] == "create");
+        assert!(creates(&install[copy + 1]) && !again.iter().any(creates), "a second setup only configures it");
+        assert_eq!(again.len(), install.len() - 1, "and does the rest again");
         assert_eq!(sc_args("privs"), ["privs", "DevidShutdown", "SeChangeNotifyPrivilege"]);
         let sd = &sc_args("sdset")[2];
         assert!(sd.ends_with("(A;;CCLCSWLOCRRC;;;AU)"), "signed-in users read its state, no more: {sd}");
@@ -1174,7 +1181,8 @@ mod tests {
         // setup end to end (scripts/windows-setup-e2e.ps1) installs and removes it with devid.exe.
         let status = || system_status(&plan)[..2].to_vec();
         let without_service = |actions: Vec<Action>, service: usize| actions[..actions.len() - service].to_vec();
-        let install = without_service(install_actions(&plan), shutdown_service_actions().len());
+        let service = shutdown_service_actions(shutdown_service().is_some());
+        let install = without_service(install_actions(&plan), service.len());
         let uninstall = without_service(uninstall_actions(&plan), 1);
         assert_eq!(status(), [("NRPT rule", false), ("CA trusted", false)]);
         for _ in 0..2 {

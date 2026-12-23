@@ -8,12 +8,14 @@
 #   2. PHP and nginx from upstream (no runtime release has Windows builds yet), and a site.
 #   3. https://shop.test/ and its subdomain https://acme.shop.test/ by name, with every check on:
 #      Windows' own curl.exe (Schannel, with the CRL), then headless Chrome and Edge.
-#   4. `devid self-update` while the task's daemon runs (W4): a release on disk holds this same
+#   4. `devid helper install` again, which the doctor advises for a missing part: the service that is
+#      there is only configured again, nothing says FAILED, and the site still answers.
+#   5. `devid self-update` while the task's daemon runs (W4): a release on disk holds this same
 #      devid.exe, labelled 99.0.0. Its real setup moves the running devid.exe aside, puts itself in
 #      place and restarts the daemon from it: a new file at the same path, a new daemon, and the site
 #      still answers.
-#   5. The preshutdown service's signal (D-068), set by hand: the daemon stops its servers and says so.
-#   6. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, no
+#   6. The preshutdown service's signal (D-068), set by hand: the daemon stops its servers and says so.
+#   7. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, no
 #      service or its folder, the user's Path as it was, and nothing of Devid's running.
 #
 #   pwsh -File scripts/windows-setup-e2e.ps1 target\debug\devid.exe
@@ -209,6 +211,18 @@ try {
         if ($doctor -notmatch "(?m)^ok\s+$line") { Fail "doctor's check: $line" }
     }
     Write-Host "ok: the doctor's Windows checks pass"
+
+    Step 'the elevated step again, with the service installed'
+    # `sc create` would fail here and put "CreateService FAILED 1073" in the output, as in 0.25.0-rc.2.
+    $again = (& $installed helper install 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0) { Fail "devid helper install exited $LASTEXITCODE`: $again" }
+    if ($again -cmatch 'FAILED' -or $again -match 'sc\.exe create' -or $again -notmatch 'sc\.exe config') {
+        Fail "the elevated step again: $again"
+    }
+    if (((& $installed helper status 2>&1) -join "`n") -notmatch 'ok\s+shutdown service') { Fail 'the shutdown service does not run' }
+    # The step registers the task again, which restarts the daemon.
+    WaitFor 'https://shop.test/ after the elevated step' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    Write-Host 'ok: a second elevated step configures what is there'
 
     Step 'devid self-update while the daemon runs'
     $latest = Join-Path $work 'release\latest'
