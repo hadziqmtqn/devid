@@ -391,7 +391,11 @@ pub fn free_web_ports(paths: &Paths) -> Option<String> {
         said.push(format!("port {from} is held by {who}, so the web server listens on {to}"));
     }
     config.save(&paths.config()).ok()?;
-    Some(format!("{}; once it is free, set it back in {}", said.join("; "), paths.config().display()))
+    Some(format!(
+        "{}; once it is free, set it back in {} and run `devid setup` again",
+        said.join("; "),
+        paths.config().display()
+    ))
 }
 
 /// Whether ports 80 and 443 reach the web server. There is no redirect on Windows: the web server
@@ -786,18 +790,14 @@ pub fn os_checks(paths: &Paths) -> Vec<Check> {
     checks.push((
         config.dns_port == 53,
         format!("Devid's DNS is on port 53, where the NRPT rule sends .{} (now {})", config.tld, config.dns_port),
-        format!("set dns_port = 53 in {}, then `devid daemon restart`", paths.config().display()),
+        format!("set dns_port = 53 in {}, then run `devid setup`, which restarts Devid", paths.config().display()),
     ));
     for (port, what, others) in ports_taken(paths, &config, holders) {
-        let fix = match port {
-            80 => format!(
-                "stop it, or set http_port = 8088 in {} and `devid daemon restart` (HTTPS stays on 443)",
-                paths.config().display()
-            ),
-            443 => {
-                format!("stop it, or set https_port = 8443 in {} and `devid daemon restart`", paths.config().display())
-            }
-            _ => "stop it, or change the port in ~/.devid/config.toml".to_string(),
+        let fix = match (what, port) {
+            ("DNS", _) => "stop it: the NRPT rule can send lookups to port 53 only".to_string(),
+            (_, 80) => "stop it, or run `devid setup`, which moves HTTP to 8088 (HTTPS stays on 443)".to_string(),
+            (_, 443) => "stop it, or run `devid setup`, which moves HTTPS to 8443".to_string(),
+            _ => format!("stop it, or change the port in {}, then run `devid setup`", paths.config().display()),
         };
         checks.push((
             others.is_empty(),
