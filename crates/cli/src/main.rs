@@ -141,7 +141,7 @@ enum Command {
     Stop { service: String },
     /// Start a service stopped with `devid stop` (or `all`)
     Start { service: String },
-    /// List logs, or show one: `devid logs php85-fpm.log -n 50 --follow`
+    /// List logs, or show one: `devid logs nginx-error.log -n 50 --follow`
     Logs {
         name: Option<String>,
         /// Lines to show from the end
@@ -498,7 +498,7 @@ enum AppAction {
         /// App type; resets mode, root and upstream to its defaults unless you pass them too
         #[arg(long, value_parser = devid_daemon::sites::PRESETS.map(|p| p.key))]
         preset: Option<String>,
-        /// php: PHP files through php-fpm; static: files only; proxy: forward to a dev server
+        /// php: PHP files go to PHP; static: files only; proxy: forward to a dev server
         #[arg(long, value_parser = devid_daemon::sites::Mode::NAMES)]
         mode: Option<String>,
         /// Web root inside the project, for php and static (e.g. public, dist, .)
@@ -579,9 +579,9 @@ enum ServerAction {
 
 #[derive(Subcommand)]
 enum PhpAction {
-    /// List installed versions and whether their php-fpm runs
+    /// List installed versions and whether each one runs
     List,
-    /// Install a version from Devid's releases (or --from a build folder with php, php-fpm, modules/)
+    /// Install a version from Devid's releases (or --from a build folder)
     Install {
         version: String,
         #[arg(long)]
