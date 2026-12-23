@@ -202,11 +202,21 @@ pub fn write_config(paths: &Paths, version: &str) -> io::Result<()> {
     let ini = etc.join("php.ini");
     if !ini.exists() {
         let ca = crate::ca::cacert(paths);
+        // nginx gives a request 60 s too.
+        let time = match cfg!(windows) {
+            true => {
+                "; PHP's own limit is 30 s. On Windows it counts waiting too, and Microsoft Defender's scans\n\
+                 ; can make a project's first page take longer than that.\n\
+                 max_execution_time = 60\n"
+            }
+            false => "",
+        };
         fs::write(
             &ini,
             format!(
                 "; Devid base php.ini for PHP {version}. Edit freely; Devid never overwrites this file.\n\
                  memory_limit = 512M\n\
+                 {time}\
                  upload_max_filesize = 64M\n\
                  post_max_size = 64M\n\
                  display_errors = On\n\
