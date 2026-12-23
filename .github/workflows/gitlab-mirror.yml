@@ -1,0 +1,66 @@
+name: GitLab mirror
+
+# D-070: copies Devid's three repositories to GitLab, every branch and tag, as they are on GitHub.
+# A branch or tag deleted here is deleted there too. Issues, pull requests and releases (with
+# devid-binaries' files) are not in git, so they are not copied.
+#
+# One workflow for all three, since they are public and one key can write to all three projects:
+# after a push to devid's main or a new tag, and every six hours for the other two. It needs, in
+# this repository's settings:
+#   - the variable GITLAB_NAMESPACE, the user or group on gitlab.com; without it nothing runs;
+#   - the secret GITLAB_MIRROR_KEY, the private half of a GitLab deploy key with write access.
+
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gitlab-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: vars.GITLAB_NAMESPACE != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [devid, devid-binaries, devid-site]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Copy every branch and tag
+        env:
+          SOURCE: https://github.com/${{ github.repository_owner }}/${{ matrix.repo }}.git
+          TARGET: git@gitlab.com:${{ vars.GITLAB_NAMESPACE }}/${{ matrix.repo }}.git
+          KEY: ${{ secrets.GITLAB_MIRROR_KEY }}
+          # From https://docs.gitlab.com/user/gitlab_com/#ssh-known_hosts-entries
+          KNOWN_HOSTS: gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf
+        run: |
+          set -euo pipefail
+          [ -n "$KEY" ] || { echo "::error::the secret GITLAB_MIRROR_KEY is not set"; exit 1; }
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          (umask 077; printf '%s\n' "$KEY" > "$work/key")
+          printf '%s\n' "$KNOWN_HOSTS" > "$work/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$work/known_hosts"
+
+          # Branches and tags only: a --mirror clone would also bring refs/pull.
+          git init -q --bare "$work/repo"
+          cd "$work/repo"
+          git fetch -q "$SOURCE" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          git show-ref -q --verify refs/heads/main || { echo "::error::no main on GitHub"; exit 1; }
+
+          # main first: GitLab makes the first branch of an empty project its default.
+          git push -q "$TARGET" refs/heads/main:refs/heads/main
+          git push -q --prune "$TARGET" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+
+          git for-each-ref --format='%(objectname)%09%(refname)' refs/heads refs/tags | sort > "$work/want"
+          git ls-remote --refs --heads --tags "$TARGET" | sort > "$work/have"
+          diff "$work/want" "$work/have" || { echo "::error::GitLab differs from GitHub"; exit 1; }
+          echo "GitLab has the same $(wc -l < "$work/want") branches and tags"

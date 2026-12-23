@@ -45,6 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
+| D-070 | 2026-12-23 | accepted 2026-12-23 (builds on D-043) | Devid's three repositories are copied to GitLab by one GitHub Actions workflow in `devid`: every branch and tag, not releases, issues or pull requests; GitHub stays the source |
 | D-069 | 2026-12-20 | accepted 2026-12-20 as a direction (Phase 19; supersedes D-059's "the Linux desktop app comes only on request", continues D-057's "the app on Linux after them") | The desktop app comes to Linux (Ubuntu and the Arch-based distributions, x86_64) after Phase 17, so every system Devid supports has it; the same Tauri app on the distribution's WebKitGTK, opt-in through `devid setup --gui` as on macOS; on Linux a normal window from the application menu, whose closing ends the app but never the daemon, its sites or databases, with a tray icon only as an optional extra; notifications, the folder dialog, the terminal and the file manager get Linux sides; a spike on the owner's VMs settles the details first |
 | D-068 | 2026-12-19 | accepted 2026-12-19 (Phase 17; supersedes D-066's logon task) | On Windows the daemon runs in the background, in session 0: a Task Scheduler task with an S4U logon (the user's identity, no password stored) at boot, registered in setup's UAC step since only the user's own elevated token may (amended 2026-12-19; a standard account keeps the logon task in its session); a small Windows service as LocalService, from a copy under Program Files, signals the daemon at preshutdown so the databases stop cleanly; setup grants the user "Log on as a batch job" in its UAC step |
 | D-067 | 2026-12-01 | accepted 2026-12-01 (Phase 18; builds on D-012, D-052, D-055 and D-061, kept apart from D-066); done in 0.24.0 2026-12-01 | `devid mcp`: an MCP server over stdio that coding agents start themselves and that exits when its stdin closes; no resident process; it reaches the daemon only through `protocol::request`, so Phase 17's transport serves it; Devid's own JSON-RPC layer, not `rmcp`; read-only tools by default, tools that change something only with `--allow-changes`; nothing with sudo, trust, Share or DBngin's servers; `devid mcp add claude\|codex` runs the agent's own command, and an AI Agents page in the app, outside Settings, does it in one click |
@@ -1593,3 +1594,20 @@ See ARCHITECTURE, "PHP runtime".
 - **Not decided here:** the package (a plain binary with a `.desktop` file under `~/.local/share`, or an AppImage, or the distributions' packages), the folder dialog's mechanism, and whether setup installs WebKitGTK when it is missing. X1 answers them.
 - **Plan:** `docs/roadmap/phase-19.md`, milestones X1 to X5.
 - **Status:** accepted on 2026-12-20 as a direction; nothing built yet. Phase 17's W5 and W6 come first.
+
+## D-070: the repositories are mirrored to GitLab (accepted 2026-12-23)
+
+- **Context:** the owner asked for every Devid repository to be mirrored to GitLab through GitHub Actions ("saya ingin semua repo yang berkaitan dengan devid bisa di mirror ke gitlab lewat gitub action"). They are `devid`, `devid-binaries` and `devid-site`, all public and a few MB in git.
+- **Decision:**
+  - **One workflow for all three,** `.github/workflows/gitlab-mirror.yml` in `devid`. It reads the public repositories without a credential. It runs after a push to `devid`'s `main` or a new tag, every six hours, and by hand.
+  - **What is copied:** every branch and tag, and a deletion on GitHub too. After each push it compares both sides and fails on any difference.
+  - **`main` is never rewritten on GitLab:** it is pushed without force, so a rewritten `main` on GitHub fails the run instead of replacing the copy.
+  - **The credential** is an SSH deploy key that can write to those three GitLab projects and nothing else, in the secret `GITLAB_MIRROR_KEY`. The variable `GITLAB_NAMESPACE` names the GitLab user or group; without it the workflow does nothing, so a fork never runs it.
+  - **GitHub stays the source.** Nothing is merged on GitLab, since the next run would undo it.
+- **Costs:** `devid-site` and `devid-binaries` reach GitLab up to six hours late. The deploy key stops working if its owner's GitLab account loses access to the projects.
+- **Not copied:** issues, pull requests and releases. `devid-binaries`' releases hold the files that `install.sh`, `install.ps1` and `devid` download (66 releases, 14.4 GB on 2026-12-23), so the mirror saves the source, and an install still needs GitHub.
+- **Not chosen:**
+  - GitLab's own pull mirroring: it needs GitLab Premium.
+  - A workflow in each repository: each push would arrive at once, for three copies of the file and of the secret.
+  - A personal access token: it opens the whole GitLab account. A project access token needs Premium on GitLab.com.
+  - A mirroring action from the Marketplace: it would hold the key, for a few lines of git.
