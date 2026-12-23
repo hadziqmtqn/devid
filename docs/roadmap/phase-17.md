@@ -490,16 +490,35 @@ Fixed for 0.25.0-rc.3, the first from a check on the VPS (2026-12-23) and the ot
 - **"[SC] CreateService FAILED 1073: The specified service already exists."** stood in the output of every elevated step after the first, though `sc config` then did the work. `sc create` now runs only when the service is missing, and `windows-setup-e2e.ps1` runs the step a second time.
 - **The app's messages broke `--allow-changes` at a hyphen** where the line wrapped. Options stay whole now.
 
-**To check with the final rc,** on the VPS from scratch: these have only run on CI's Windows runners or not at all.
+Fixed for 0.25.0-rc.4, all found by the check of rc.3 below:
 
-- `install.ps1` with `--gui` after `devid uninstall --purge`, then setup, a site and its subdomain in Edge, Chrome and Firefox, a reboot, a self-update and uninstall.
-- `devid park ~\Projects` in PowerShell and in Command Prompt.
-- In the app: New project's path and "Open in Terminal", "Copy path" and the PHP log on the Logs page, the Extensions window.
-- In the TUI: opening a site, Open in Terminal, the data folder's path.
-- Share with the `cloudflared` of Cloudflare's own installer.
-- `ldap` to a public `ldaps://` server without any setting, from the CLI and from a site.
+- **An extension that just came did not work in the sites** until something else changed, such as a site added or the daemon restarted. The daemon restarted PHP on the spec it had run with, and that spec's environment was from before the install: the folder of imagick's DLLs was not on PATH, so no site loaded imagick, and ldap had no certificates. `devid restart php-8.5` did the same. PHP in a terminal was right each time, which hid it. PHP now restarts on a spec made at that moment (`State::restart_php`).
+- **`devid php ext remove` failed with "Access is denied. (os error 5)"** while a php-cgi had the extension loaded. Its ini file was gone by then and its files were not, so Devid went on listing it as installed. PHP now stops first, as `devid update` already did, and the folder is renamed before it is deleted, so an `artisan serve` in a terminal does not stop a removal either.
+- **`devid uninstall` left `bin\wp.exe` (5 MB) and said nothing.** Every command in `bin` is a hard link to one file, and Windows does not delete the last name of a program that runs, here the devid that runs uninstall. It now moves to the temporary folder first and says so, and uninstall names whatever it could not delete. CI missed it because its uninstall ran from the build folder; it runs the installed `devid.exe` now.
+- **`devid doctor` called a database that still starts a problem,** for example right after a self-update: MongoDB takes about 7 s on the VPS. It now waits up to 15 s first, on every system.
+- **The TUI's data folder** still read `~\.devid/data/mysql-8.4`.
 
-**Checked on the VPS on 2026-12-23** with PHP 8.5 and the catalog's DLLs: imagick draws text and SVG text with Windows' own fonts (143 found). mongodb uses OpenSSL with Windows' certificate store, so it trusts public servers and Devid's own `.test` certificates, and refuses an unknown CA. The VPS had stopped twice since the day before without a clean shutdown. After the second time the daemon ran 16 seconds into the boot, with nobody signed in, and `devid doctor` said "all good" a minute later.
+**rc.3 on the VPS from scratch (2026-12-23),** which has 6 GB of RAM since that day. Passed:
+
+- **Self-update** from rc.2 with rc.3's own release files: 12 s, the app included. They came from a folder on the VPS, since an rc is never the newest release.
+- **`devid uninstall --purge`:** the DNS rule, the CA, the task, the service, PATH, the app and the agents' entries went; the databases stayed.
+- **`install.ps1 --gui`:** 31 s, `devid doctor` "all good", no FAILED line, and none when the elevated step ran again.
+- **The databases after that:** with the kept `data` folder back in place, the three engines started with the same accounts, and a Laravel project opened with its old database (27 s the first time, then 0.2 s).
+- **`devid park ~\Projects`** in PowerShell and in Command Prompt.
+- **A site and its subdomain** over HTTPS and HTTP/2 in Edge 159, Chrome 159 and Firefox 162, each with a new profile and no certificate warning.
+- **ldap in a terminal** to a public `ldaps://` server without any setting; with an `ldap.conf` of the user's own, that file decides.
+- **The TUI's** pages and menus over SSH.
+- **A reboot:** the databases stopped in 5.5 s, and Devid served the sites again 12 s into the boot, with nobody signed in.
+- **Earlier that day, with rc.2 and PHP 8.5:** imagick draws text and SVG text with Windows' own fonts (143 found). mongodb uses OpenSSL with Windows' certificate store, so it trusts public servers and Devid's own `.test` certificates, and refuses an unknown CA. After two stops of the VPS without a clean shutdown, Devid came back by itself.
+
+**Share is half checked:** Devid found the `cloudflared` of Cloudflare's own installer, which got an address and connected ("Registered tunnel connection"). Cloudflare then never put the address in its DNS (100 s and more, error 1016 at its edge), so no page opened through a link. After a few links in a row it also answered 429.
+
+**To check with rc.4:**
+
+- An extension in a site right after its install, its removal while PHP runs with it, and `devid uninstall --purge`.
+- In the app, over RDP: New project's path and "Open in Terminal", "Copy path" and the PHP log on the Logs page, the Extensions window.
+- In the TUI, over RDP: opening a site, Open in Terminal.
+- A page through Share.
 
 Windows' own curl 8.8.0 on that VPS (build 26100.1742, no updates) exits 43 on every ECDSA certificate when `-w` is given, github.com's as well as Devid's. Checks there leave `-w` out.
 
