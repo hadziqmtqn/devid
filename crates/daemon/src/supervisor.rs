@@ -809,7 +809,8 @@ mod tests {
     #[test]
     fn a_stop_ends_in_a_kill_after_the_specs_timeout_without_blocking_state() {
         let dir = temp_dir("stubborn");
-        let mut spec = service("trap '' TERM; while :; do sleep 0.1; done");
+        let deaf = dir.join("deaf");
+        let mut spec = service(&format!("trap '' TERM; : > '{}'; while :; do sleep 0.1; done", deaf.display()));
         spec.stop_timeout = Duration::from_millis(1500);
         // ping ignores it, as the script ignores SIGTERM.
         let asked = dir.join("asked");
@@ -819,6 +820,7 @@ mod tests {
         let sup = Arc::new(Supervisor::new());
         sup.reconcile(&BTreeMap::from([("stubborn".to_string(), spec)]));
         wait_until("running", || matches!(sup.state().get("stubborn"), Some(ProcState::Running(_))));
+        wait_until("it to ignore SIGTERM", || cfg!(windows) || deaf.exists());
         let stopping = Arc::clone(&sup);
         let started = Instant::now();
         let stopper = thread::spawn(move || stopping.stop_all());
