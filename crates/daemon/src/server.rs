@@ -825,7 +825,8 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             }
             let bin = php::cli_bin(&state.paths, &version);
             let out = crate::webserver::probe(&bin, &["-n", "-m"]).map_err(|e| e.to_string())?;
-            let bundled = phpext::module_names(&String::from_utf8_lossy(&out.stdout));
+            let listed = phpext::module_names(&String::from_utf8_lossy(&out.stdout));
+            let bundled = php::bundled(&state.paths, &version, listed);
             let shipped: serde_json::Map<String, Value> = php::EXTENSIONS
                 .iter()
                 .map(|e| (e.to_string(), json!(php::extension_enabled(&state.paths, &version, e))))
