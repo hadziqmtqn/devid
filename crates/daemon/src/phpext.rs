@@ -269,22 +269,24 @@ fn place(paths: &Paths, version: &str, entry: &Entry, unpacked: &Path) -> io::Re
     let base = root(paths, version);
     fs::create_dir_all(&base)?;
     let dest = base.join(name);
-    let backup = replaced(paths, version, name);
+    let backup = aside(paths, version, name);
     let ini = ini(paths, version, name);
     let old_ini = fs::read_to_string(&ini).ok();
-    let _ = fs::remove_dir_all(&backup);
-    if dest.exists() {
+    let replaces = dest.exists();
+    if replaces {
         fs::rename(&dest, &backup)?;
     }
     let restore = |why: String| -> io::Error {
-        let _ = fs::remove_dir_all(&dest);
-        if backup.exists() {
-            let _ = fs::rename(&backup, &dest);
-        }
+        // Aside too: on Windows, the PHP that just checked the new files may still hold them.
+        let _ = fs::rename(&dest, aside(paths, version, name));
+        let restored = !replaces || fs::rename(&backup, &dest).is_ok();
         let _ = match &old_ini {
             Some(body) => fs::write(&ini, body),
             None => fs::remove_file(&ini),
         };
+        if restored {
+            delete_replaced(paths, version, name);
+        }
         err(why)
     };
 
@@ -301,20 +303,32 @@ fn place(paths: &Paths, version: &str, entry: &Entry, unpacked: &Path) -> io::Re
     php::write_config(paths, version)
 }
 
-/// Where the files of `name` wait to be deleted once newer ones or its removal took their place.
-fn replaced(paths: &Paths, version: &str, name: &str) -> PathBuf {
-    root(paths, version).join(format!(".{name}.old"))
+/// A free place for the files of `name` to wait in until they are deleted, once newer ones or its
+/// removal take theirs. Earlier ones may still wait: see `delete_replaced`.
+fn aside(paths: &Paths, version: &str, name: &str) -> PathBuf {
+    let mut n = 0;
+    loop {
+        let dir = root(paths, version).join(format!(".{name}.old-{n}"));
+        if !dir.exists() {
+            return dir;
+        }
+        n += 1;
+    }
 }
 
 /// Deletes the files of `name` that newer ones or its removal replaced. Windows keeps a DLL while a
-/// program has it loaded, and a moment after that program has ended, so there it tries for 2 s.
+/// program has it loaded, and a moment after that program has ended, so there it tries for 2 s; what
+/// a longer-running program holds goes with the next change of `name`.
 pub fn delete_replaced(paths: &Paths, version: &str, name: &str) {
-    if check_name(name).is_err() {
-        return;
-    }
-    let dir = replaced(paths, version, name);
+    let prefix = format!(".{name}.old");
     for _ in 0..if cfg!(windows) { 20 } else { 1 } {
-        if fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+        let mut left = false;
+        for entry in fs::read_dir(root(paths, version)).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                left |= fs::remove_dir_all(entry.path()).is_err();
+            }
+        }
+        if !left {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -337,9 +351,7 @@ pub fn remove(paths: &Paths, version: &str, name: &str) -> io::Result<()> {
     }
     // Aside first: Windows does not delete a DLL that a PHP still has loaded, such as an
     // `artisan serve` in a terminal, but it renames the folder.
-    let aside = replaced(paths, version, name);
-    let _ = fs::remove_dir_all(&aside);
-    if let Err(e) = fs::rename(&dest, &aside) {
+    if let Err(e) = fs::rename(&dest, aside(paths, version, name)) {
         let _ = body.map(|body| fs::write(&ini, body));
         return Err(e);
     }
@@ -403,6 +415,71 @@ mod tests {
         assert_eq!(i, [Installed { name: "imagick".into(), version: "3.8.1".into(), sha256: "abc".into() }]);
         assert_eq!(env(&paths, "8.4"), [("MAGICK_CONFIGURE_PATH".to_string(), dir.join("etc"))]);
         assert!(env(&paths, "8.5").is_empty());
+        let _ = fs::remove_dir_all(&paths.home);
+    }
+
+    /// Windows does not delete a DLL while a program has it loaded, such as an `artisan serve` in a
+    /// terminal, so an earlier copy may still wait when the extension goes again. Here an open file
+    /// stands in for that, or on Unix a folder that may not be written to.
+    #[test]
+    fn a_removal_works_while_an_earlier_copy_is_in_use() {
+        let paths = temp_paths("in-use");
+        let dir = root(&paths, "8.4");
+        let earlier = dir.join(".imagick.old-0");
+        for folder in [&earlier, &dir.join("imagick")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("php_imagick.dll"), "").unwrap();
+        }
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(earlier.join("php_imagick.dll")).unwrap()
+        };
+        #[cfg(unix)]
+        let writable = |yes: bool| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&earlier, fs::Permissions::from_mode(if yes { 0o755 } else { 0o555 })).unwrap();
+        };
+        #[cfg(unix)]
+        writable(false);
+        let left = || fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+
+        remove(&paths, "8.4", "imagick").unwrap();
+        assert_eq!(left(), [".imagick.old-0"], "the copy in use alone stays");
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        writable(true);
+        delete_replaced(&paths, "8.4", "imagick");
+        assert!(left().is_empty(), "and goes once nothing uses it");
+        let _ = fs::remove_dir_all(&paths.home);
+    }
+
+    #[test]
+    fn an_update_that_does_not_load_puts_the_previous_version_back() {
+        let paths = temp_paths("restore");
+        let write = |dir: &Path, version: &str| {
+            fs::create_dir_all(dir).unwrap();
+            let info = json!({"name": "imagick", "file": file_name("imagick"), "version": version});
+            fs::write(dir.join("ext.json"), info.to_string()).unwrap();
+            fs::write(dir.join(file_name("imagick")), version).unwrap();
+        };
+        let dir = root(&paths, "8.4");
+        write(&dir.join("imagick"), "1");
+        let ini = ini(&paths, "8.4", "imagick");
+        fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        fs::write(&ini, "as it was").unwrap();
+        let unpacked = paths.home.join("unpacked");
+        write(&unpacked, "2");
+        let arch = crate::platform::arch_key();
+        let update = json!({"extensions": {"8.4": {"imagick": {"version": "2", "type": "extension", "php_api": "1",
+            "arch": {arch: {"url": "u", "sha256": "ab", "size": 1}}}}}});
+
+        // No PHP is installed here, so the check of the new files fails.
+        assert!(place(&paths, "8.4", &catalog(&update, "8.4")[0], &unpacked).is_err());
+        assert_eq!(fs::read_to_string(dir.join("imagick").join(file_name("imagick"))).unwrap(), "1");
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "as it was");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing of the update stays");
         let _ = fs::remove_dir_all(&paths.home);
     }
 
