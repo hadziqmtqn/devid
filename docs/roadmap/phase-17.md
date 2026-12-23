@@ -479,6 +479,7 @@ Going through every page of the guide against the Windows code turned up places 
 - **Xdebug for PHP 8.6** has no Windows build yet, and turning it on said "reinstall PHP 8.6", which would not help. The error now says that there is none yet.
 - **The Logs page** listed Windows' PHP log, `php85-cgi.log`, under Other and did not open it first: it looked for `php85-fpm.log`.
 - **Files with Devid's own database passwords stayed in `run`** (18 on the VPS): the ones a `mongosh` or `mysqladmin` run reads, which the daemon deletes afterwards, unless Windows shuts down in between. Only the user can read them. The daemon now deletes them at its start, on every system.
+- **The doctor's advice for a held port** named `devid daemon restart`, which does not exist. It now says `devid setup`, which moves the web server off a held 80 or 443 by itself and restarts the daemon. For the DNS it no longer offers another port, since the NRPT rule can only name a server, not its port. A one-off check found no other `devid …` command in the code, the README, the installers or the guide that does not exist.
 
 ## W3 in steps (2026-12-01)
 
