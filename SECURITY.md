@@ -6,7 +6,7 @@ Report it privately through [Report a vulnerability](https://github.com/hadziqmt
 
 Please include:
 
-- the Devid version (`devid --version`), and your macOS version and Mac (Intel or Apple silicon);
+- the Devid version (`devid --version`), and your system: the macOS version and Mac (Intel or Apple silicon), the Linux distribution, or the Windows version;
 - what an attacker can do, and what they need first (a local user, a website open in your browser, a file in a project folder);
 - steps to reproduce it, or a proof of concept.
 
@@ -18,12 +18,12 @@ Only the latest release gets fixes. `devid self-update` installs it, and the des
 
 ## What counts
 
-Devid changes the system once, during `devid setup` (with your password), and then runs as your user. Reports about these parts matter most:
+Devid changes the system once, during `devid setup` (with your password, or an administrator's approval on Windows), and then runs as your user. Reports about these parts matter most:
 
-- the system setup: the `.test` resolver, the pf rules that forward ports 80 and 443, and Devid's certificate authority, which is trusted in the System keychain;
+- the system setup: the `.test` resolver; on macOS and Linux the pf or nftables rules that forward ports 80 and 443; on Windows the background task and the `DevidShutdown` service, which runs as LocalService; and Devid's certificate authority, which the whole system trusts;
 - the private key of that certificate authority, and the site certificates it signs;
-- the daemon's socket, and anything that lets another local user or a website drive it;
-- downloads and updates: `install.sh`, `devid self-update`, `devid update` and their checksum checks;
+- the daemon's socket (a named pipe on Windows), and anything that lets another local user or a website drive it;
+- downloads and updates: `install.sh`, `install.ps1`, `devid self-update`, `devid update` and their checksum checks;
 - Share, which opens a local site to the internet through a tunnel.
 
-The PHP, nginx and Caddy builds come from [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries). Report a flaw in Devid's build or packaging of them here. Report a flaw in PHP, nginx or Caddy themselves to those projects.
+The PHP, web server, Mailpit and database builds come from [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries). Report a flaw in Devid's build or packaging of them here. Report a flaw in PHP, nginx or the others themselves to those projects.

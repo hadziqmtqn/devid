@@ -1,10 +1,10 @@
 # Devid
 
-Devid is a local development environment for Laravel, PHP and Node.js on Macs with Apple silicon (M series) or Intel, and on Linux (Ubuntu and Arch, x86_64). Every project folder you park or link gets its own `https://<name>.test` address with a trusted certificate. Devid ships PHP, the web servers and the databases prebuilt, so it needs no Homebrew, no Docker and no virtual machine. You use it from the command line, from a terminal UI (TUI) or, on macOS, from the menu-bar desktop app.
+Devid is a local development environment for Laravel, PHP and Node.js on Macs with Apple silicon (M series) or Intel, on Windows 11 (x64), and on Linux (Ubuntu and Arch, x86_64). Every project folder you park or link gets its own `https://<name>.test` address with a trusted certificate. Devid ships PHP, the web servers and the databases prebuilt, so it needs no Homebrew, no Docker and no virtual machine. You use it from the command line, from a terminal UI (TUI) or, on macOS and Windows, from the desktop app in the menu bar or the notification area.
 
 **Website and guide:** [devid.bekenweb.com](https://devid.bekenweb.com), with the user guide at [devid.bekenweb.com/docs](https://devid.bekenweb.com/docs).
 
-> **Status:** v0.24, used daily on an M1 Mac (an Intel Mac before November 2026, D-052). Apple silicon builds (since v0.14) are tested by hand on the M1 and smoke-tested on GitHub's runners before each release (D-046). Linux builds (Ubuntu since v0.19, D-057; Arch since v0.20, D-059) go through setup, a site over HTTPS and uninstall on Ubuntu and on Arch on GitHub's runners before each release, and were tested by hand on Ubuntu 24.04 Desktop, Arch Linux with KDE Plasma and CachyOS. This repository holds the source, under the [GNU AGPL v3](LICENSE) (D-043). Issues are [here](https://github.com/hadziqmtqn/devid/issues/new/choose) (D-045). The builds and the releases are in [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries); the website and the guide are in [`devid-site`](https://github.com/hadziqmtqn/devid-site).
+> **Status:** v0.25, used daily on an M1 Mac (an Intel Mac before November 2026, D-052). Apple silicon builds (since v0.14) are tested by hand on the M1 and smoke-tested on GitHub's runners before each release (D-046). Linux builds (Ubuntu since v0.19, D-057; Arch since v0.20, D-059) go through setup, a site over HTTPS and uninstall on Ubuntu and on Arch on GitHub's runners before each release, and were tested by hand on Ubuntu 24.04 Desktop, Arch Linux with KDE Plasma and CachyOS. Windows builds (since v0.25, D-066) go through install, setup, a site over HTTPS, a database, self-update and uninstall on GitHub's Windows Server 2025 runners, and were tested by hand on Windows 11 (the CLI and the TUI) and on Windows Server 2025 (the app too). This repository holds the source, under the [GNU AGPL v3](LICENSE) (D-043). Issues are [here](https://github.com/hadziqmtqn/devid/issues/new/choose) (D-045). The builds and the releases are in [`devid-binaries`](https://github.com/hadziqmtqn/devid-binaries); the website and the guide are in [`devid-site`](https://github.com/hadziqmtqn/devid-site).
 
 ```sh
 devid park ~/Projects                  # every subfolder becomes <folder>.test
@@ -26,7 +26,7 @@ devid sites
 
 ## Why Devid
 
-Homebrew moved Intel Macs to Tier 3: there are no more prebuilt packages, so Valet's PHP and nginx build from source. Devid ships them prebuilt, without a package manager. PHP, nginx, Caddy, Mailpit, MySQL, PostgreSQL and MongoDB come from Devid's releases and are sha256-checked. Everything runs as native processes: at idle, Devid with nginx and two PHP versions uses about 30 MB.
+Homebrew moved Intel Macs to Tier 3: there are no more prebuilt packages, so Valet's PHP and nginx build from source. Devid ships them prebuilt, without a package manager. PHP, nginx, Caddy, Mailpit, MySQL, PostgreSQL and MongoDB come from Devid's releases and are sha256-checked. Everything runs as native processes: on a Mac at idle, Devid with nginx and two PHP versions uses about 30 MB.
 
 ## What you get
 
@@ -34,25 +34,25 @@ Homebrew moved Intel Macs to Tier 3: there are no more prebuilt packages, so Val
 - **PHP:** 8.3, 8.4, 8.5 and 8.6 side by side, with a version pinned per site. Xdebug and pcov are included, off by default. 8.5 stays the default for new installs while 8.6's Xdebug is a preview.
 - **Node.js:** Vite, Next.js, Nuxt and Node servers are proxied to your dev server, hot reload included. Node is yours, for example from nvm.
 - **Dev servers:** save a command per site once, such as `npm run dev` or a queue worker, then start and stop it from Devid. On demand, a site's first visit starts its dev server, and Devid stops it once the site has been idle, so it uses memory only while you work on it (`devid cmd on-demand`). A Laravel site's Vite, started from Devid, serves HTTPS with the site's certificate, so Safari loads its scripts and CSS too.
-- **Extensions:** intl, gd, redis and PDO are built in. apcu, igbinary, imagick, ldap, memcached, mongodb, msgpack and swoole come prebuilt from Devid's catalog, with nothing to compile. For PHP 8.6 the catalog has imagick, ldap and mongodb so far; the others follow when their own releases support 8.6.
+- **Extensions:** intl, gd, redis and PDO are built in. apcu, igbinary, imagick, ldap, memcached, mongodb, msgpack and swoole come prebuilt from Devid's catalog, with nothing to compile (no memcached or swoole on Windows). For PHP 8.6 the catalog has imagick, ldap and mongodb so far; the others follow when their own releases support 8.6.
 - **Web server:** nginx by default, or Caddy, or Apache on macOS. One runs at a time; switch with `devid server use`.
-- **Share:** `devid share` gives a site a temporary public link through a Cloudflare quick tunnel (it uses your own `cloudflared`, from Homebrew or `~/.local/bin`). `devid app port` serves a site on a local port for a tunnel of your own.
+- **Share:** `devid share` gives a site a temporary public link through a Cloudflare quick tunnel (it uses your own `cloudflared`, from Homebrew, Cloudflare's Windows installer or `~/.local/bin`). `devid app port` serves a site on a local port for a tunnel of your own.
 - **Mail:** `devid mail on` catches the mail your apps send, in an inbox on your computer that the desktop app shows. Laravel's SMTP mailer and PHP's `mail()` both work, and nothing reaches a real mailbox. Devid runs Mailpit for it.
 - **Databases:** `devid db start mysql` runs MySQL, PostgreSQL or MongoDB on 127.0.0.1, at the usual port or the next free one, so it can sit next to DBngin or Homebrew. `devid db user add mysql shop` makes an account with its own database and a generated password, `devid db env mysql shop` prints its `.env` lines, and a new password is one more command. An account may also be let make databases, for an app with one per tenant (`--create-databases`). The TUI and the app's Databases page do the same, and the app opens each client in the terminal app you pick. Each database is off until you start it, and its data stays when you stop or uninstall Devid.
-- **New projects:** `devid new laravel shop` makes a project with the framework's own tool and serves it at `https://shop.test` right away. The templates are blank PHP, Laravel with its starter kits, WordPress, Symfony, CodeIgniter, static HTML, and Node.js: React, Vue, Svelte or vanilla on Vite, Next.js, Nuxt, SvelteKit, Astro and an Express API. Laravel and Symfony use SQLite, or MySQL or PostgreSQL through an account of their own, and WordPress gets its own MySQL account, as one site or a network on subdomains or in subfolders (`--multisite`). A Node.js project's dev server starts at its first visit. The TUI (`n` on Sites) and the app's New project sheet (⌘N) do the same.
+- **New projects:** `devid new laravel shop` makes a project with the framework's own tool and serves it at `https://shop.test` right away. The templates are blank PHP, Laravel with its starter kits, WordPress, Symfony, CodeIgniter, static HTML, and Node.js: React, Vue, Svelte or vanilla on Vite, Next.js, Nuxt, SvelteKit, Astro and an Express API. Laravel and Symfony use SQLite, or MySQL or PostgreSQL through an account of their own, and WordPress gets its own MySQL account, as one site or a network on subdomains or in subfolders (`--multisite`). A Node.js project's dev server starts at its first visit. The TUI (`n` on Sites) and the app's New project sheet (⌘N, or Ctrl+N on Windows) do the same.
 - **Terminal commands:** `php`, `composer`, `php8.3` to `php8.6`, `nginx -t`, `caddy` and `mailpit` run Devid's own copies from any terminal, editor or script, and so do `mysql`, `psql`, `mongosh` and their dump tools once a database is installed, and `wp` (WP-CLI) once `devid new` has made a WordPress site. Add to PATH in the app's Settings (or `devid path on`) sets this up.
 - **AI agents:** Devid has no AI built in. `devid mcp add claude` (or `codex`) lets your own coding agent see the site of the folder it works in, PHP, logs, the `.env` lines of Devid's databases and the mail your app sent, through Devid's MCP server. It only reads unless you add it with `--allow-changes`, which lets the agent serve a folder, turn Xdebug on, start dev servers and databases, and create projects. Nothing runs until the agent starts it, and `devid mcp agents` prints the JSON for Cursor, VS Code and Claude Desktop.
-- **Interfaces:** the CLI, the TUI and, on macOS, the menu-bar app. Every action works the same in all three. `devid doctor` checks the whole setup and tells you how to fix what's wrong.
+- **Interfaces:** the CLI, the TUI and, on macOS and Windows, the desktop app. Every action works the same in all three. `devid doctor` checks the whole setup and tells you how to fix what's wrong.
 
 ## Install
 
-With the desktop app:
+On macOS, with the desktop app:
 
 ```sh
 curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.sh | sh -s -- --gui
 ```
 
-The CLI and TUI only:
+On macOS, the CLI and TUI only:
 
 ```sh
 curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.sh | sh
@@ -72,7 +72,19 @@ sudo pacman -S --needed curl nss nftables
 curl -fsSL https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.sh | sh
 ```
 
-Devid is an open-source personal project, provided as is. The macOS builds are ad-hoc signed and not notarized; the command installs them without a Gatekeeper prompt. Setup asks for your password once for `.test` DNS, Devid's CA and ports 80/443, and `devid uninstall` undoes it. The [guide](https://devid.bekenweb.com/docs) covers the install options, sites, subdomains, new projects, dev servers on demand, Laravel and Vite, PHP and extensions, web servers, Mail, databases, the desktop app, the TUI, terminal commands, HTTPS, AI agents, updates, troubleshooting and uninstall.
+On Windows 11 (x64), in PowerShell as yourself, not as administrator. With the desktop app:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.ps1))) --gui
+```
+
+The CLI and TUI only:
+
+```powershell
+irm https://github.com/hadziqmtqn/devid-binaries/releases/download/devid-latest/install.ps1 | iex
+```
+
+Devid is an open-source personal project, provided as is. The macOS builds are ad-hoc signed and not notarized; the command installs them without a Gatekeeper prompt. The Windows builds are not signed. Setup asks for an administrator once (your password, or Windows' User Account Control prompt) for `.test` DNS, Devid's CA and, on macOS and Linux, ports 80/443, and `devid uninstall` undoes it. The [guide](https://devid.bekenweb.com/docs) covers the install options, Linux and Windows, sites, subdomains, new projects, dev servers on demand, Laravel and Vite, PHP and extensions, web servers, Mail, databases, the desktop app, the TUI, terminal commands, HTTPS, AI agents, updates, troubleshooting and uninstall.
 
 ## Requirements
 
@@ -80,12 +92,13 @@ Devid is an open-source personal project, provided as is. The macOS builds are a
 |---|---|
 | macOS | Mac with Apple silicon (M series) or Intel, macOS 12 or newer. Tested by hand on an M1 with macOS 26 Tahoe and on Intel with macOS 14 Sonoma |
 | Linux | x86_64 with systemd: Ubuntu 24.04 or 26.04 with `curl` and `libnss3-tools`, or Arch Linux and the distributions built on it with `curl`, `nss` and `nftables`. Where systemd-resolved is off, as on a plain Arch install, setup turns it on and needs NetworkManager. The CLI and the TUI; no desktop app and no Apache yet. Tested by hand on Ubuntu 24.04 Desktop, Arch Linux (KDE Plasma) and CachyOS (KDE Plasma, fish) |
-| Setup | Admin password, once: `.test` DNS, Devid's CA and ports 80/443 |
-| Ports | 80 and 443 free (stop Valet first) |
+| Windows | Windows 11 on x64; also checked on Windows Server 2025. No Windows 10, no Arm and no Apache. Setup sends `.test` to Devid with a DNS rule, and the web server listens on ports 80 and 443 itself. Smart App Control is not tested yet |
+| Setup | An administrator, once: `.test` DNS, Devid's CA and, on macOS and Linux, ports 80/443 |
+| Ports | 80 and 443 free (stop Valet first), and on Windows port 53 on 127.0.0.1. If another program holds 80 or 443 on Windows, such as IIS, setup uses 8088 or 8443 instead and says so |
 | Databases | MySQL, and MongoDB 8.0 and 9.0, need macOS 14 or newer; MongoDB 7.0 runs on macOS 12. MongoDB needs a processor with AVX on x86_64 |
 | Not included | Node.js: Devid uses yours |
 
-Everything lives in `~/.devid`. `devid uninstall` undoes setup.
+Everything lives in `~/.devid` (`%USERPROFILE%\.devid` on Windows), except the desktop app and what setup adds to the system. `devid uninstall` undoes setup.
 
 ## Roadmap
 
@@ -98,7 +111,7 @@ No dates yet. New macOS versions are added as GitHub's macOS runners make testin
 - nginx, Caddy and Apache, with automatic HTTPS.
 - Node.js projects and dev servers.
 - Sharing a site through a Cloudflare tunnel.
-- The CLI, the TUI and the menu-bar app.
+- The CLI, the TUI and the desktop app.
 - Apple silicon: Devid, PHP, the extensions and the web servers built for arm64, smoke-tested on GitHub's Apple silicon runners before each release (D-046), and in daily use on an M1 (D-052).
 - Mail: Devid runs Mailpit to catch the mail your apps send, with the inbox in the desktop app (D-049, D-051).
 - Terminal commands: Devid's PHP versions, nginx, Caddy and Mailpit by name from any shell, with Add to PATH in the app (D-053).
@@ -110,16 +123,17 @@ No dates yet. New macOS versions are added as GitHub's macOS runners make testin
 - New projects: `devid new` makes PHP, Laravel, WordPress, Symfony, CodeIgniter, static and Node.js projects with each framework's own tool, served at once with their database and dev server, in the CLI, the TUI and the app. A weekly check makes every template with the real tools on macOS and Ubuntu (D-063).
 - Subdomains: every site also answers on `<sub>.<name>.test` with a certificate for it, on nginx, Caddy and Apache; database accounts that may make databases, one per tenant; and WordPress Multisite networks from `devid new` (D-065).
 - AI agents: `devid mcp`, an MCP server that Claude Code, Codex, Cursor, VS Code and Claude Desktop start themselves, read-only unless added with `--allow-changes`; `devid mcp add` and the app's AI Agents page add it in one step (D-067).
+- Windows: Windows 11 on x64, with the CLI, the TUI and the desktop app. `.test` goes through a DNS rule to Devid, PHP runs through php-cgi, started on demand since Windows has no php-fpm, and a small service stops the databases cleanly at shutdown (D-066, D-068).
 
 **Next**
 
+- The desktop app on Linux, on Ubuntu and the Arch-based distributions, x86_64 (D-069).
 - macOS 15 up to the latest macOS, on Intel, tested as far as GitHub's macOS runners allow.
 - A shorter install command, on Devid's own domain.
 
 **Later**
 
-- Windows (D-044). It is the largest effort: it needs its own PHP builds and has no php-fpm.
-- More of Linux: the desktop app, arm64, and Debian, Fedora and other distributions (D-057, D-059).
+- More of Linux: arm64, and Debian, Fedora and other distributions (D-057, D-059).
 - Developer tools: a dump viewer.
 
 **Out of scope:** Docker- or VM-based setups.
@@ -130,7 +144,7 @@ The source is a Rust workspace:
 
 - `crates/daemon`: the daemon library;
 - `crates/cli`: the `devid` binary and the TUI;
-- `crates/gui`: the desktop app (Tauri v2). It is not a default member, so build it with `-p devid-gui`; `scripts/bundle-app.sh` makes `Devid.app`.
+- `crates/gui`: the desktop app (Tauri v2). It is not a default member, so build it with `-p devid-gui`; `scripts/bundle-app.sh` makes `Devid.app` on macOS.
 
 ```sh
 cargo build
@@ -139,7 +153,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the same checks on every pull request. Every Monday, a workflow also makes each `devid new` template with the real create tools on macOS and Ubuntu (`scripts/new-e2e.sh`). To publish a release, push a `v*` tag. The release workflow then publishes `devid` to `devid-binaries`. A change users can see also updates the guide, in a `devid-site` pull request that is merged when the release ships (D-034).
+CI runs the same checks on every pull request, on Ubuntu and on Windows. Every Monday, a workflow also makes each `devid new` template with the real create tools on macOS and Ubuntu (`scripts/new-e2e.sh`). To publish a release, push a `v*` tag. The release workflow then publishes `devid` to `devid-binaries`. A change users can see also updates the guide, in a `devid-site` pull request that is merged when the release ships (D-034).
 
 The plans and decisions are in [`docs/`](docs/README.md). Start with the project context, then read the architecture and the decisions.
 
