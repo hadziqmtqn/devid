@@ -2568,11 +2568,14 @@ function agentRow(a) {
       : a.command ? busyBtn(key, 'Add', () => addAgent(a), 'ag-btn') : null);
 }
 
+/** A command as code. Its options stay whole where a line wraps: a browser may break one after its hyphens. */
+const ranCode = (cmd) => h('code.ag-ran', {}, '$', cmd.split(' ').map((w) => [' ', w.startsWith('-') ? h('span.dv-nowrap', {}, w) : w]));
+
 /** `devid mcp add|remove`'s reply as a toast: the command it ran, or why it failed, in the agent's own words. */
 function agentToast(r, done, failed, next = '') {
   S.ag.at = 0;
   if (!r.ok) return toast(failed, true, [r.error, ...r.said].filter(Boolean).join('\n'));
-  toast(done, false, h('span', {}, next, r.ran ? h('code.ag-ran', {}, '$ ' + r.ran) : null));
+  toast(done, false, h('span', {}, next, r.ran ? ranCode(r.ran) : null));
 }
 
 const addAgent = (a) => act('Adding…', () => invoke('mcp_add', { agent: a.agent, allowChanges: S.ag.allow }),
@@ -2595,8 +2598,8 @@ function setAgentsAllow(on) {
     const bad = replies.find(([, r]) => !r.ok);
     if (bad) return agentToast(bad[1], '', 'Couldn’t add Devid to ' + bad[0].label + ' again');
     S.ag.at = 0;
-    toast(on ? 'Changes allowed' : 'Read only again', false, 'Added Devid to ' + andList(replies.map(([a]) => a.label)) + ' again, '
-      + (on ? 'with' : 'without') + ' --allow-changes. New sessions get it.');
+    toast(on ? 'Changes allowed' : 'Read only again', false, h('span', {}, 'Added Devid to ' + andList(replies.map(([a]) => a.label)) + ' again, '
+      + (on ? 'with ' : 'without '), h('span.dv-nowrap', {}, '--allow-changes'), '. New sessions get it.'));
   }, 'ag-allow');
 }
 
