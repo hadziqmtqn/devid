@@ -397,6 +397,23 @@ mod tests {
         let _ = fs::remove_dir_all(&paths.home);
     }
 
+    /// On Windows, ldap gets the bundle PHP itself uses, unless the user has an ldap.conf.
+    #[test]
+    fn ldap_is_given_certificates_on_windows() {
+        let paths = temp_paths("ldap");
+        let conf = paths.home.join("ldap.conf");
+        assert_eq!(php::ldap_cacert(&paths, "8.4", &conf), None, "ldap is not installed");
+        let dir = root(&paths, "8.4").join("ldap");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ext.json"), json!({"name": "ldap", "version": "8.4.29"}).to_string()).unwrap();
+        assert_eq!(php::ldap_cacert(&paths, "8.4", &conf), Some(crate::ca::cacert(&paths)));
+        fs::write(&conf, "TLS_CACERT my-ca.pem\n").unwrap();
+        assert_eq!(php::ldap_cacert(&paths, "8.4", &conf), None, "the user's own file stays in use");
+        let set = php::env(&paths, "8.4").iter().any(|(k, _)| k == "LDAPTLS_CACERT");
+        assert_eq!(set, cfg!(windows) && !Path::new(php::LDAP_CONF).exists());
+        let _ = fs::remove_dir_all(&paths.home);
+    }
+
     #[test]
     fn ini_points_at_the_installed_file() {
         let so = Path::new("/h/php-ext/8.4/apcu/apcu.so");
