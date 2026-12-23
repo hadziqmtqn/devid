@@ -280,8 +280,9 @@ try {
     Write-Host 'ok: the preshutdown signal stopped the daemon cleanly, and the task started it again'
 
     Step 'devid uninstall --purge'
-    # The build under test, not the installed devid.exe, which uninstall deletes.
-    Devid uninstall --purge | Write-Host
+    # The installed devid.exe, as a user runs it: Windows cannot delete it while it runs.
+    & $installed uninstall --purge | Write-Host
+    if ($LASTEXITCODE -ne 0) { Fail "devid uninstall exited $LASTEXITCODE" }
     WaitFor 'Devid to stop' { -not (Get-Process -Name devid, nginx, php-cgi -ErrorAction SilentlyContinue) } 30
     if (Test-Path $home_) { Fail "$home_ is still there: $(Get-ChildItem -Recurse $home_ | Out-String)" }
     if (Task) { Fail 'the task is still there' }
