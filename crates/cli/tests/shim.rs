@@ -80,6 +80,56 @@ fn php_shim_follows_the_site_version() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Windows has no exec, so a shim runs beside its program there (D-066) and must not be in its way:
+/// Ctrl+C and the exit code are the program's, ending the shim ends the program, and what the
+/// program left in the background goes on.
+#[cfg(windows)]
+#[test]
+fn a_shim_on_windows_lives_as_long_as_its_program() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    unsafe extern "system" {
+        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    }
+    let root = temp_root("devid-shim-win-it");
+    let home = root.join("home");
+    stand_in(&home.join(r"php\8.5\php.exe"), "php", &[("version", "8.5")]);
+    make_shim(&root, "php");
+    let start = |command: &str| {
+        // Ctrl+Break can be sent to a process group alone; Ctrl+C would reach the tests too.
+        let mut php = Command::new(root.join("php.exe"));
+        php.arg(command).env("DEVID_HOME", &home).creation_flags(CREATE_NEW_PROCESS_GROUP).spawn().unwrap()
+    };
+    let php = || pid_of(&home, "php");
+
+    let mut shim = start("wait");
+    wait_for("php to start", || php().is_some());
+    // SAFETY: a plain call; the group is the shim's.
+    assert_ne!(
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, shim.id()) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    assert_eq!(shim.wait().unwrap().code(), Some(5), "the shim waits for php's own answer to Ctrl+Break");
+
+    let mut shim = start("wait");
+    wait_for("php to start again", || php().is_some());
+    let pid = php().unwrap();
+    shim.kill().unwrap();
+    shim.wait().unwrap();
+    wait_for("php to end with its shim", || !alive(pid));
+
+    assert_eq!(start("background").wait().unwrap().code(), Some(0));
+    wait_for("php's own background process", || php().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let pid = php().expect("the background process outlives the php that started it").to_string();
+    assert!(Command::new("taskkill").args(["/f", "/pid", &pid]).output().unwrap().status.success());
+    wait_for("the background process to end", || php().is_none());
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn setup_and_uninstall_dry_runs_change_nothing() {
     let root = temp_root("devid-setup-dry-it");
