@@ -6,7 +6,7 @@
 //! - W3d: PATH in the registry; the elevated step, run after UAC's prompt: an NRPT rule that sends
 //!   `.test` to Devid's DNS on 127.0.0.1:53, and the CA in the machine's Root store; the web server
 //!   on 80 and 443 itself, and `devid doctor`'s checks of the rule and of whatever holds those ports;
-//! - W5: the desktop app and Open in Terminal.
+//! - W5 and W6: the desktop app and Open in Terminal.
 
 use super::Check;
 use crate::{
@@ -35,9 +35,11 @@ pub const ADMIN: &str = "an administrator";
 pub const ELEVATE_WITH: &str = "UAC";
 /// What the system setup sets up, as setup and uninstall name it.
 pub const SYSTEM_SETUP: &str = "system setup (.test DNS, CA trust)";
-/// `explorer.exe <url>` opens it in the default browser.
+/// `explorer.exe <url>` opens it in the default browser, and exits with 1 when it did.
 pub const OPEN_COMMAND: &str = "explorer";
 pub const COPY_COMMANDS: &[&[&str]] = &[&["clip"]];
+/// Where cloudflared's 64-bit and 32-bit MSI put it, for Share (D-037).
+pub const CLOUDFLARED_DIRS: &[&str] = &[r"C:\Program Files\cloudflared", r"C:\Program Files (x86)\cloudflared"];
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
 /// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
@@ -802,9 +804,29 @@ pub fn os_checks(paths: &Paths) -> Vec<Check> {
     checks
 }
 
-/// W5: Windows Terminal, else PowerShell.
-pub fn terminal_command(_dir: &str) -> Result<Command, String> {
-    Err("Open in Terminal comes to Windows in Phase 17 W5".into())
+/// The terminal to open in `dir` and its arguments; `found` says which programs exist. Windows
+/// Terminal comes with Windows 11, as an app alias. The others are console programs, which `start`
+/// gives a window of their own: started by the TUI itself, they would write into its console.
+fn terminal_for(dir: &str, local: &Path, programs: &Path, found: impl Fn(&Path) -> bool) -> (PathBuf, Vec<String>) {
+    let wt = local.join(r"Microsoft\WindowsApps\wt.exe");
+    if found(&wt) {
+        // Windows Terminal reads `;` as the end of a command; `\;` is a plain one.
+        return (wt, vec!["-d".into(), dir.replace(';', r"\;")]);
+    }
+    let pwsh = programs.join(r"PowerShell\7\pwsh.exe");
+    let shell = if found(&pwsh) { pwsh } else { powershell() };
+    let args = ["/d", "/c", "start", "", &shell.to_string_lossy(), "-NoLogo"].map(String::from);
+    (system32("cmd.exe"), args.to_vec())
+}
+
+/// Opens Windows Terminal in `dir`, else PowerShell.
+pub fn terminal_command(dir: &str) -> Result<Command, String> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from).unwrap_or_default();
+    // `exists`: `is_file` may not follow an app alias.
+    let (program, args) = terminal_for(dir, &var("LOCALAPPDATA"), &var("ProgramFiles"), |p| p.exists());
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(dir);
+    Ok(cmd)
 }
 
 /// Apache waits on Windows, as on Linux (D-066).
@@ -828,6 +850,22 @@ pub fn established(_pgid: i32, _port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_in_terminal_takes_windows_terminal_first() {
+        let (local, programs) = (Path::new("/local"), Path::new("/programs"));
+        let (program, args) = terminal_for("/sites/a;b", local, programs, |_| true);
+        assert!(program.starts_with(local) && program.to_string_lossy().ends_with("wt.exe"), "{program:?}");
+        assert_eq!(args, ["-d", r"/sites/a\;b"]);
+
+        // Without it, PowerShell in a window of its own, in the folder `terminal_command` sets.
+        let (program, args) = terminal_for("/sites/shop", local, programs, |p| !p.starts_with(local));
+        assert!(program.to_string_lossy().ends_with("cmd.exe"), "{program:?}");
+        assert_eq!(args[..4], ["/d", "/c", "start", ""]);
+        assert!(args[4].ends_with("pwsh.exe"), "{args:?}");
+        let (_, args) = terminal_for("/sites/shop", local, programs, |_| false);
+        assert!(args[4].ends_with("powershell.exe"), "every Windows has it: {args:?}");
+    }
 
     /// Each user has a task of their own, since task names are the machine's.
     #[test]

@@ -1148,7 +1148,10 @@ impl App {
             KeyCode::Char('s') if self.page == Page::Settings => return Action::Handover(vec!["setup".into()]),
             KeyCode::Char('X') if self.page == Page::Settings => {
                 self.mode = Mode::ConfirmHandover {
-                    question: "Uninstall Devid? The TUI closes; sites stop and the system setup is undone (sudo). ~/.devid data is kept.".into(),
+                    question: format!(
+                        "Uninstall Devid? The TUI closes; sites stop and the system setup is undone ({}). ~/.devid data is kept.",
+                        devid_daemon::platform::ELEVATE_WITH
+                    ),
                     args: vec!["uninstall".into()],
                 };
             }
@@ -1525,7 +1528,7 @@ impl App {
                 let text = text.trim();
                 let (request, done) = match &purpose {
                     InputFor::Link | InputFor::Park => {
-                        let path = expand_tilde(text);
+                        let path = crate::expand_tilde(text);
                         if path.is_empty() {
                             return Action::None;
                         }
@@ -1760,17 +1763,6 @@ impl App {
 /// "MySQL" for "mysql".
 fn engine_label(engine: &str) -> String {
     devid_daemon::db::Engine::parse(engine).map_or_else(|| engine.to_string(), |e| e.label().to_string())
-}
-
-/// `~/x` -> the user's home and `/x` (`~\x` too on Windows); the daemon needs absolute paths (it
-/// also checks they exist).
-pub fn expand_tilde(path: &str) -> String {
-    match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\')) => {
-            format!("{}{rest}", devid_daemon::paths::user_home().display())
-        }
-        _ => path.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -2581,14 +2573,5 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("admin / pw")));
         assert!(matches!(app.handle_key(ch('o')), Action::Do(Effect::OpenUrl(u)) if u == "https://shop.test"));
         assert!(matches!(app.handle_key(key(KeyCode::Esc)), Action::Refresh));
-    }
-
-    #[test]
-    fn tilde() {
-        let home = devid_daemon::paths::user_home().display().to_string();
-        assert_eq!(expand_tilde("~"), home);
-        assert_eq!(expand_tilde("~/a"), format!("{home}/a"));
-        assert_eq!(expand_tilde("~other/a"), "~other/a");
-        assert_eq!(expand_tilde("/abs"), "/abs");
     }
 }

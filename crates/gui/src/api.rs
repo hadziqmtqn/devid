@@ -223,7 +223,7 @@ pub async fn copy_log_path(name: String) -> Result<String, String> {
     let paths = Paths::from_env();
     let path = log_paths(&paths)?
         .into_iter()
-        .find(|p| p.ends_with(&format!("/{name}")))
+        .find(|p| Path::new(p).file_name().is_some_and(|f| f == name.as_str()))
         .ok_or(format!("no log named {name}"))?;
     os::copy(&path).map(|_| format!("Copied {path}"))
 }
@@ -235,8 +235,10 @@ pub async fn copy_db(engine: String, name: Option<String>, password: bool) -> Re
     let v = request(&Paths::from_env(), &Request::DbEnv { engine, name })?;
     let who = v["name"].as_str().unwrap_or("?").to_string();
     if password {
-        let pw =
-            v["password"].as_str().filter(|p| !p.is_empty()).ok_or(format!("{who} has no password from this Mac"))?;
+        let pw = v["password"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .ok_or(format!("{who} has no password from this computer"))?;
         return os::copy(pw).map(|_| format!("Copied {who}'s password"));
     }
     let lines: Vec<&str> = items(&v["env"]).filter_map(Value::as_str).collect();
@@ -256,7 +258,7 @@ pub async fn copy_text(text: String, what: String) -> Result<String, String> {
 pub async fn sites_folder() -> Result<String, String> {
     let dir = devid_daemon::paths::user_home().join("Sites");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir.canonicalize().unwrap_or(dir).display().to_string())
+    Ok(devid_daemon::paths::canonical(&dir).unwrap_or(dir).display().to_string())
 }
 
 /// The active or chosen web server's generated config, read-only.
@@ -558,7 +560,7 @@ fn known(paths: &Paths, path: &str, finder: bool) -> Result<(), String> {
     ok.extend(items(&sites["parked"]).filter_map(Value::as_str));
     ok.extend(items(&sites["ignored"]).filter_map(|i| i["path"].as_str()));
     let home = paths.home.display().to_string();
-    let mail = format!("{home}/mail");
+    let mail = paths.home.join("mail").display().to_string();
     let servers = if finder { request(paths, &Request::ServerList)? } else { Value::Null };
     let logs = if finder { log_paths(paths)? } else { Vec::new() };
     let status = if finder { request(paths, &Request::Status)? } else { Value::Null };
