@@ -556,12 +556,17 @@ Windows' own curl 8.8.0 on that VPS (build 26100.1742, no updates) exits 43 on e
   - **Why:** Windows had locked the Administrator account one second after the new files came, since bots on the internet guess that server's RDP password. The security log has the lockout (event 4740, 15:59:25). Windows starts no task as a locked account: `daemon.log` shows no new start, and the five-minute runs at 16:00 and 16:05 were missed too. SSH was refused as well.
   - **It came back by itself:** the lockout ended after 10 minutes, and the task's five-minute trigger started the new daemon 36 s later. `devid doctor` said all good. The app stayed on rc.4, since setup had stopped before it.
   - **Not fixed in 0.25.0:** the message names a log that says nothing about it, and setup could start the daemon itself when Task Scheduler does not. A PC that nobody attacks meets this only after ten wrong passwords in ten minutes.
-  - **Fixed for the next version** (2026-12-24, branch `windows-task-refused`; D-068's amendment of that day has the design):
+  - **Fixed for the next version** (2026-12-24, PR #242; D-068's amendment of that day has the design):
     - When no daemon answers 15 s after setup asked for the task, setup starts one itself, says why, and goes on with its other steps. So it does after the UAC step.
     - When that fails too, the error names the cause, such as the locked account, and what kept the daemon from starting.
     - `self-update` runs the new version's `setup`, so the first update to that version has it already.
-  - **The checks for it:** the choice of the way and the message have unit tests on every system. In CI, `scripts/windows-setup-e2e.ps1` locks the runner's own account with wrong passwords and then runs `self-update`: the site must answer afterwards, and the task must start the daemon again once the account is unlocked.
-  - **Not checked:** a real sign-out or shutdown of a PC whose daemon setup had started this way, which CI cannot do.
+  - **Checked on CI's Windows Server 2025 runner** (run 51487319793, d7fd216). `scripts/windows-setup-e2e.ps1` locks the runner's own account with wrong passwords, as the bots did here. Then:
+    - `self-update`, in a job like an SSH session's, names the lock and ends with exit code 0, and the site answers. The elevated step does the same.
+    - The preshutdown signal stops that daemon as cleanly as the task's.
+    - `devid setup` in a job that lets nothing leave it ends with exit code 1 and both reasons: the lock, and "Access is denied".
+    - Once the account is unlocked, the task's time trigger starts the daemon again. The script has it fire every minute instead of every five.
+  - **What Task Scheduler says of the lock:** nothing. It took the request to run the task, and the task's last result still read 0 afterwards. Only the account's lockout state tells.
+  - **Not checked:** a real sign-out or shutdown of a PC whose daemon setup had started this way, which CI cannot do, and any of this from a terminal on a Windows 11 desktop.
 - **The guide:** devid-site#29 was merged on 2026-12-24 and has been live since 00:38 UTC, with `/docs/windows` and `/id/docs/windows`, Windows on the other pages, the roadmap's 0.25 entry and the landing page's Windows tab. All 56 pages answer, none of their 1,875 internal links is broken, and the install scripts they name are the release's.
 - **Not checked:** the app's changes since the owner's last try, which nobody has used by hand yet ("Left for the owner over RDP" above), the app on Windows 11 itself, since only the CLI ran there (W1's VM), Windows 11 Home, projects on a Dev Drive, and a PC in daily use.
 - **Open, the owner's calls:** signing `devid.exe`, without which Smart App Control blocks it, and one Devid user per PC.
