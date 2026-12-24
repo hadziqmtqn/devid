@@ -135,6 +135,8 @@ function h(tag, attrs, ...kids) {
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'checked' || k === 'value' || k === 'disabled') el[k] = v;
+    // The page's policy (style-src 'self') ignores a style attribute; the style object is allowed.
+    else if (k === 'style') el.style.cssText = v;
     // A title shows as a hint, not as WebKit's native tooltip (see "hints" below). A frame keeps its
     // title: there it names the frame for screen readers and shows nothing.
     else if (k === 'title' && name !== 'iframe') {
