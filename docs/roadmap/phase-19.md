@@ -2,7 +2,7 @@
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
 > Verified against: 2026-12-24 (Devid 0.25.0, main 8b4ae83; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066)
-> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, started on 2026-12-24, the day Phase 17 closed with 0.25.0. The design under "Proposal" is Claude's; X1 tests it on the owner's VMs.
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, started on 2026-12-24, the day Phase 17 closed with 0.25.0; Arch with KDE Plasma is done ("X1 results"). The design under "Proposal" is Claude's; X1 tests it on the owner's VMs.
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
@@ -22,7 +22,7 @@ Checked against main at 0.25.0 (8b4ae83). The plan of 2026-12-20 was written bef
   |---|---|---|
   | Closing the last window | the app restarts itself with its icon only, to give the window's memory back (D-027; `main.rs`, `RunEvent::ExitRequested`) | the same: where no tray shows, that leaves an app nobody sees. It should end |
   | One running copy | LaunchServices on macOS, a mutex and an event on Windows (`first_copy`) | nothing: a second launch is a second app |
-  | Tray | Tauri's `tray-icon` (`tray.rs`), started before the window | AppIndicator, loaded when the app starts. From its source, `libappindicator-sys` panics when the library is missing, which would end the app; X1 checks it |
+  | Tray | Tauri's `tray-icon` (`tray.rs`), started before the window | AppIndicator, loaded when the app starts. When the library is missing, `libappindicator-sys` panics, which ends the app (confirmed in X1) |
   | Notifications | NSUserNotificationCenter and Windows toasts (D-050; `notify.rs`) | `notify::post` does nothing |
   | Folder dialog | `osascript`; Windows' own dialog (`choose_folder`) | `osascript`, so it fails |
   | Open a site, a file, a folder | `/usr/bin/open` with macOS's flags; the Windows shell | the same `/usr/bin/open` and flags, which are not Linux's |
@@ -30,6 +30,7 @@ Checked against main at 0.25.0 (8b4ae83). The plan of 2026-12-20 was written bef
   | Open in Terminal, `devid setup` and others in a terminal | Terminal and `.command` files; Windows Terminal and `.cmd` files | the CLI's list in `platform/linux.rs` opens a terminal in a folder, but does not run a script in it |
   | The PATH the app sees | the login shell (`sh`-style `"$0" "$@"`); the registry on Windows (`devid_in_shell`) | the macOS way, which bash and zsh understand and fish does not |
   | Start at login | a LaunchAgent; the user's Run key (`install::set_app_agent`) | writes a LaunchAgent, which nothing on Linux reads |
+  | Noticing an update | the file's identity against the running one (`binary_id`), then a restart | never notices: `current_exe()` names the deleted file (found in X1) |
   | Install | `~/Applications/Devid.app`; `%LOCALAPPDATA%\Programs\Devid` and a Start menu shortcut | refused |
 
 ## Proposal (D-069)
@@ -58,6 +59,90 @@ These are the starting answers. X1 checks each on the VMs before anything is bui
 7. Wayland: the window's size and place, focus after the folder dialog.
 8. The `.desktop` file: the app shows in the menu with its icon; the autostart entry, if X1 keeps it.
 9. The glib Dependabot alert dismissed on 2026-11-22 (GTK3 through Tauri): still present, and whether a Tauri or wry update removes it.
+
+## X1 results (2026-12-24, so far)
+
+Arch with KDE Plasma is done. CachyOS, Ubuntu's GNOME and Xfce are still open, so nothing here is final for them.
+
+### Setup
+
+- **The VM:** the owner's Arch VM: Plasma 6.8.3 on Wayland, kernel 7.3.5, glibc 2.44, 2 CPUs, 3.9 GB of RAM, a 1024×768 screen, and no GPU, so every program draws in software.
+- **The app:** the spike on the local branch `spike/app-linux-x1`, linked for Linux on the M1 and never run there (D-013). It asks for glibc 2.39 at most, which Ubuntu 24.04 has.
+- **Devid:** the released 0.25.0 with one PHP 8.5 site and PostgreSQL 18.7.
+- **The checks:** in the owner's own Plasma session, over SSH, with a mouse and a keyboard made through uinput, so clicks and keys go the way a user's do. The scripts are in the branch's `spike/linux-app/`.
+- **Afterwards** the VM is as it was: its packages, settings files and units match the record taken first. The one other file is Java's certificate store, which `update-ca-trust` rewrites on every run; Devid's CA is not in it.
+
+### Answers
+
+**1. WebKitGTK 4.1.** Ubuntu has it on every stock desktop, Arch does not.
+
+| System | WebKitGTK 4.1 | On a stock desktop install | From |
+|---|---|---|---|
+| Ubuntu 24.04 | 2.50.4 on the image, 2.52.6 in the updates | yes | package lists |
+| Ubuntu 26.04 | 2.52.3 | yes | package lists |
+| Xubuntu 24.04 and 26.04 | as Ubuntu | yes | package lists |
+| Arch, KDE Plasma | 2.54.3 a month ago, 2.54.5 now | **no**: 13 packages, 44 MB to download | the VM |
+
+On Arch the message about the missing package has to say `sudo pacman -Syu webkit2gtk-4.1`. With the VM's month-old lists, plain `-S` asked the mirrors for 4 files that they no longer had.
+
+**2. Closing and opening: it works as D-069 says.**
+
+- Over three rounds of opening and closing, asked ten times a second, the site answered 55 of 55 times and PostgreSQL 55 of 55. The daemon kept its process.
+- The app ended 50 to 150 ms after the window closed, and WebKit's processes with it.
+- A site linked by the CLI while the app was closed was in the list when the menu opened it again.
+- A second open from the menu brings the window forward, also when it is minimized, and leaves one copy. This needed code of our own: Wayland raises a window only with the token that the menu gives the second copy, and tao 0.38 ends that copy before GTK's own message has left.
+- A restart, as after an update, worked 3 of 3 times.
+
+**3. The tray icon: it works on Plasma, with limits.**
+
+- The icon shows, and both buttons open the full menu. "Open Devid" opens a closed window.
+- **It cannot raise an open window on Wayland.** The window stays behind the others and only its task bar button lights up, because the AppIndicator library passes no token on.
+- macOS's black glyph stays black, so it would vanish on a dark panel. The icon has to be the colored one, as on Windows.
+- Without the library the app ends at once, so the app has to look for it first. This VM had one only through `network-manager-applet`.
+- The library calls itself deprecated in the log.
+- It keeps a process of 28 to 31 MB running that is otherwise not there.
+
+**4. Memory:** PSS, which splits shared pages among the programs that use them.
+
+| State | Arch, Plasma | macOS (Phase 7) |
+|---|---|---|
+| Window open on Sites | 274 MB (192 MB private): app 102, web page 139, network 33 | 82 to 115 MB |
+| After a visit to every page | 288 MB | not measured |
+| Icon only | 28 to 31 MB | 6 to 21 MB |
+| Window closed, no icon | 0, no process | the same as icon only |
+
+- An open window uses 0.6 to 0.9% of one CPU; the icon alone uses none.
+- About 70 MB of the open window is Mesa and LLVM drawing in software. A computer with a GPU should not need them, which a VM cannot show.
+- Telling WebKit to use no GPU at all saves 12 MB, which is not worth a setting.
+- The page is up 1.2 s after the menu entry starts.
+
+**5. Notifications: shown with Devid's name and icon; a click opens Mail and brings the window forward.** Both ways do this on Plasma: Devid's own call to the freedesktop service, and GLib's, which picks the service of the desktop. A notification that is still on screen when the app closes does nothing when clicked, so the app should withdraw it as it closes.
+
+**6. The folder dialog: Plasma's own dialog opens through the portal.** Choosing and cancelling both reach the app.
+
+**7. Wayland.**
+
+- **Size:** the window was wider than the screen at first. Wayland names no primary screen, so the app could not fit itself; taking any screen instead gives 984×680 here.
+- **Place:** the desktop decides it and does not tell the app. Plasma put it in the middle.
+- **Title bar:** Plasma draws its own, so the page needs no window buttons.
+- **Focus** goes back to Devid's window after the folder dialog.
+- The app also runs on X11 through XWayland, with the same results. Plasma 6.8 has no X11 session of its own.
+
+**8. The menu entry: found by name, with its icon.** The title bar and the task bar showed a stand-in icon until the app named itself `dev.devid.app`, as its menu entry is called. The entry in `~/.config/autostart` works too: systemd starts the app in the background at login, and the menu then opens its window. Without a tray icon it would only open a window at every login.
+
+**9. The glib alert is gone.** Tauri 2.13 brought glib 0.22.11 (devid#198), and GitHub marks the alert fixed since 2026-12-11. The app stays on GTK 3.
+
+### What this changes in the plan, so far
+
+- **Closing ends the app**: confirmed.
+- **X2 gets five more things to do:** hand a second launch over with its token; name the program `dev.devid.app`; fit the window without a primary screen; notice an update by the path the app started from; withdraw its notifications as it closes.
+- **The tray icon and "Open Devid at login"** look like things to leave out of the first Linux release: the icon cannot raise the window on Wayland, needs a library that stock Arch lacks, and costs 30 MB; the login entry has little to do without it. GNOME and Xfce have to be seen first.
+
+### Still open
+
+- **CachyOS:** the same checks, with fish as the login shell.
+- **Ubuntu 24.04:** GNOME with and without the AppIndicator extension, on Wayland and X11. The owner is installing the VM.
+- **Xfce:** on the Ubuntu VM or on GitHub's runners.
 
 ## Milestones
 
