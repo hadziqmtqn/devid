@@ -1243,7 +1243,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             Ok(json!({"ok": true, "autostart": enabled}))
         }),
         Request::LoginItem { enabled, app } => {
-            let app = install::set_app_agent(enabled, app.as_deref())?;
+            let app = install::set_app_agent(&state.paths, enabled, app.as_deref())?;
             Ok(json!({"ok": true, "login_item": app}))
         }
         Request::ShellPath { enabled } => {

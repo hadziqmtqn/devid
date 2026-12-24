@@ -7,6 +7,8 @@
 // Windows (Phase 17 W5) takes icon.ico and tray-windows.png from icon.png: `sips -z` makes the
 // 16, 24, 32, 48, 64 and 256 px PNGs, and icon.ico holds them as PNG entries; tray-windows.png is
 // the 32 px one.
+// Linux (Phase 19 X3) takes hicolor/<size>.png from icon.icns: `iconutil -c iconset icon.icns` gives
+// the 16, 32, 128, 256 and 512 px PNGs under their sizes, and the 64 px one as icon_32x32@2x.png.
 // The shapes are in the SVG's units with y pointing down, as on the logo canvas.
 import CoreGraphics
 import Foundation

@@ -217,13 +217,41 @@ jobs:
           key: musl
       - run: cargo build --release --target x86_64-unknown-linux-musl --bin devid
       - run: scripts/linux-e2e.sh target/x86_64-unknown-linux-musl/release/devid
+      # The desktop app's install and uninstall with a stand-in for the app (Phase 19 X3): the runner
+      # has no WebKitGTK, so setup and doctor have to name Ubuntu's package.
+      - run: scripts/linux-app-e2e.sh target/x86_64-unknown-linux-musl/release/devid
+
+  linux-app-e2e:
+    # Phase 19 X3 (D-069): the release app for Linux, packed as setup unpacks it, installed by
+    # `devid setup --gui` from a release on disk: its files, menu entry and icons, an update, and an
+    # uninstall while the app runs on a virtual screen, which must leave the home folder as it was.
+    # Built on 24.04, the oldest Ubuntu Devid runs on. linux-e2e and arch-e2e do the same with a
+    # stand-in for the app, on systems without WebKitGTK.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev desktop-file-utils xvfb
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-app
+      - run: cargo build --bin devid
+      - run: scripts/bundle-app-linux.sh dist
+      - run: scripts/linux-app-e2e.sh target/debug/devid dist/Devid-linux-x86_64.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Devid-linux-x86_64
+          path: dist/Devid-linux-x86_64.tar.gz
+          retention-days: 7
 
   arch-e2e:
     # The same end to end on Arch (Phase 13 A3, D-059), in a VM on the runner: Arch's cloud image
     # under QEMU/KVM, set up like a desktop install (NetworkManager, systemd-resolved off). There
     # setup turns systemd-resolved on and trusts the CA through p11-kit, and uninstall must put
-    # /etc/resolv.conf and systemd-resolved back as they were. Then db-e2e.sh runs the databases with
-    # the musl build (Phase 14 D5), so every pull request checks them on macOS, Ubuntu and Arch.
+    # /etc/resolv.conf and systemd-resolved back as they were. Then linux-app-e2e.sh installs a
+    # stand-in for the desktop app (Phase 19 X3), and db-e2e.sh runs the databases with the musl build
+    # (Phase 14 D5), so every pull request checks them on macOS, Ubuntu and Arch.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -242,6 +270,8 @@ jobs:
         timeout-minutes: 15
       - name: Setup, a site over HTTPS, and uninstall on Arch
         run: scripts/arch-vm.sh e2e target/x86_64-unknown-linux-musl/release/devid
+      - name: The desktop app's install and uninstall on Arch, without WebKitGTK
+        run: scripts/arch-vm.sh app-e2e target/x86_64-unknown-linux-musl/release/devid
       - name: MySQL, PostgreSQL and MongoDB on Arch
         run: scripts/arch-vm.sh db-e2e target/x86_64-unknown-linux-musl/release/devid
       - uses: actions/upload-artifact@v7

@@ -5,7 +5,7 @@
 use crate::{
     helper,
     paths::{Paths, user_home},
-    sys,
+    platform, sys,
 };
 use std::{
     fs, io,
@@ -62,19 +62,26 @@ pub fn app_agent_plist_path() -> PathBuf {
 
 /// The installed desktop app (Phase 7 G4), with no sudo or administrator: ~/Applications/Devid.app
 /// on macOS; on Windows (W5b) the folder of the app's files under the user's own programs,
-/// `%LOCALAPPDATA%\Programs\Devid`, where Windows puts a program installed for one user.
-pub fn app_bundle() -> PathBuf {
-    match cfg!(windows) {
-        true => user_home().join(r"AppData\Local\Programs\Devid"),
-        false => user_home().join("Applications/Devid.app"),
+/// `%LOCALAPPDATA%\Programs\Devid`, where Windows puts a program installed for one user; on Linux
+/// (Phase 19 X3) `~/.devid/app`, which its entry in the application menu starts.
+pub fn app_bundle(paths: &Paths) -> PathBuf {
+    if cfg!(windows) {
+        user_home().join(r"AppData\Local\Programs\Devid")
+    } else if cfg!(target_os = "macos") {
+        user_home().join("Applications/Devid.app")
+    } else {
+        platform::linux::app::folder(paths)
     }
 }
 
 /// The app's binary, which the login item runs.
-pub fn default_app() -> PathBuf {
-    match cfg!(windows) {
-        true => app_bundle().join("devid-gui.exe"),
-        false => app_bundle().join("Contents/MacOS/devid-gui"),
+pub fn default_app(paths: &Paths) -> PathBuf {
+    if cfg!(windows) {
+        app_bundle(paths).join("devid-gui.exe")
+    } else if cfg!(target_os = "macos") {
+        app_bundle(paths).join("Contents/MacOS/devid-gui")
+    } else {
+        platform::linux::app::binary(paths)
     }
 }
 
@@ -87,11 +94,18 @@ pub fn start_menu_shortcut() -> PathBuf {
 /// Opens the desktop app's menu-bar icon at login (`--background`), or stops doing so.
 /// Only writes or removes the login item: starting it now would start a second copy next to a
 /// running app; the system reads it at the next login. Returns the app it opens, if any.
-pub fn set_app_agent(enabled: bool, app: Option<&str>) -> Result<Option<String>, String> {
+pub fn set_app_agent(paths: &Paths, enabled: bool, app: Option<&str>) -> Result<Option<String>, String> {
     if !enabled {
         return remove_login_item().map(|_| None);
     }
-    let app = app.map(PathBuf::from).unwrap_or_else(default_app);
+    if !platform::APP_AT_LOGIN {
+        return Err(format!(
+            "the Devid app does not open at login on {}: your sites and databases start without it, and the \
+             application menu opens it",
+            platform::NAME
+        ));
+    }
+    let app = app.map(PathBuf::from).unwrap_or_else(|| default_app(paths));
     if !app.is_file() {
         return Err(format!("the Devid app is not installed at {}", app.display()));
     }

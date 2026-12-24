@@ -61,8 +61,8 @@ pub const SHUTDOWN_SERVICE: &str = "DevidShutdown";
 /// How long Windows waits for that service at shutdown, in milliseconds (its `PreshutdownTimeout`).
 /// MySQL and PostgreSQL stopped in well under a second on the VPS; this is room for a busy one.
 pub const PRESHUTDOWN_TIMEOUT_MS: u32 = 60_000;
-/// The desktop app (Phase 17 W5): `devid setup --gui` installs it, self-update keeps it current.
-pub const DESKTOP_APP: bool = true;
+/// "Open Devid at login" (D-031): the app starts as its icon in the notification area.
+pub const APP_AT_LOGIN: bool = true;
 
 /// This PC's devid binary in a devid release (install.ps1 and self-update, W4).
 pub const DEVID_ASSET: &str = "devid-windows-x86_64.exe";
@@ -374,6 +374,11 @@ fn ports_to_move(taken: &[(u16, &'static str, Vec<String>)]) -> Vec<(u16, u16, S
             _ => None,
         })
         .collect()
+}
+
+/// WebView2, which draws the app's page, comes with Windows 11.
+pub fn app_missing() -> Option<String> {
+    None
 }
 
 /// Before setup starts the daemon: moves the web server off port 80 or 443 while another program
