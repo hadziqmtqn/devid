@@ -126,7 +126,8 @@ function SetPolicy([string]$inf) {
 }
 
 # What the installed devid.exe says to `arguments`, and its exit code, from a process of its own in a
-# new job with `limits`, as an SSH session or a terminal may have.
+# new job with `limits`, as an SSH session or a terminal may have. The runner's own job lets nothing
+# leave it.
 function InJob([int]$limits, [string[]]$arguments) {
     $job = Start-Job -ScriptBlock {
         param([int]$limits, [string]$devid, [string[]]$arguments)
@@ -368,14 +369,13 @@ public static extern bool LogonUserW(string user, string domain, string password
         $said = InJob 0x2800 'self-update'
         Remove-Item Env:DEVID_RELEASE_BASE
         Write-Host ("the task's last result: 0x{0:X8}" -f (Get-ScheduledTaskInfo -TaskName $TaskName.TrimStart('\')).LastTaskResult)
-        # Setup's words, or schtasks' own when it already refuses to register the task.
-        $why = 'has locked this account|currently locked out'
+        $why = 'Windows has locked this account'
         if ($said -notmatch $why -or $said -notmatch 'exit code 0$') { Fail "self-update with the account locked: $said" }
         $daemon = Daemons $installed
         if ($daemon.Count -ne 1) { Fail "expected one daemon running $installed, found $($daemon.Count)" }
         WaitForSite 'after the update with the account locked'
-        $said = (& $installed helper install 2>&1) -join "`n"
-        Write-Host $said
+        $said = InJob 0x2800 'helper', 'install'
+        if ($said -notmatch $why -or $said -notmatch 'exit code 0$') { Fail "the elevated step with the account locked: $said" }
         WaitFor 'the daemon to restart' { -not (Get-Process -Id $daemon[0].ProcessId -ErrorAction SilentlyContinue) } 30
         WaitForSite 'after the elevated step with the account locked'
         Signal

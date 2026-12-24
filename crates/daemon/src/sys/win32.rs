@@ -2241,20 +2241,17 @@ mod tests {
         }
         let token = unelevated_token().unwrap();
         let env = crate::sys::environment_block(&std::env::vars_os().collect::<Vec<_>>());
-        let cmd = |line: &str| {
-            let (cmd, folder) = (r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32");
-            start_alone_as(Some(&token), &wide(cmd), wide(&format!("cmd.exe {line}")), &env, &wide(folder)).unwrap()
+        let start = |token: Option<&Handle>, program: &str, args: &str| {
+            let folder = r"C:\Windows\System32";
+            let line = wide(&format!("{program} {args}"));
+            start_alone_as(token, &wide(&format!(r"{folder}\{program}")), line, &env, &wide(folder)).unwrap()
         };
-        let file = std::env::temp_dir().join(format!("devid-rights-{}.txt", std::process::id()));
-        let to = file.display();
-        // `net session` needs an administrator; S-1-16-8192 is medium integrity.
-        let line = format!("(net session >nul 2>&1 && echo admin || echo user) >{to} & whoami /groups >>{to}");
-        assert_eq!(cmd(&format!("/d /s /c \"{line}\"")).wait(), 0);
-        let rights = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
-        std::fs::remove_file(&file).unwrap();
-        assert!(rights.starts_with("user") && rights.contains("S-1-16-8192"), "{rights}");
+        // fltmc lists the file system's drivers to an administrator only.
+        assert_eq!(start(None, "cmd.exe", "/d /c fltmc").wait(), 0, "as this process");
+        assert_ne!(start(Some(&token), "cmd.exe", "/d /c fltmc").wait(), 0, "without its rights");
 
-        let daemon = cmd("/d /c ping -n 30 127.0.0.1");
+        let daemon = start(Some(&token), "ping.exe", "-n 30 127.0.0.1");
+        assert_eq!(integrity(daemon.handle.0), 0x2000);
         // With a restricting SID, Windows grants what that SID alone would get as well.
         // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
         let client = with_token_user(unsafe { GetCurrentProcess() }, |user| {
@@ -2284,6 +2281,27 @@ mod tests {
         unsafe { SetThreadToken(null(), null_mut()) };
         daemon.end();
         whose.unwrap();
+    }
+
+    /// The integrity level `process` runs at: 0x2000 is medium, as a user's programs have, and 0x3000
+    /// high, as an elevated one has.
+    fn integrity(process: HANDLE) -> u32 {
+        use windows_sys::Win32::Security::GetSidSubAuthority;
+        let mut token = null_mut();
+        // SAFETY: the handle is open; `token` is owned below.
+        assert_ne!(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }, 0, "{}", last_error());
+        let token = Handle(token);
+        // u64s keep TOKEN_MANDATORY_LABEL's pointer aligned; its SID has one number.
+        let mut label = [0u64; 8];
+        let mut len = 0u32;
+        // SAFETY: `label` has the size given.
+        let read = unsafe {
+            let size = size_of_val(&label) as u32;
+            GetTokenInformation(token.0, TokenIntegrityLevel, label.as_mut_ptr().cast(), size, &mut len)
+        };
+        assert_ne!(read, 0, "{}", last_error());
+        // SAFETY: the call wrote a TOKEN_MANDATORY_LABEL at the start of `label`, and its SID after it.
+        unsafe { *GetSidSubAuthority((*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid, 0) }
     }
 
     /// The environment a new process of this user gets, as Explorer would give it.
