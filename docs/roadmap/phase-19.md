@@ -28,7 +28,7 @@ Checked against main at 0.25.0 (8b4ae83). The plan of 2026-12-20 was written bef
   | Open a site, a file, a folder | `/usr/bin/open` with macOS's flags; the Windows shell | the same `/usr/bin/open` and flags, which are not Linux's |
   | Copy | `pbcopy`; the Windows clipboard | `pbcopy`, so it fails |
   | Open in Terminal, `devid setup` and others in a terminal | Terminal and `.command` files; Windows Terminal and `.cmd` files | the CLI's list in `platform/linux.rs` opens a terminal in a folder, but does not run a script in it |
-  | The PATH the app sees | the login shell (`sh`-style `"$0" "$@"`); the registry on Windows (`devid_in_shell`) | the macOS way, which bash and zsh understand and fish does not |
+  | The PATH the app sees | the login shell, with every word quoted in the line itself since 0.25.1 (devid#243); the registry on Windows (`devid_in_shell`) | the macOS way, which bash, zsh and fish all read |
   | Start at login | a LaunchAgent; the user's Run key (`install::set_app_agent`) | writes a LaunchAgent, which nothing on Linux reads |
   | Noticing an update | the file's identity against the running one (`binary_id`), then a restart | never notices: `current_exe()` names the deleted file (found in X1) |
   | Install | `~/Applications/Devid.app`; `%LOCALAPPDATA%\Programs\Devid` and a Start menu shortcut | refused |
@@ -137,7 +137,7 @@ On Arch the message about the missing package has to say `sudo pacman -Syu webki
 
 **What else the VMs showed**
 
-- **Settings' Health check fails under fish**, CachyOS's login shell: `fish: $@ is not supported`. The app has to start Devid through the login shell in a way that every shell reads. macOS's app starts it with the same line (`devid_in_shell` in `os/mac.rs`), so a Mac with fish as its login shell should fail the same way; that is not tested.
+- **Settings' Health check failed under fish**, CachyOS's login shell: `fish: $@ is not supported`. macOS's app started Devid with the same line, so the fix went into 0.25.1 (devid#243), tested with the real fish on the same VM.
 - **An update goes unnoticed:** once another file takes the binary's place, `current_exe()` names the deleted one.
 - **The dark theme works:** the page follows Plasma's.
 - **Show in the file manager and Open in Terminal work:** Dolphin opens with the file selected and Konsole in the project's folder. Where Dolphin is a Flatpak, as on the Arch VM, nothing answers for the file manager on D-Bus, and `xdg-open` on the folder does the job. A terminal that has been closed stays behind as a dead process until the app ends, so the app has to collect it.
@@ -145,7 +145,7 @@ On Arch the message about the missing package has to say `sudo pacman -Syu webki
 ### What this changes in the plan, so far
 
 - **Closing ends the app**: confirmed.
-- **X2 gets seven more things to do:** hand a second launch over with its token; name the program `dev.devid.app`; fit the window without a primary screen; notice an update by the path the app started from; withdraw its notifications as it closes; start Devid through fish as well; collect the terminals it opened.
+- **X2 gets seven more things to do:** hand a second launch over with its token; name the program `dev.devid.app`; fit the window without a primary screen; notice an update by the path the app started from; withdraw its notifications as it closes; move `devid_in_shell` and its tests out of `os/mac.rs`, so that macOS and Linux share them and CI still tests them with fish; collect the terminals it opened.
 - **The tray icon and "Open Devid at login"** look like things to leave out of the first Linux release: the icon cannot raise the window on Wayland, needs a library that stock Arch lacks, and costs 30 MB; the login entry has little to do without it. GNOME and Xfce have to be seen first.
 
 ### Still open
