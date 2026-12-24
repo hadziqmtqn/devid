@@ -90,7 +90,10 @@ fn main() {
                 tauri::ActivationPolicy::Regular
             });
             #[cfg(target_os = "linux")]
-            os::follow_dark_style();
+            {
+                os::smooth_text();
+                os::follow_dark_style();
+            }
             notify::start(app.handle());
             #[cfg(not(target_os = "linux"))]
             tray::start(app)?;
