@@ -1,6 +1,6 @@
 # Fix: Health check and AI Agents work when the login shell is fish
 
-> Date: 2026-12-24 · Branch: `fish-login-shell`
+> Date: 2026-12-24 · Branch: `fish-login-shell` (PR #243), in 0.25.1
 
 ## Problem
 
