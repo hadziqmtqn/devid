@@ -1613,7 +1613,8 @@ See ARCHITECTURE, "PHP runtime".
   - **WebKitGTK:** Ubuntu's stock desktops have it, Arch's and CachyOS's with Plasma do not. Setup names the package and does not install it, since on Arch that means upgrading the whole system.
   - **Memory:** 180 to 274 MB with the window open (82 to 115 MB on macOS), nothing with it closed. The app stays opt-in.
   - **The glib alert** is fixed since Tauri 2.13 (devid#198).
-- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) is written; nothing ships before X3 to X5.
+- **How setup gets it (X3, 2026-12-24; Claude's choice by the macOS and Windows pattern):** from this devid's own release, checked against its `checksums.txt`, which also says whether the release has the app for Linux. Before X4 publishes it, `devid setup --gui` says that there is none and downloads nothing, so no release promises an app that is not there (`phase-19.md`, "X3").
+- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) is merged and X3 (install and uninstall) is written; nothing ships before X4 and X5.
 
 ## D-070: the repositories are mirrored to GitLab (accepted 2026-12-23)
 

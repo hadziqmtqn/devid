@@ -36,8 +36,8 @@ pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often O
 pub const SERVICE: &str = "LaunchAgent dev.devid.daemon";
 /// When the service starts the daemon, as setup says it.
 pub const SERVICE_STARTS: &str = "now and at every login";
-/// The desktop app (Phase 7) runs here.
-pub const DESKTOP_APP: bool = true;
+/// "Open Devid at login" (D-031): the app starts as its menu-bar icon.
+pub const APP_AT_LOGIN: bool = true;
 
 pub const PF_ANCHOR: &str = "com.apple/devid";
 pub const PF_FILE: &str = "/etc/pf.anchors/dev.devid";
@@ -168,6 +168,11 @@ pub fn redirect_installed(plan: &Plan) -> bool {
 /// The redirect reaches the web server on its own ports, so another program on 80 or 443 does not
 /// keep it from starting; Windows moves it (D-066).
 pub fn free_web_ports(_paths: &Paths) -> Option<String> {
+    None
+}
+
+/// WebKit, which draws the app's page, comes with macOS.
+pub fn app_missing() -> Option<String> {
     None
 }
 

@@ -5,6 +5,10 @@
 //! - the CA store: Debian's `update-ca-certificates`, or p11-kit's anchors and `update-ca-trust`;
 //! - DNS: where systemd-resolved is off, the root step turns it on, points /etc/resolv.conf at its
 //!   stub and restarts NetworkManager, and uninstall puts each back (Phase 13 A1).
+//!
+//! The desktop app's place on a Linux desktop is in `app`.
+
+pub mod app;
 
 use super::Check;
 use crate::{
@@ -45,8 +49,9 @@ pub const REDIRECT_FIX: &str =
 pub const SERVICE: &str = "systemd user unit devid.service";
 /// When the service starts the daemon, as setup says it.
 pub const SERVICE_STARTS: &str = "now and at every login";
-/// The desktop app comes to Linux after the CLI and the TUI (D-057).
-pub const DESKTOP_APP: bool = false;
+/// Without an icon in the panel, opening the app at login would only put a window in the way; the
+/// sites and databases start with the daemon (D-069).
+pub const APP_AT_LOGIN: bool = false;
 
 pub const RESOLVED_DROPIN: &str = "/etc/systemd/resolved.conf.d/devid.conf";
 /// Written when the root step turns systemd-resolved on, so uninstall knows to turn it off again.
@@ -619,7 +624,13 @@ pub fn os_checks(paths: &Paths) -> Vec<Check> {
             install_hint(pacman, "fonts-dejavu-core fonts-liberation", "ttf-dejavu ttf-liberation"),
         ));
     }
+    checks.extend(app::checks(paths, &user_home()));
     checks
+}
+
+/// What the desktop app still needs from the system before it can open, as setup says it.
+pub fn app_missing() -> Option<String> {
+    app::missing()
 }
 
 /// The terminals Devid knows, as (program, name, the option before a folder, the option before a

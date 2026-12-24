@@ -3,7 +3,13 @@
 
 use crate::{HelperAction, helper, helper_plan, request};
 use devid_daemon::{
-    ca, config::Config, db, helper as h, install, paths::Paths, php, phpext, platform, protocol::Request, webserver,
+    ca,
+    config::Config,
+    db, helper as h, install,
+    paths::{Paths, user_home},
+    php, phpext, platform,
+    protocol::Request,
+    webserver,
 };
 use std::{
     net::ToSocketAddrs,
@@ -180,14 +186,17 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     }
     // The desktop app (Phase 7 G4): installed on request, and kept in step with devid once it is
     // there, so `devid self-update` (which runs the new binary's setup) updates it too.
-    if pick.gui && !platform::DESKTOP_APP {
-        return Err(format!("the desktop app does not run on {} yet; the CLI and the TUI do", platform::NAME));
-    }
-    let app = install::app_bundle();
-    if platform::DESKTOP_APP && (pick.gui || app.exists()) {
-        step(dry_run, &format!("install the Devid app ({}, sha256-checked)", app.display()), || {
+    let app = install::app_bundle(paths);
+    if pick.gui || app.exists() {
+        // A dry run downloads nothing, so it cannot tell whether this release has the app for Linux:
+        // the first ones do not (Phase 19 X4 publishes it).
+        let maybe = if dry_run && cfg!(target_os = "linux") { ", if this release has it for Linux" } else { "" };
+        step(dry_run, &format!("install the Devid app ({}, sha256-checked){maybe}", app.display()), || {
             install_app(paths).map(|_| OPEN_APP_FROM.into())
         })?;
+        if !dry_run && let Some(missing) = platform::app_missing() {
+            println!("  !!  {missing}");
+        }
     }
     if needs_password {
         return Err(NEEDS_PASSWORD.into());
@@ -215,35 +224,54 @@ fn trust_in_browsers(paths: &Paths, dry_run: bool) {
     }
 }
 
-/// The release asset with the desktop app: Devid.app for this Mac's arch (scripts/bundle-app.sh),
-/// or on Windows a zip of the app's files (release.yml, Phase 17 W5b).
-#[cfg(not(windows))]
+/// The release asset with the desktop app: Devid.app for this Mac's arch (scripts/bundle-app.sh), on
+/// Windows a zip of the app's files (release.yml, Phase 17 W5b), and on Linux a tar of its folder
+/// (scripts/bundle-app-linux.sh, Phase 19 X3), since unpacking a zip there takes a package of its own.
+#[cfg(target_os = "macos")]
 const APP_ASSET: &str =
     if cfg!(target_arch = "aarch64") { "Devid-darwin-arm64.zip" } else { "Devid-darwin-x86_64.zip" };
 #[cfg(windows)]
 const APP_ASSET: &str = "Devid-windows-x86_64.zip";
+#[cfg(not(any(windows, target_os = "macos")))]
+const APP_ASSET: &str =
+    if cfg!(target_arch = "aarch64") { "Devid-linux-arm64.tar.gz" } else { "Devid-linux-x86_64.tar.gz" };
 
 /// Where setup says the installed app opens from.
-const OPEN_APP_FROM: &str =
-    if cfg!(windows) { "open it from the Start menu" } else { "open it from Spotlight or ~/Applications" };
+const OPEN_APP_FROM: &str = if cfg!(windows) {
+    "open it from the Start menu"
+} else if cfg!(target_os = "macos") {
+    "open it from Spotlight or ~/Applications"
+} else {
+    "open it from the application menu"
+};
 
 /// Installs or updates the desktop app from this devid's own release (`devid-v<version>`), so the
-/// app and the daemon have the same version.
+/// app and the daemon have the same version. The release's checksums.txt says whether it has the app
+/// for this system: nothing is downloaded, or promised, that is not in it.
 fn install_app(paths: &Paths) -> Result<std::path::PathBuf, String> {
     use devid_daemon::releases;
     let release = format!("devid-v{}", devid_daemon::VERSION);
     let get = |name: &str| releases::fetch_devid(paths, &release, name).map_err(|e| e.to_string());
     let sums = std::fs::read_to_string(get("checksums.txt")?).map_err(|e| e.to_string())?;
-    let expected = checksum_for(&sums, APP_ASSET)?;
+    let expected = checksum_for(&sums, APP_ASSET).map_err(|_| {
+        format!(
+            "devid {} has no desktop app for {}; the CLI and the TUI do the same work",
+            devid_daemon::VERSION,
+            platform::NAME
+        )
+    })?;
     let dest = paths.home.join("downloads").join(format!("self-update-{APP_ASSET}"));
     let step = serde_json::json!({"to": devid_daemon::VERSION, "step": "app", "file": dest});
     releases::self_update_step(paths, &step, false);
     let zip = get(APP_ASSET)?;
-    let placed = place_app(&zip, &expected, &install::app_bundle());
+    let placed = place_app(&zip, &expected, &install::app_bundle(paths));
     let _ = std::fs::remove_file(&zip);
     let placed = placed?;
     #[cfg(windows)]
-    start_menu_shortcut(&install::default_app())?;
+    start_menu_shortcut(&install::default_app(paths))?;
+    if cfg!(target_os = "linux") {
+        platform::linux::app::add_to_menu(paths, &user_home()).map_err(|e| format!("the application menu: {e}"))?;
+    }
     Ok(placed)
 }
 
@@ -267,25 +295,45 @@ fn start_menu_shortcut(app: &Path) -> Result<(), String> {
     }
 }
 
-/// Checks `zip` against `expected`, unpacks it next to `dest` and swaps it in whole: a running
+/// The folder that the app's archive holds, and the app's binary in it.
+#[cfg(not(windows))]
+const APP_IN_ASSET: (&str, &str) =
+    if cfg!(target_os = "macos") { ("Devid.app", "Contents/MacOS/devid-gui") } else { ("Devid", "devid-gui") };
+
+/// The command that unpacks the app's archive: `ditto` keeps what macOS signs.
+#[cfg(not(windows))]
+fn unpack_app(archive: &Path, into: &Path) -> std::process::Command {
+    let mut cmd;
+    if cfg!(target_os = "macos") {
+        cmd = std::process::Command::new("/usr/bin/ditto");
+        cmd.args(["-x", "-k"]).arg(archive).arg(into);
+    } else {
+        cmd = std::process::Command::new(devid_daemon::sys::tar());
+        cmd.arg("-xzf").arg(archive).arg("-C").arg(into);
+    }
+    cmd
+}
+
+/// Checks `archive` against `expected`, unpacks it next to `dest` and swaps it in whole: a running
 /// copy keeps its files (it restarts into the new one, D-027), and a failed swap puts the old
 /// bundle back.
 #[cfg(not(windows))]
-fn place_app(zip: &Path, expected: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
-    let actual = devid_daemon::releases::sha256_hex(zip).map_err(|e| e.to_string())?;
+fn place_app(archive: &Path, expected: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
+    let actual = devid_daemon::releases::sha256_hex(archive).map_err(|e| e.to_string())?;
     if actual != expected {
         return Err(format!("checksum mismatch for {APP_ASSET}; not installed"));
     }
+    let (name, binary) = APP_IN_ASSET;
     let dir = dest.parent().ok_or("no folder for the app")?;
-    let (staging, old) = (dir.join(".Devid.app.new"), dir.join(".Devid.app.old"));
+    let (staging, old) = (dir.join(format!(".{name}.new")), dir.join(format!(".{name}.old")));
     let _ = std::fs::remove_dir_all(&staging);
     let _ = std::fs::remove_dir_all(&old);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let unzip = std::process::Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&staging).output();
-    let new = staging.join("Devid.app");
-    if !matches!(&unzip, Ok(o) if o.status.success()) || !new.join("Contents/MacOS/devid-gui").is_file() {
+    let unpacked = unpack_app(archive, &staging).output();
+    let new = staging.join(name);
+    if !matches!(&unpacked, Ok(o) if o.status.success()) || !new.join(binary).is_file() {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("{APP_ASSET} does not hold Devid.app"));
+        return Err(format!("{APP_ASSET} does not hold {name}/{binary}"));
     }
     let had_old = dest.exists();
     if had_old {
@@ -586,13 +634,21 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
     }
     step(dry_run, &format!("stop the daemon and remove the {}", platform::SERVICE), || {
         platform::remove_service();
-        let _ = install::set_app_agent(false, None);
+        let _ = install::set_app_agent(paths, false, None);
         Ok(String::new())
     })?;
-    if platform::DESKTOP_APP {
-        let app = install::app_bundle();
-        step(dry_run, &format!("quit and delete the Devid app ({})", app.display()), || {
-            devid_daemon::sys::end_program(&install::default_app());
+    // On Linux the app is rare so far, and uninstall names it only where it is.
+    let has_app = !cfg!(target_os = "linux") || platform::linux::app::installed(paths, &user_home());
+    if has_app {
+        let app = install::app_bundle(paths);
+        let menu = if cfg!(target_os = "linux") { " and its entry in the application menu" } else { "" };
+        step(dry_run, &format!("quit and delete the Devid app ({}){menu}", app.display()), || {
+            if cfg!(target_os = "linux") {
+                platform::linux::app::quit(paths);
+                platform::linux::app::remove_from_menu(paths, &user_home());
+            } else {
+                devid_daemon::sys::end_program(&install::default_app(paths));
+            }
             if cfg!(windows) {
                 let _ = std::fs::remove_file(install::start_menu_shortcut());
             }
@@ -769,30 +825,34 @@ mod tests {
         assert!(!dir.exists());
     }
 
-    /// Devid.app is macOS only, and these tests use macOS's `ditto` (CI's Linux job has none).
-    #[cfg(target_os = "macos")]
+    /// The app's folder as macOS and Linux swap it in; Windows' way is below.
+    #[cfg(unix)]
     mod app {
-        use super::super::{checksum_for, place_app};
+        use super::super::{APP_IN_ASSET, checksum_for, place_app};
         use std::{fs, path::Path, process::Command};
 
-        /// A fake Devid.app holding `marker`, zipped as the release does; returns the zip's SHA-256.
-        fn app_zip(dir: &Path, marker: &str, with_binary: bool) -> (std::path::PathBuf, String) {
+        /// A fake app holding `marker`, packed as the release does (scripts/bundle-app.sh and
+        /// bundle-app-linux.sh); returns the archive's SHA-256.
+        fn app_archive(dir: &Path, marker: &str, with_binary: bool) -> (std::path::PathBuf, String) {
+            let (name, binary) = APP_IN_ASSET;
             let src = dir.join(format!("src-{marker}"));
-            let bin_dir = src.join("Devid.app/Contents/MacOS");
-            fs::create_dir_all(&bin_dir).unwrap();
+            let binary = src.join(name).join(binary);
+            fs::create_dir_all(binary.parent().unwrap()).unwrap();
             if with_binary {
-                fs::write(bin_dir.join("devid-gui"), marker).unwrap();
+                fs::write(binary, marker).unwrap();
             }
-            let zip = dir.join(format!("{marker}.zip"));
-            let ok = Command::new("/usr/bin/ditto")
-                .args(["-c", "-k", "--keepParent"])
-                .arg(src.join("Devid.app"))
-                .arg(&zip)
-                .status()
-                .unwrap();
-            assert!(ok.success());
-            let sum = devid_daemon::releases::sha256_hex(&zip).unwrap();
-            (zip, sum)
+            let archive = dir.join(format!("{marker}.archive"));
+            let mut pack;
+            if cfg!(target_os = "macos") {
+                pack = Command::new("/usr/bin/ditto");
+                pack.args(["-c", "-k", "--keepParent"]).arg(src.join(name)).arg(&archive);
+            } else {
+                pack = Command::new("tar");
+                pack.arg("-czf").arg(&archive).arg("-C").arg(&src).arg(name);
+            }
+            assert!(pack.status().unwrap().success());
+            let sum = devid_daemon::releases::sha256_hex(&archive).unwrap();
+            (archive, sum)
         }
 
         #[test]
@@ -801,21 +861,21 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             let dest = dir.join("Applications/Devid.app");
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            let binary = |d: &Path| fs::read_to_string(d.join("Contents/MacOS/devid-gui")).unwrap();
+            let binary = |d: &Path| fs::read_to_string(d.join(APP_IN_ASSET.1)).unwrap();
 
-            let (v1, sum1) = app_zip(&dir, "v1", true);
+            let (v1, sum1) = app_archive(&dir, "v1", true);
             place_app(&v1, &sum1, &dest).unwrap();
             assert_eq!(binary(&dest), "v1");
 
-            let (v2, sum2) = app_zip(&dir, "v2", true);
+            let (v2, sum2) = app_archive(&dir, "v2", true);
             place_app(&v2, &sum2, &dest).unwrap();
             assert_eq!(binary(&dest), "v2", "an update replaces the bundle");
             let left: Vec<_> = fs::read_dir(dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
             assert_eq!(left, ["Devid.app"], "no staging or backup folders left");
 
             assert!(place_app(&v1, &sum2, &dest).unwrap_err().contains("checksum mismatch"));
-            let (empty, sum) = app_zip(&dir, "empty", false);
-            assert!(place_app(&empty, &sum, &dest).unwrap_err().contains("does not hold Devid.app"));
+            let (empty, sum) = app_archive(&dir, "empty", false);
+            assert!(place_app(&empty, &sum, &dest).unwrap_err().contains("does not hold Devid"));
             assert_eq!(binary(&dest), "v2", "a failed install keeps the app that was there");
 
             assert_eq!(

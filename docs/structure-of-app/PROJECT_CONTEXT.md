@@ -68,7 +68,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 | 16 | Subdomains of a site, accounts that may create databases, WordPress Multisite (D-065); plan in `docs/roadmap/phase-16.md` | done 2026-11-29: S1 to S4 on 2026-11-28, and 0.23.0 released after rc.1 on the owner's M1 and the Ubuntu, Arch and CachyOS VMs and the owner's try of the app (S5) |
 | 17 | Windows 11 x64: the daemon, the CLI, the TUI and the desktop app (D-066); plan in `docs/roadmap/phase-17.md` | done 2026-12-24: W1 on the runners 2026-12-01 and on the owner's Windows 11 VM 2026-12-13, W3 2026-12-11, W2 and W4 2026-12-19, W5, the app, 2026-12-23 with the owner's try of it, and 0.25.0 released after rc.1 to rc.4 on a Windows Server 2025 VPS (W6) |
 | 18 | An MCP server for AI agents: `devid mcp` over stdio, `devid mcp add`, and the app's AI Agents page (D-067); plan in `docs/roadmap/phase-18.md` | done 2026-12-01: M1 to M5 on 2026-12-01, and 0.24.0 after rc.1 on the owner's M1 (with their own Claude Code and their try of the app) and the Ubuntu and Arch VMs (M6) |
-| 19 | The desktop app on Linux: Ubuntu and the Arch-based distributions, x86_64 (D-069); plan in `docs/roadmap/phase-19.md` | under way: X1, the spike on the owner's Ubuntu, Arch and CachyOS VMs, done 2026-12-24; X2, the app's Linux sides, is next |
+| 19 | The desktop app on Linux: Ubuntu and the Arch-based distributions, x86_64 (D-069); plan in `docs/roadmap/phase-19.md` | under way: X1, the spike on the owner's Ubuntu, Arch and CachyOS VMs, done 2026-12-24; X2, the app's Linux sides, merged the same day (devid#246); X3, `devid setup --gui` and uninstall, is written; X4, the release build, is next |
 
 ## Open risks (Phase 1 must prove)
 

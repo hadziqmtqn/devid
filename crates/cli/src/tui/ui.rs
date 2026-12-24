@@ -439,9 +439,13 @@ fn draw_settings(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
         Line::raw(format!("CA:        {}", tilde(s(&status["ca"])))),
         Line::raw(format!("devid:     {}", s(&status["version"]))),
         Line::raw(format!(
-            "At login:  sites {} (a toggles) · app {} (`devid login-item on|off`)",
+            "At login:  sites {} (a toggles){}",
             if status["autostart"] == false { "wait for start all" } else { "served" },
-            if status["login_item"].is_string() { "opens" } else { "does not open" }
+            match status["login_item"].is_string() {
+                _ if !platform::APP_AT_LOGIN => "",
+                true => " · app opens (`devid login-item on|off`)",
+                false => " · app does not open (`devid login-item on|off`)",
+            }
         )),
         Line::raw(format!(
             "Terminal:  {} (p toggles)",

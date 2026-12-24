@@ -53,7 +53,7 @@ mod tui;
 use clap::{Parser, Subcommand};
 use devid_daemon::{
     paths::Paths,
-    platform::FPM,
+    platform::{self, FPM},
     protocol::{Request, request},
     server,
 };
@@ -231,6 +231,7 @@ enum Command {
         state: String,
     },
     /// Open the Devid app (its menu-bar or notification-area icon) at login
+    #[command(hide = !platform::APP_AT_LOGIN)]
     LoginItem {
         #[arg(value_parser = ["on", "off"])]
         state: String,
@@ -1629,10 +1630,14 @@ fn print_status(v: &serde_json::Value, json: bool) {
     println!("  CA:          {}", v["ca"].as_str().unwrap_or("?"));
     println!("  sites:       {}", v["sites"]);
     println!("  default PHP: {}", v["default_php"].as_str().unwrap_or("?"));
+    let app = match v["login_item"].is_string() {
+        _ if !platform::APP_AT_LOGIN => "",
+        true => ", app opens",
+        false => ", app does not open",
+    };
     println!(
-        "  at login:    sites {}, app {}",
-        if v["autostart"] == false { "wait for `devid start all`" } else { "served" },
-        if v["login_item"].is_string() { "opens" } else { "does not open" }
+        "  at login:    sites {}{app}",
+        if v["autostart"] == false { "wait for `devid start all`" } else { "served" }
     );
     match v["terminal"]["on"].as_bool() {
         Some(true) => println!("  terminal:    Devid's commands are on PATH (`devid path` lists them)"),

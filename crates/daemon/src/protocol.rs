@@ -117,7 +117,8 @@ pub enum Request {
     Autostart {
         enabled: bool,
     },
-    /// Open the desktop app at login (D-031). `app` is its binary; default: ~/Applications/Devid.app.
+    /// Open the desktop app at login (D-031), on macOS and Windows. `app` is its binary; default: the
+    /// installed app.
     LoginItem {
         enabled: bool,
         app: Option<String>,

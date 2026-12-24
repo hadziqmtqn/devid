@@ -19,8 +19,8 @@ use macos as os;
 use windows as os;
 
 pub use os::{
-    ADMIN, CLOUDFLARED_DIRS, COPY_COMMANDS, DESKTOP_APP, DEVID_ASSET, ELEVATE_WITH, FPM, NAME, NODE_FROM, NODE_NEWER,
-    OPEN_COMMAND, REDIRECT, REDIRECT_FIX, SERVICE, SERVICE_STARTS, SYSTEM_SETUP, arch_key, browser_trust,
+    ADMIN, APP_AT_LOGIN, CLOUDFLARED_DIRS, COPY_COMMANDS, DEVID_ASSET, ELEVATE_WITH, FPM, NAME, NODE_FROM, NODE_NEWER,
+    OPEN_COMMAND, REDIRECT, REDIRECT_FIX, SERVICE, SERVICE_STARTS, SYSTEM_SETUP, app_missing, arch_key, browser_trust,
     browser_trust_needed, browser_untrust, established, free_web_ports, install_actions, keep_stopped, os_checks,
     prerequisites, rc_files_for, redirect_installed, remove_service, service_loaded, service_path, start_service,
     stop_service, system_status, terminal_command, unavailable_server, uninstall_actions,

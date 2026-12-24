@@ -1,6 +1,7 @@
 //! D-031: the two "at login" settings. `autostart` decides whether nginx and php-fpm start with
 //! the daemon; `login-item` writes (never loads) the desktop app's LaunchAgent, or on Windows its
-//! value under the Run key (Phase 17 W5b), here a test key of its own (`DEVID_RUN_KEY`).
+//! value under the Run key (Phase 17 W5b), here a test key of its own (`DEVID_RUN_KEY`). On Linux
+//! the app does not open at login (D-069), so `login-item on` says so and writes nothing.
 mod common;
 use common::*;
 use std::{fs, path::Path};
@@ -24,19 +25,25 @@ fn autostart_and_login_item() {
     wait_for("nginx running", || json(&home, &["status", "--json"])["server_status"] == "running");
     assert_eq!(json(&home, &["status", "--json"])["autostart"], true, "on by default");
 
-    // The login item is written for the next login only, and removed again.
+    // The login item is written for the next login only, and removed again. Linux has none (D-069).
     let app = root.join("devid-gui");
     fs::write(&app, "").unwrap();
     let out = devid(&home, &["login-item", "on", "--app", &s(&app)]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Devid opens at login"));
     let written = || login_item_written(&user, &run_key);
-    assert!(written().unwrap().contains(&s(&app)));
-    assert_eq!(json(&home, &["status", "--json"])["login_item"], s(&app));
+    if devid_daemon::platform::APP_AT_LOGIN {
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Devid opens at login"));
+        assert!(written().unwrap().contains(&s(&app)));
+        assert_eq!(json(&home, &["status", "--json"])["login_item"], s(&app));
+    } else {
+        assert!(stderr(&out).contains("does not open at login on Linux"), "{}", stderr(&out));
+    }
     assert!(devid(&home, &["login-item", "off"]).status.success());
     assert_eq!(written(), None);
     assert_eq!(json(&home, &["status", "--json"])["login_item"], serde_json::Value::Null);
-    assert!(stderr(&devid(&home, &["login-item", "on"])).contains("not installed"), "default app missing");
+    if devid_daemon::platform::APP_AT_LOGIN {
+        assert!(stderr(&devid(&home, &["login-item", "on"])).contains("not installed"), "default app missing");
+    }
 
     // Autostart off: after the daemon restarts (as at login), nginx and php-fpm wait for `start all`.
     assert!(devid(&home, &["autostart", "off"]).status.success());

@@ -8,7 +8,7 @@ On 2026-12-20 the owner asked whether Windows already had the app. After the ans
 
 ## Where things stand (2026-12-24)
 
-Checked against main at 0.25.0 (8b4ae83), before X2, which fills every row of the table but the last. The plan of 2026-12-20 was written before Phase 17's W5 finished; this section replaces its table.
+Checked against main at 0.25.0 (8b4ae83), before X2, which fills every row of the table but the last, and X3, which fills that one. The plan of 2026-12-20 was written before Phase 17's W5 finished; this section replaces its table.
 
 - **The app ships for macOS and Windows.** `release.yml` packs `Devid-darwin-*.zip` and `Devid-windows-x86_64.zip`. On Linux `platform::DESKTOP_APP` is `false`, so `devid setup --gui` refuses with a message (D-057).
 - **It builds on Linux.** CI's `gui` job runs clippy and the tests on `ubuntu-latest` (26.04) with `libwebkit2gtk-4.1-dev`. Nothing builds or starts the release app there.
@@ -201,14 +201,25 @@ The slow one is the VM's virtual GPU, not the portal. GNOME's portal is a GTK 4 
 - **How fast GNOME's folder dialog opens** with a real graphics card.
 - **Ubuntu 26.04:** only its package lists were read. X4's smoke test should start the app there too.
 
+## X3: install and uninstall
+
+What the owner's plan left open is Claude's choice here, by the pattern of macOS and Windows.
+
+- **Where setup gets the app:** from this devid's own release, `devid-v<version>`, checked against that release's `checksums.txt`, as on macOS and Windows. The asset is `Devid-linux-x86_64.tar.gz`: a tar, since unpacking a zip on Linux takes a package of its own.
+- **Before X4 publishes it:** `checksums.txt` says whether the release has the app. Without an entry, `devid setup --gui` ends with "devid <version> has no desktop app for Linux; the CLI and the TUI do the same work", and downloads nothing. So a release made between X3 and X4 promises nothing, and X4 has no switch in the code to flip. Until X4, the help text of `--gui` names only macOS and Windows, and a dry run on Linux says "if this release has it for Linux", since it does not look.
+- **Where it goes:** the app in `~/.devid/app`, swapped whole on an update; the menu entry in `~/.local/share/applications/dev.devid.app.desktop`; the icon in six sizes in `~/.local/share/icons/hicolor`. No root step.
+- **A missing WebKitGTK** does not stop the install. Setup names the package, `sudo apt install libwebkit2gtk-4.1-0` or `sudo pacman -Syu webkit2gtk-4.1`, and does not install it; `devid doctor` repeats it until it is there. After that one command the app opens, with no second `devid setup`.
+- **Uninstall** quits the app, waits for WebKit's own processes, and removes the app, its entry, its icons and what its page kept (`~/.local/share/dev.devid.app`). Setup writes down which folders it had to make, and uninstall removes only those, and only when they are empty.
+- **At login:** `devid login-item` refuses on Linux and is not in the help there; `devid status` and the TUI say nothing about the app at login.
+
 ## Milestones
 
 | # | Milestone | Done when |
 |---|---|---|
 | X1 | **Spike** on the owner's Ubuntu, Arch KDE Plasma and CachyOS VMs on the old Intel Mac (never the M1, D-013) | the answers to "X1: what the spike must answer" are in this doc, and D-069 is confirmed or changed to match them (done 2026-12-24, see "X1 results") |
-| X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them (still to come); the app's checks pass on the Ubuntu VM (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-app.md)) |
+| X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them (passed on devid#246, merged 2026-12-24); the app's checks pass on the Ubuntu VM (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-app.md)) |
 | X3 | **Install and uninstall:** `devid setup --gui` on Linux, the `.desktop` file and icon, the missing-package messages, `devid uninstall` | an end-to-end test on a runner; uninstall leaves the VM as it was |
-| X4 | **Release build:** the app in the Linux release job, a start-up smoke test, self-update | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run) |
+| X4 | **Release build:** the app in the Linux release job (`scripts/bundle-app-linux.sh` on `ubuntu-24.04`; the archive in `checksums.txt`, the assets and the release notes), a start-up smoke test, on 26.04 too, and self-update. With it, the help text of `--gui` names Linux, and the dry run drops "if this release has it for Linux" | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run) |
 | X5 | **Docs and release:** the guide's Linux page and README in English and Indonesian | released after an rc on the three VMs and the owner's try of the app |
 
 ## Not in this phase
