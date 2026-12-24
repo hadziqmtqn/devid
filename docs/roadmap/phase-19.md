@@ -2,7 +2,7 @@
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
 > Verified against: 2026-12-24 (Devid 0.25.0 and 0.25.1, main f34598d; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066; X1 on the owner's VMs)
-> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, is written; its checks in CI and on the Ubuntu VM are still to come ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, is written and passed its checks on the Ubuntu VM on Wayland and X11; CI's run is still to come ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
@@ -197,7 +197,7 @@ The slow one is the VM's virtual GPU, not the portal. GNOME's portal is a GTK 4 
 
 ### Left to see on a real machine
 
-- **Whether a real graphics card draws the page right.** The owner's own Linux machine can show it in X2. If it does not, the app should tell WebKit to paint on the CPU.
+- **Whether a real graphics card draws the page right.** Only the owner's own Linux machine can show it. If it does not, the app should tell WebKit to paint on the CPU.
 - **How fast GNOME's folder dialog opens** with a real graphics card.
 - **Ubuntu 26.04:** only its package lists were read. X4's smoke test should start the app there too.
 
@@ -206,7 +206,7 @@ The slow one is the VM's virtual GPU, not the portal. GNOME's portal is a GTK 4 
 | # | Milestone | Done when |
 |---|---|---|
 | X1 | **Spike** on the owner's Ubuntu, Arch KDE Plasma and CachyOS VMs on the old Intel Mac (never the M1, D-013) | the answers to "X1: what the spike must answer" are in this doc, and D-069 is confirmed or changed to match them (done 2026-12-24, see "X1 results") |
-| X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them; the app's checks pass on the Ubuntu VM |
+| X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them (still to come); the app's checks pass on the Ubuntu VM (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-app.md)) |
 | X3 | **Install and uninstall:** `devid setup --gui` on Linux, the `.desktop` file and icon, the missing-package messages, `devid uninstall` | an end-to-end test on a runner; uninstall leaves the VM as it was |
 | X4 | **Release build:** the app in the Linux release job, a start-up smoke test, self-update | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run) |
 | X5 | **Docs and release:** the guide's Linux page and README in English and Indonesian | released after an rc on the three VMs and the owner's try of the app |

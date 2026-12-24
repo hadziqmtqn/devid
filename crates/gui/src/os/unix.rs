@@ -125,6 +125,8 @@ mod tests {
         for file in [".profile", ".bash_profile", ".zshrc"] {
             std::fs::write(root.join(file), "export PATH=\"/new/terminal:$PATH\"\n").unwrap();
         }
+        // Ubuntu's bash greets a user who has not used sudo yet with a hint about it.
+        std::fs::write(root.join(".hushlogin"), "").unwrap();
         let fish = "if status is-interactive; and status is-login\n    set -gx PATH /new/terminal $PATH\nend\n";
         std::fs::write(root.join(".config/fish/config.fish"), fish).unwrap();
         let devid = bin.join("devid");

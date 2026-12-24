@@ -54,9 +54,47 @@ const TERMINAL_FAILS_WITHIN: Duration = Duration::from_millis(500);
 /// the program it opened.
 const OPEN_FAILS_WITHIN: Duration = Duration::from_secs(5);
 
+/// Something only the main thread may do, from any thread. None when the app is already ending.
+fn on_main<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    glib::MainContext::default().invoke(move || {
+        let _ = tx.send(what());
+    });
+    rx.recv().ok()
+}
+
+/// The click that asks for another program, as that program's startup id: a token on Wayland, the time
+/// of the click on X11. Without one a window of a program that runs already, a browser or GNOME
+/// Terminal, stays behind this one, as if the click had done nothing.
+fn click_token() -> Option<String> {
+    unsafe extern "C" {
+        fn gdk_x11_display_get_user_time(display: *mut gtk::gdk::ffi::GdkDisplay) -> u32;
+    }
+    on_main(|| {
+        let display = gtk::is_initialized().then(gtk::gdk::Display::default)??;
+        match display.type_().name() {
+            "GdkWaylandDisplay" => {
+                // GIO insists on a program here. GTK does not read it.
+                let any = gio::AppInfo::create_from_commandline("true", None, gio::AppInfoCreateFlags::NONE).ok()?;
+                display.app_launch_context()?.startup_notify_id(Some(&any), &[]).map(Into::into)
+            }
+            "GdkX11Display" => {
+                // SAFETY: an X11 display, on the main thread.
+                let time =
+                    unsafe { gdk_x11_display_get_user_time(glib::translate::ToGlibPtr::to_glib_none(&display).0) };
+                (time > 0).then(|| format!("devid-{}-{time}_TIME{time}", std::process::id()))
+            }
+            _ => None,
+        }
+    })?
+}
+
 /// Starts another program: an error when it fails within `limit`. One that runs on is collected when
 /// it ends, or it would stay behind as a dead process until the app closes.
 fn program(mut cmd: Command, limit: Duration) -> Result<(), String> {
+    if let Some(token) = click_token() {
+        cmd.env("XDG_ACTIVATION_TOKEN", &token).env("DESKTOP_STARTUP_ID", token);
+    }
     let name = cmd.get_program().to_string_lossy().into_owned();
     cmd.env_remove("GTK_USE_PORTAL").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("{name}: {e}"))?;
@@ -90,20 +128,27 @@ pub fn edit_file(path: &str) -> Result<(), String> {
 }
 
 /// A file or folder, selected in the file manager, or the folder it is in where no file manager
-/// offers that (Dolphin as a Flatpak). One that is gone is not asked for, since Thunar 4.18.8 crashes
-/// on it (X1): its folder opens, and the message says so.
+/// offers that (Dolphin as a Flatpak). A hidden folder such as `~/.devid` opens itself, since file
+/// managers do not show it in the folder it is in. One that is gone is not asked for, since Thunar
+/// 4.18.8 crashes on it (X1): its folder opens, and the message says so.
 pub fn reveal(path: &str) -> Result<(), String> {
     let path = Path::new(path);
     if !path.exists() {
         xdg_open(nearest_folder(path))?;
         return Err(format!("{} is not there any more; its folder is open instead", path.display()));
     }
+    let (method, folder) =
+        if is_hidden_folder(path) { ("ShowFolders", path) } else { ("ShowItems", nearest_folder(path)) };
     let uri = glib::filename_to_uri(path, None).map_err(|e| e.to_string())?.to_string();
-    let args = (vec![uri], String::new()).to_variant();
+    let args = (vec![uri], click_token().unwrap_or_default()).to_variant();
     let manager = "org.freedesktop.FileManager1";
     let shown =
-        call(manager, "/org/freedesktop/FileManager1", manager, "ShowItems", &args, gio::DBusCallFlags::NONE, 10_000);
-    shown.map(|_| ()).or_else(|_| xdg_open(nearest_folder(path)))
+        call(manager, "/org/freedesktop/FileManager1", manager, method, &args, gio::DBusCallFlags::NONE, 10_000);
+    shown.map(|_| ()).or_else(|_| xdg_open(folder))
+}
+
+fn is_hidden_folder(path: &Path) -> bool {
+    path.is_dir() && path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
 }
 
 /// The folder a path is in, or the closest one above it that exists.
@@ -146,21 +191,20 @@ pub fn open_script_in(app: &Path, script: &Path) -> Result<(), String> {
 
 /// GTK's clipboard lives on the main thread.
 pub fn copy(text: &str) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel();
     let text = text.to_string();
-    glib::MainContext::default().invoke(move || {
+    let copied = on_main(move || {
         let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
         clipboard.set_text(&text);
         // For the clipboard manager, or the text would go with the app.
         clipboard.store();
-        let _ = tx.send(());
     });
-    rx.recv().map_err(|_| "Could not copy to the clipboard".into())
+    copied.ok_or_else(|| "Could not copy to the clipboard".into())
 }
 
 /// GTK's native folder dialog: the desktop's own through the portal (`before_gtk`), or GTK's where no
-/// portal picks folders. `None` when the user cancels.
-pub fn choose_folder(window: &tauri::WebviewWindow, prompt: &str, from_home: bool) -> Result<Option<String>, String> {
+/// portal picks folders. `None` when the user cancels. It always starts at the home folder: left to
+/// itself it starts at GNOME's list of recent files, which has no folders to choose.
+pub fn choose_folder(window: &tauri::WebviewWindow, prompt: &str, _from_home: bool) -> Result<Option<String>, String> {
     let (tx, rx) = mpsc::channel();
     let (win, prompt) = (window.clone(), prompt.to_string());
     window
@@ -169,9 +213,7 @@ pub fn choose_folder(window: &tauri::WebviewWindow, prompt: &str, from_home: boo
             let action = gtk::FileChooserAction::SelectFolder;
             let dialog = gtk::FileChooserNative::new(Some(&prompt), parent.as_ref(), action, None, None);
             dialog.set_modal(true);
-            if from_home {
-                dialog.set_current_folder(user_home());
-            }
+            dialog.set_current_folder(user_home());
             // GTK does not keep a native dialog, so this does until it answers.
             let alive = Cell::new(Some(dialog.clone()));
             dialog.connect_response(move |dialog, response| {
@@ -295,6 +337,14 @@ pub fn front(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Smooths text with grays, as GTK 4's apps do. Ubuntu asks for subpixels, and those come out too bold
+/// wherever the page scrolls: WebKit scrolls a layer that has nothing behind its text.
+pub fn smooth_text() {
+    if let Some(gtk_settings) = gtk::Settings::default() {
+        gtk_settings.set_gtk_xft_rgba(Some("none"));
+    }
+}
+
 /// Follows the desktop's dark style, on the main thread and before the window opens. The page follows
 /// GTK's theme, and GTK 3 only knows the theme's name: a dark one (Plasma, Xfce and Ubuntu's Settings
 /// set one) or not. GNOME's own dark style sets `color-scheme` alone.
@@ -372,6 +422,10 @@ mod tests {
         assert_eq!(nearest_folder(&dir.join("gone.log")), dir);
         assert_eq!(nearest_folder(&dir.join("gone/too/gone.log")), dir);
         assert_eq!(nearest_folder(Path::new("/")), Path::new("/"));
+        std::fs::create_dir(dir.join(".devid")).unwrap();
+        std::fs::write(dir.join(".env"), "").unwrap();
+        assert!(is_hidden_folder(&dir.join(".devid")));
+        assert!(!is_hidden_folder(&dir.join(".env")) && !is_hidden_folder(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
