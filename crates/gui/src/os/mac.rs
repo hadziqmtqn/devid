@@ -173,9 +173,12 @@ pub fn client_script(
     (sh, Some(crate::api::mongosh_login(&file, user, password)))
 }
 
-/// A word for `sh`, in single quotes.
+/// A word as sh, bash, zsh and fish all read it: in single quotes, with each quote and backslash
+/// outside them, after a backslash. Inside the quotes fish alone reads `\\` and `\'` as escapes.
 fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let quoted: String =
+        text.chars().map(|c| if matches!(c, '\'' | '\\') { format!(r"'\{c}'") } else { c.into() }).collect();
+    format!("'{quoted}'")
 }
 
 /// `devid <args>` as Terminal would run it: in the user's interactive login shell, so what it looks
@@ -183,9 +186,18 @@ fn sh_quote(text: &str) -> String {
 /// An app opened from the Dock gets launchd's PATH instead.
 pub fn devid_in_shell(devid: &Path, args: &[&str]) -> Result<Command, String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    Ok(in_shell(&shell, devid, args))
+}
+
+/// `devid_in_shell`'s command. The words are in the line itself: fish has no `"$0" "$@"`.
+fn in_shell(shell: &str, devid: &Path, args: &[&str]) -> Command {
+    let mut line = sh_quote(&devid.display().to_string());
+    for arg in args {
+        line += &format!(" {}", sh_quote(arg));
+    }
     let mut cmd = Command::new(shell);
-    cmd.args(["-ilc", "\"$0\" \"$@\""]).arg(devid).args(args);
-    Ok(cmd)
+    cmd.args(["-ilc", &line]);
+    cmd
 }
 
 /// The app binary this process runs, as (device, inode). `devid setup` swaps the whole bundle on
@@ -276,6 +288,60 @@ mod tests {
         assert_eq!(js, None);
         let (sh, _) = client_script(Path::new("/t/bin/mysql"), Some(OsStr::new("/t")), None);
         assert_eq!(sh, "#!/bin/sh\nexport DEVID_HOME='/t'\nexec '/t/bin/mysql'\n", "a test home goes along");
+    }
+
+    #[test]
+    fn the_login_shell_gets_one_line_of_quoted_words() {
+        let words = |devid: &str, args: &[&str]| -> Vec<String> {
+            in_shell("/usr/bin/fish", Path::new(devid), args)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            words("/Users/me/.devid/bin/devid", &["mcp", "agents", "--json"]),
+            ["-ilc", "'/Users/me/.devid/bin/devid' 'mcp' 'agents' '--json'"]
+        );
+        assert_eq!(
+            words("/Users/o'neil/.devid/bin/devid", &["doctor"]),
+            ["-ilc", r"'/Users/o'\''neil/.devid/bin/devid' 'doctor'"]
+        );
+        assert_eq!(words(r"/t/a\b/devid", &["doctor"]), ["-ilc", r"'/t/a'\\'b/devid' 'doctor'"], "a backslash too");
+    }
+
+    /// The real shells, where this computer has them (CI installs zsh and fish): `devid` gets every
+    /// word as it is and the PATH of a new terminal, and its output and exit code come back.
+    #[test]
+    fn real_shells_run_devid_as_a_new_terminal_would() {
+        let root = std::env::temp_dir().join(format!("devid-shells-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join(r"o'neil\\s\'bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(root.join(".config/fish")).unwrap();
+        // zsh reads .zshrc only when it is interactive, sh and bash their files only at a login.
+        for file in [".profile", ".bash_profile", ".zshrc"] {
+            std::fs::write(root.join(file), "export PATH=\"/new/terminal:$PATH\"\n").unwrap();
+        }
+        let fish = "if status is-interactive; and status is-login\n    set -gx PATH /new/terminal $PATH\nend\n";
+        std::fs::write(root.join(".config/fish/config.fish"), fish).unwrap();
+        let devid = bin.join("devid");
+        write_script(&devid, "#!/bin/sh\nprintf '%s\\n' \"${PATH%%:*}\" \"$@\"\nexit 7\n").unwrap();
+
+        let args = ["mcp", "two words", "$HOME `id` \"*\"", "it's", r"a\b\\c", r"\'", r"end\", "--json"];
+        let fishes = ["/usr/bin/fish", "/opt/homebrew/bin/fish", "/usr/local/bin/fish"];
+        let shells = ["/bin/sh", "/bin/bash", "/bin/zsh"].into_iter().chain(fishes);
+        for shell in shells.filter(|s| Path::new(s).exists()) {
+            let mut cmd = in_shell(shell, &devid, &args);
+            cmd.env_clear().env("HOME", &root).env("PATH", "/usr/bin:/bin").stdin(Stdio::null());
+            // No terminal, as in an app opened from the Dock; an interactive shell would take over
+            // the one that runs the tests.
+            devid_daemon::sys::command_child(&mut cmd);
+            let out = cmd.output().unwrap();
+            let (said, error) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert_eq!(said.lines().collect::<Vec<_>>(), [&["/new/terminal"], &args[..]].concat(), "{shell}: {error}");
+            assert_eq!(out.status.code(), Some(7), "{shell}: {error}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

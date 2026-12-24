@@ -252,8 +252,14 @@ fn gui_domain() -> String {
     format!("gui/{uid}")
 }
 
-/// Write the LaunchAgent and (re)load it so it starts the daemon now and at every login.
-pub fn load_service(paths: &Paths) -> io::Result<()> {
+/// Write the LaunchAgent, (re)load it so it starts the daemon now and at every login, and wait for
+/// the daemon to answer.
+pub fn start_service(paths: &Paths) -> Result<Option<String>, String> {
+    load_service(paths).map_err(|e| e.to_string())?;
+    super::await_daemon(paths)
+}
+
+fn load_service(paths: &Paths) -> io::Result<()> {
     let plist = service_path();
     fs::create_dir_all(plist.parent().expect("plist has a parent"))?;
     fs::create_dir_all(paths.log_dir())?;

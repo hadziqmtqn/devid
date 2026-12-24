@@ -1,7 +1,7 @@
 # Devid Documentation
 
 > Scope: entry point for all Devid docs
-> Verified against: 2026-12-24 (v0.25.0)
+> Verified against: 2026-12-24 (v0.25.1)
 > Status: current
 
 Devid is a native local PHP and Node.js development app for macOS, Linux and Windows 11 (Herd-like, no Homebrew, no VM). These docs record the plans, the decisions and how the code in `crates/` works. To contribute, start with [CONTRIBUTING.md](../CONTRIBUTING.md).

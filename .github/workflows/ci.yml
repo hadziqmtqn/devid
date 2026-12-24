@@ -69,7 +69,8 @@ jobs:
     # Phase 17 W3e (D-066): `devid setup` for real in the runner's own home (the binary and its shims,
     # PATH in the registry, the background task, the NRPT rule, the CA and the preshutdown service,
     # port 80 moved off HTTP.sys, D-068's signal),
-    # then a site and its subdomain by name over HTTPS in curl.exe, headless Chrome and Edge, and
+    # then a site and its subdomain by name over HTTPS in curl.exe, headless Chrome and Edge, a
+    # self-update while Windows has locked the account and so does not run the task, and
     # `devid uninstall --purge`, which must put all of it back. The runner is an administrator
     # without UAC prompts.
     runs-on: windows-2025
@@ -135,7 +136,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
+      # fish and zsh: the app runs `devid` in the user's login shell, and a test in os/mac.rs uses
+      # the real ones.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev fish zsh
       - uses: Swatinem/rust-cache@v2
         with:
           key: gui

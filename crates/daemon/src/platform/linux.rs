@@ -420,9 +420,14 @@ fn systemctl_user(args: &[&str]) -> io::Result<()> {
     )))
 }
 
-/// Write the user unit and (re)start it, now and at every login. Lingering stays off: as on
-/// macOS, Devid runs while its user is logged in.
-pub fn load_service(paths: &Paths) -> io::Result<()> {
+/// Write the user unit, (re)start it, now and at every login, and wait for the daemon to answer.
+/// Lingering stays off: as on macOS, Devid runs while its user is logged in.
+pub fn start_service(paths: &Paths) -> Result<Option<String>, String> {
+    load_service(paths).map_err(|e| e.to_string())?;
+    super::await_daemon(paths)
+}
+
+fn load_service(paths: &Paths) -> io::Result<()> {
     let unit = service_path();
     fs::create_dir_all(unit.parent().expect("unit has a parent"))?;
     fs::create_dir_all(paths.log_dir())?;

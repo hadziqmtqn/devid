@@ -57,8 +57,9 @@ use windows_sys::{
             },
             DISABLE_MAX_PRIVILEGE, EqualSid, GetTokenInformation, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
             SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-            TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
-            TokenElevation, TokenElevationType, TokenElevationTypeLimited, TokenUser,
+            TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+            TokenDefaultDacl, TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited,
+            TokenIntegrityLevel, TokenUser,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -95,14 +96,15 @@ use windows_sys::{
             },
             Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
             Threading::{
-                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, CreateProcessW,
-                DETACHED_PROCESS, DeleteProcThreadAttributeList, EVENT_MODIFY_STATE, EXTENDED_STARTUPINFO_PRESENT,
-                GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-                LPPROC_THREAD_ATTRIBUTE_LIST, OpenEventW, OpenProcess, OpenProcessToken, OpenThread,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
-                STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, SetProcessShutdownParameters, THREAD_SUSPEND_RESUME,
-                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
+                CreateProcessAsUserW, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+                EVENT_MODIFY_STATE, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenEventW, OpenProcess,
+                OpenProcessToken, OpenThread, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
+                SetProcessShutdownParameters, THREAD_SUSPEND_RESUME, TerminateProcess, UpdateProcThreadAttribute,
+                WaitForSingleObject,
             },
         },
     },
@@ -845,7 +847,7 @@ pub fn terminate(pid: u32) {
 }
 
 /// A process this one started and ends when it chooses (php-cgi in the PHP pool, W3c), or watches
-/// (PostgreSQL, started with a restricted token).
+/// (PostgreSQL, started with a restricted token; the daemon that setup starts, `start_alone`).
 pub struct Process {
     handle: Handle,
     pub pid: u32,
@@ -1143,6 +1145,109 @@ fn create_process(
     started
 }
 
+/// Starts the daemon where Task Scheduler does not (D-068), as a process that outlives this one:
+/// `command_line` outside this process's job, which may end it along with a terminal or an SSH
+/// session, with `environment`, in the folder `directory` and with no console. Where the job lets
+/// nothing leave it, that is `PermissionDenied`.
+///
+/// It inherits no handle, not even its standard ones. std's `Command` passes on every inheritable
+/// one, and the desktop app, which reads `devid self-update`'s output to its end, would then wait for
+/// as long as the daemon runs.
+///
+/// An administrator's elevated process starts it without those rights, as Task Scheduler would, so
+/// that the sites do not get them. An account with a single token, such as the built-in Administrator
+/// or any administrator with UAC off, runs all of its programs with that one.
+pub fn start_alone(
+    application: &[u16],
+    command_line: Vec<u16>,
+    environment: &[u16],
+    directory: &[u16],
+) -> io::Result<Process> {
+    let token = if elevation_type()? == TokenElevationTypeFull { Some(unelevated_token()?) } else { None };
+    start_alone_as(token.as_ref(), application, command_line, environment, directory)
+}
+
+/// `start_alone` as this process's user, or with `token`, a restricted copy of its own.
+fn start_alone_as(
+    token: Option<&Handle>,
+    application: &[u16],
+    mut command_line: Vec<u16>,
+    environment: &[u16],
+    directory: &[u16],
+) -> io::Result<Process> {
+    if token.is_some() {
+        // The new process gets a copy of the token, an object with this process's default DACL, which
+        // grants an elevated administrator's user nothing. The user's programs from another logon,
+        // such as the desktop app when this runs over SSH, must read it: whose daemon it is
+        // (`check_server`).
+        add_user_to_default_dacl(&own_token(TOKEN_QUERY | TOKEN_ADJUST_DEFAULT)?)?;
+    }
+    let info = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let flags = CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
+    let mut process = PROCESS_INFORMATION::default();
+    // SAFETY: the strings end with NULs, the environment block with two, and everything lives
+    // through the call. The 0 is bInheritHandles.
+    let created = unsafe {
+        match token {
+            None => CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                environment.as_ptr().cast(),
+                directory.as_ptr(),
+                &info,
+                &mut process,
+            ),
+            // Such a token needs no privilege to assign.
+            Some(token) => CreateProcessAsUserW(
+                token.0,
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                environment.as_ptr().cast(),
+                directory.as_ptr(),
+                &info,
+                &mut process,
+            ),
+        }
+    };
+    if created == 0 {
+        return Err(last_error());
+    }
+    drop(Handle(process.hThread));
+    Ok(Process { handle: Handle(process.hProcess), pid: process.dwProcessId })
+}
+
+/// `restricted_token` at medium integrity: an elevated administrator's token with the rights of the
+/// programs they start without UAC's prompt.
+fn unelevated_token() -> io::Result<Handle> {
+    let token = restricted_token()?;
+    // Mandatory Label\Medium Mandatory Level.
+    let medium = Sid::parse("S-1-16-8192")?;
+    const SE_GROUP_INTEGRITY: u32 = 0x20;
+    let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: medium.0, Attributes: SE_GROUP_INTEGRITY } };
+    // SAFETY: `label` is the structure this class takes, with its size, and its SID lives through the
+    // call; the token was made with the right to change its defaults, which includes its integrity.
+    let set = unsafe {
+        SetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            (&raw const label).cast(),
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(last_error());
+    }
+    Ok(token)
+}
+
 /// Whether a connection waits to be accepted on listening `socket`, waiting up to `timeout` for one.
 pub fn connection_waits(socket: usize, timeout: Duration) -> io::Result<bool> {
     let mut entry = WSAPOLLFD { fd: socket, events: POLLRDNORM, revents: 0 };
@@ -1333,21 +1438,33 @@ pub fn is_elevated() -> bool {
 }
 
 /// Whether this process has an administrator's filtered token: UAC's prompt would elevate this
-/// same account (TokenElevationTypeLimited). A standard account's token is TokenElevationTypeDefault.
+/// same account.
 pub fn is_filtered_admin() -> bool {
-    let mut token = null_mut();
-    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    let token = Handle(token);
+    elevation_type().is_ok_and(|kind| kind == TokenElevationTypeLimited)
+}
+
+/// Which token this process has of the two UAC gives an administrator: the whole one
+/// (TokenElevationTypeFull) or the filtered one (TokenElevationTypeLimited). A standard account and
+/// an administrator without UAC have one token (TokenElevationTypeDefault).
+fn elevation_type() -> io::Result<i32> {
+    let token = own_token(TOKEN_QUERY)?;
     let mut kind = 0i32;
     let mut len = 0u32;
     // SAFETY: TokenElevationType writes a TOKEN_ELEVATION_TYPE, an i32, of the size given.
     let read = unsafe {
         GetTokenInformation(token.0, TokenElevationType, (&raw mut kind).cast(), size_of::<i32>() as u32, &mut len)
     };
-    read != 0 && kind == TokenElevationTypeLimited
+    if read == 0 { Err(last_error()) } else { Ok(kind) }
+}
+
+/// This process's token, open for `access`.
+fn own_token(access: u32) -> io::Result<Handle> {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess's pseudo handle needs no closing; `token` is owned by the result.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut token) } == 0 {
+        return Err(last_error());
+    }
+    Ok(Handle(token))
 }
 
 /// Starts `program` with `parameters`, one NUL-terminated command line without the program, as an
@@ -1831,6 +1948,7 @@ pub fn set_user_environment_value(name: &str, value: &[u16]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
 
     /// A database's stop without a new process: the named event MySQL waits on is set, and a pipe
     /// that answers as PostgreSQL's signal pipe gets the byte.
@@ -2033,6 +2151,157 @@ mod tests {
         child.wait().unwrap();
         assert!(!alive(child.id()));
         assert!(!alive(u32::MAX - 1), "no such process");
+    }
+
+    /// Runs `test`, the test that calls this, again in a process of its own, in a job that a program
+    /// may leave, as an SSH session's is; cargo's, which the tests run in, lets nothing leave it before
+    /// 1.101. What that process printed; None inside it, where the test goes on.
+    fn apart(test: &str) -> Option<String> {
+        const APART: &str = "DEVID_TEST_APART";
+        if std::env::var_os(APART).is_some() {
+            let job = kill_on_close_job(JOB_OBJECT_LIMIT_BREAKAWAY_OK).unwrap();
+            // SAFETY: both handles are valid; GetCurrentProcess's needs no closing.
+            assert_ne!(unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) }, 0);
+            // Open until this process ends, which then ends whatever the job still holds.
+            std::mem::forget(job);
+            return None;
+        }
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([&format!("sys::win32::tests::{test}"), "--exact", "--nocapture"])
+            .env(APART, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        Some(said)
+    }
+
+    /// The daemon as setup starts it without Task Scheduler (D-068): it outlives the job of what
+    /// started it and holds nothing of that process, and where a job lets nothing leave it, it does
+    /// not start.
+    #[test]
+    fn a_program_started_alone_outlives_the_job_and_holds_no_handle() {
+        let started = Instant::now();
+        let Some(said) = apart("a_program_started_alone_outlives_the_job_and_holds_no_handle") else {
+            let args = ["-n", "40", "127.0.0.1"].map(Into::into);
+            let ping = || crate::sys::start_alone(&crate::sys::system32("ping.exe"), &args);
+            println!("alone: {}", ping().unwrap().pid);
+            contain_children().unwrap();
+            let refused = ping().err().map(|e| e.kind());
+            assert_eq!(refused, Some(io::ErrorKind::PermissionDenied), "from a job that lets nothing leave it");
+            return;
+        };
+        // `apart` read that process's output to its end, as the app reads `devid self-update`'s: it
+        // ends once nothing holds the pipe.
+        let took = started.elapsed();
+        let pid = said.lines().find_map(|line| line.split_once("alone: ")?.1.trim().parse().ok()).expect("its pid");
+        let runs = alive(pid);
+        terminate(pid);
+        assert!(runs, "it ended with the job");
+        assert!(took < Duration::from_secs(30), "it held the pipe: {took:?}");
+    }
+
+    /// It starts as Task Scheduler starts the task: in System32, not in the terminal's folder, which it
+    /// would hold, and with the user's environment, not the terminal's.
+    #[test]
+    fn a_program_started_alone_has_nothing_of_the_terminal() {
+        if apart("a_program_started_alone_has_nothing_of_the_terminal").is_some() {
+            return;
+        }
+        let file = std::env::temp_dir().join(format!("devid-alone-{}.txt", std::process::id()));
+        let line = format!("(cd & set) >{}", file.display());
+        let args = ["/d", "/s", "/c", &line].map(Into::into);
+        let program = crate::sys::start_alone(&crate::sys::system32("cmd.exe"), &args).unwrap();
+        assert_eq!(program.wait(), 0);
+        let said = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+        std::fs::remove_file(&file).unwrap();
+        let folder = crate::sys::system32("").display().to_string();
+        assert!(said.lines().next().unwrap().eq_ignore_ascii_case(folder.trim_end_matches('\\')), "{said}");
+        // cargo sets it for the tests.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert!(!said.contains("CARGO_MANIFEST_DIR=") && said.contains("USERPROFILE="), "{said}");
+    }
+
+    /// An elevated setup starts the daemon without its administrator's rights, at medium integrity, as
+    /// Task Scheduler does. A program without those rights can tell whose it is, which every client of
+    /// the daemon asks first (`check_server`), even when only the user's own SID lets it, as from
+    /// another logon.
+    #[test]
+    fn an_elevated_process_starts_a_program_without_its_rights() {
+        use windows_sys::Win32::{
+            Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_IMPERSONATE, TokenImpersonation},
+            System::Threading::SetThreadToken,
+        };
+        if !is_elevated() {
+            eprintln!("skipped: only as an administrator");
+            return;
+        }
+        if apart("an_elevated_process_starts_a_program_without_its_rights").is_some() {
+            return;
+        }
+        let token = unelevated_token().unwrap();
+        let env = crate::sys::environment_block(&std::env::vars_os().collect::<Vec<_>>());
+        let start = |token: Option<&Handle>, program: &str, args: &str| {
+            let folder = r"C:\Windows\System32";
+            let line = wide(&format!("{program} {args}"));
+            start_alone_as(token, &wide(&format!(r"{folder}\{program}")), line, &env, &wide(folder)).unwrap()
+        };
+        // fltmc lists the file system's drivers to an administrator only.
+        assert_eq!(start(None, "cmd.exe", "/d /c fltmc").wait(), 0, "as this process");
+        assert_ne!(start(Some(&token), "cmd.exe", "/d /c fltmc").wait(), 0, "without its rights");
+
+        let daemon = start(Some(&token), "ping.exe", "-n 30 127.0.0.1");
+        assert_eq!(integrity(daemon.handle.0), 0x2000);
+        // With a restricting SID, Windows grants what that SID alone would get as well.
+        // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+        let client = with_token_user(unsafe { GetCurrentProcess() }, |user| {
+            let user = SID_AND_ATTRIBUTES { Sid: user, Attributes: 0 };
+            let (mut only_user, mut client) = (null_mut(), null_mut());
+            // SAFETY: the SID lives through the call; both handles are owned at once.
+            unsafe {
+                if CreateRestrictedToken(token.0, 0, 0, null(), 0, null(), 1, &user, &mut only_user) == 0 {
+                    return Err(last_error());
+                }
+                let only_user = Handle(only_user);
+                let access = TOKEN_QUERY | TOKEN_IMPERSONATE;
+                let (level, kind) = (SecurityImpersonation, TokenImpersonation);
+                if DuplicateTokenEx(only_user.0, access, null(), level, kind, &mut client) == 0 {
+                    return Err(last_error());
+                }
+            }
+            Ok(Handle(client))
+        })
+        .unwrap();
+        // SAFETY: this thread acts as that program until it gives the token back below.
+        assert_ne!(unsafe { SetThreadToken(null(), client.0) }, 0, "{}", last_error());
+        // SAFETY: the handle, if any, is owned below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, daemon.pid) };
+        let whose = if process.is_null() { Err(last_error()) } else { with_token_user(Handle(process).0, |_| Ok(())) };
+        // SAFETY: back to the process's own token.
+        unsafe { SetThreadToken(null(), null_mut()) };
+        daemon.end();
+        whose.unwrap();
+    }
+
+    /// The integrity level `process` runs at: 0x2000 is medium, as a user's programs have, and 0x3000
+    /// high, as an elevated one has.
+    fn integrity(process: HANDLE) -> u32 {
+        use windows_sys::Win32::Security::GetSidSubAuthority;
+        let mut token = null_mut();
+        // SAFETY: the handle is open; `token` is owned below.
+        assert_ne!(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }, 0, "{}", last_error());
+        let token = Handle(token);
+        // u64s keep TOKEN_MANDATORY_LABEL's pointer aligned; its SID has one number.
+        let mut label = [0u64; 8];
+        let mut len = 0u32;
+        // SAFETY: `label` has the size given.
+        let read = unsafe {
+            let size = size_of_val(&label) as u32;
+            GetTokenInformation(token.0, TokenIntegrityLevel, label.as_mut_ptr().cast(), size, &mut len)
+        };
+        assert_ne!(read, 0, "{}", last_error());
+        // SAFETY: the call wrote a TOKEN_MANDATORY_LABEL at the start of `label`, and its SID after it.
+        unsafe { *GetSidSubAuthority((*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid, 0) }
     }
 
     /// The environment a new process of this user gets, as Explorer would give it.
