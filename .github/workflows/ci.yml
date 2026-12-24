@@ -126,9 +126,9 @@ jobs:
 
   gui:
     # The desktop app (crates/gui, Phase 7) is not a default member, so the job above skips it.
-    # It ships for macOS (Windows from Phase 17 W5, see gui-windows), and Linux compiles and lints
-    # its macOS side except a few `cfg(target_os = "macos")` lines, at a tenth of the cost. Those lines build on the
-    # owner's Mac and in the release build (G4).
+    # This one lints and tests its Linux side (Phase 19 X2, crates/gui/src/os/linux.rs) and what all
+    # systems share; Windows' is in gui-windows. macOS's own lines build on the owner's Mac and in the
+    # release build (G4), at a tenth of a macOS runner's cost.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -136,7 +136,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      # fish and zsh: the app runs `devid` in the user's login shell, and a test in os/mac.rs uses
+      # fish and zsh: the app runs `devid` in the user's login shell, and a test in os/unix.rs uses
       # the real ones.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev fish zsh
       - uses: Swatinem/rust-cache@v2

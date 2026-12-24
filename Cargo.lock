@@ -900,6 +900,7 @@ name = "devid-gui"
 version = "0.25.1"
 dependencies = [
  "devid-daemon",
+ "gtk",
  "objc2",
  "objc2-foundation",
  "serde",

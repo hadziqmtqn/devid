@@ -7,18 +7,29 @@ const { invoke } = window.__TAURI__.core;
 const daemon = (req) => invoke('daemon', { req });
 // The words for this system (Phase 17 W5c): main.rs sets DEVID_PLATFORM before this file runs.
 const WIN = window.DEVID_PLATFORM === 'windows';
+const LINUX = window.DEVID_PLATFORM === 'linux';
 // Only macOS draws the window's buttons over the sidebar (app.css, .dv-lights).
 document.documentElement.classList.toggle('no-lights', !!window.DEVID_PLATFORM && window.DEVID_PLATFORM !== 'macos');
 const OS = WIN ? {
   here: 'this PC', files: 'Explorer', inFiles: '', key: 'Ctrl+', icon: 'notification-area icon', iconIn: 'the notification area',
-  term: 'a terminal', Term: 'A terminal window', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
+  app: 'Devid.app', theApp: 'Devid.app',
+  term: 'a terminal', Term: 'A terminal window', inTerm: 'Terminal', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
   fpm: 'php-cgi', builds: 'The PHP project\'s own Windows builds.', extFor: 'Windows', nodeFrom: 'node on your PATH', node: 'the Node.js on your PATH',
   portsLost: 'Another program holds port 80 or 443. The health check in Settings names it.',
   notify: 'A Windows notification with the sender and the subject. Turn Devid\'s notifications off or on in Windows Settings › System › Notifications.',
   notifyOn: 'Notifications are on',
+} : LINUX ? { // No icon: the app is its window (D-069).
+  here: 'this computer', files: 'the file manager', inFiles: '', key: 'Ctrl+', icon: '', iconIn: '',
+  app: 'Devid app', theApp: 'the Devid app',
+  term: 'a terminal', Term: 'A terminal window', inTerm: 'terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
+  fpm: 'php-fpm', builds: 'Static builds for x86_64 Linux.', extFor: 'Linux', nodeFrom: 'nvm’s default, or node on your login shell’s PATH', node: 'your Node from nvm',
+  portsLost: 'A firewall tool may have removed Devid\'s port redirect. Run devid helper install in a terminal to restore it.',
+  notify: 'A desktop notification with the sender and the subject, while Devid is open.',
+  notifyOn: 'Notifications are on',
 } : {
   here: 'this Mac', files: 'Finder', inFiles: ' in Finder', key: '⌘', icon: 'menu-bar icon', iconIn: 'the menu bar',
-  term: 'Terminal', Term: 'Terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
+  app: 'Devid.app', theApp: 'Devid.app',
+  term: 'Terminal', Term: 'Terminal', inTerm: 'Terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
   fpm: 'php-fpm', builds: 'Static builds for Intel and Apple silicon Macs.', extFor: 'macOS', nodeFrom: 'nvm’s default, or node on your login shell’s PATH', node: 'your Node from nvm',
   portsLost: 'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM, Parallels Desktop or Internet Sharing. Run devid helper install in Terminal to restore it.',
   notify: 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.',
@@ -28,6 +39,7 @@ const OS = WIN ? {
 const SEP = WIN ? '\\' : '/';
 const inFolder = (path, folder) => path.startsWith(folder + SEP);
 const fileName = (path) => path.split(SEP).pop();
+const homeTilde = (path) => path.replace(/^\/(Users|home)\/[^/]+/, '~');
 const SUPPORTED_PHP = ['8.3', '8.4', '8.5', '8.6']; // php::SUPPORTED (D-009, D-062)
 const SERVERS = {
   nginx: { label: 'nginx', hint: 'Fast and familiar if you come from Valet or Forge.', recommended: true },
@@ -897,7 +909,7 @@ function npReady(np) {
     h('div.np-panel', {},
       card(
         row(h('span.np-k', {}, 'Folder'), h('span.dv-grow.dv-mono.dv-ellipsis.dv-select-text', { title: r.path }, r.path),
-          btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in Terminal', () => openTarget({ what: 'terminal', path: r.path }))),
+          btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in ' + OS.inTerm, () => openTarget({ what: 'terminal', path: r.path }))),
         row(h('span.np-k', {}, 'Serves'), h('span.dv-grow', {}, serves)),
         r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'npm run dev'), ' on port ' + r.port,
           tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with ' + OS.node + '.'))) : null,
@@ -950,7 +962,7 @@ function sitesPage(d) {
       moreBtn('Actions for ' + folder, () => [
         { header: folder },
         { label: 'Show in ' + OS.files, run: () => openTarget({ what: 'finder', path: folder }) },
-        { label: 'Open folder in Terminal', run: () => openTarget({ what: 'terminal', path: folder }) },
+        { label: 'Open folder in ' + OS.inTerm, run: () => openTarget({ what: 'terminal', path: folder }) },
         '-',
         { label: 'Remove parked folder…', danger: true, run: async () => {
           const msg = (n ? plural(n, 'site') + ' inside it stop being served.' : 'No sites inside it are served right now.') + ' The folder and your files are not touched.';
@@ -1014,7 +1026,7 @@ function siteRow(s, installed, parked) {
         { header: host },
         { label: 'Open in browser', run: open },
         { label: 'Copy URL', run: () => act('Copying…', () => invoke('copy_url', { name: s.name }), (m) => m) },
-        { label: 'Open folder in Terminal', run: () => openTarget({ what: 'terminal', path: s.path }) },
+        { label: 'Open folder in ' + OS.inTerm, run: () => openTarget({ what: 'terminal', path: s.path }) },
         { label: 'Details', run: () => openSite(s.name) },
         '-',
         s.linked ? { label: 'Unlink…', danger: true, run: async () => {
@@ -1037,7 +1049,7 @@ function removedRow(i) {
     h('div.st-serve', {}, h('span.dv-sub', {}, 'Not served')), h('span'),
     h('div.st-acts', {}, moreBtn('More actions for ' + host, () => [
       { header: host },
-      { label: 'Open folder in Terminal', run: () => openTarget({ what: 'terminal', path: i.path }) },
+      { label: 'Open folder in ' + OS.inTerm, run: () => openTarget({ what: 'terminal', path: i.path }) },
       { label: 'Serve again', run: () => act('Restoring…', () => daemon({ cmd: 'unignore', site: i.name }), 'Serving ' + host + ' again') },
     ])));
 }
@@ -2490,7 +2502,7 @@ function switchRow(id, label, sub, on, change) {
 
 /** D-053: Devid's commands on PATH for new terminals; Add to PATH writes one line per startup file. */
 function terminalRows(t) {
-  const files = t.files.map((f) => f.file.replace(/^\/Users\/[^/]+/, '~')).join(' and ');
+  const files = t.files.map((f) => homeTilde(f.file)).join(' and ');
   const set = (on) => act(on ? 'Adding…' : 'Removing…', () => daemon({ cmd: 'shell_path', enabled: on }),
     on ? 'Devid\'s commands are on PATH. Open a new terminal window to use them.' : 'Removed from PATH. New terminal windows no longer find Devid\'s commands.', 'path');
   return [
@@ -2536,8 +2548,6 @@ async function loadAgents() {
   }
   return S.ag.data;
 }
-
-const homeTilde = (path) => path.replace(/^\/Users\/[^/]+/, '~');
 
 function agentsPage(d) {
   if (d.error) return card(row(h('div.dv-grow.dv-error', { role: 'alert' }, d.error)));
@@ -2637,9 +2647,10 @@ function settingsPage() {
       switchRow('sw-autostart', 'Serve sites at login', 'nginx and PHP start in the background when you log in. Off: they wait until you press Start all.',
         st.autostart !== false, (on) => act(on ? 'Turning on…' : 'Turning off…', () => daemon({ cmd: 'autostart', enabled: on }),
           on ? 'Sites are served at login' : 'After login, nginx and PHP wait for Start all')),
-      switchRow('sw-login', 'Open Devid at login', 'Shows the Devid icon in ' + OS.iconIn + '. Your sites don\'t need it.',
+      OS.icon && switchRow('sw-login', 'Open Devid at login', 'Shows the Devid icon in ' + OS.iconIn + '. Your sites don\'t need it.',
         !!st.login_item, (on) => act(on ? 'Turning on…' : 'Turning off…', () => invoke('login_item', { enabled: on }),
           (r) => r.login_item ? 'Devid opens at login' : 'Devid no longer opens at login'))),
+    LINUX && h('p.dv-sub.dv-note', {}, 'Your sites and databases keep running when you close this window.'),
     ...(st.terminal ? [h('h2.dv-h2', {}, 'Terminal'), card(...terminalRows(st.terminal))] : []),
     h('h2.dv-h2', {}, 'Domains'),
     card(row(text('Top-level domain', 'Every site is served over HTTPS with a local certificate'), h('span.dv-mono.dv-strong', {}, '.' + st.tld)),
@@ -2650,7 +2661,7 @@ function settingsPage() {
     card(devidItem(st, auto), runtimeItem(auto)),
     h('p.dv-sub.dv-note', {}, minutes
       ? 'Devid checks every ' + plural(minutes, 'minute') + (auto ? ', last ' + Math.max(0, Math.round((Date.now() / 1000 - auto.checkedAt) / 60)) + ' min ago' : '') +
-        '. The ' + OS.icon + ' shows a dot when something is new.'
+        '.' + (OS.icon ? ' The ' + OS.icon + ' shows a dot when something is new.' : '')
       : 'Automatic checks are off (update_check_minutes = 0 in config.toml).'),
     h('h2.dv-h2', {}, 'Health check'),
     card(
@@ -2775,7 +2786,7 @@ function devidItem(st, auto) {
   const complete = u?.size && u.got >= u.size;
   const bytes = () => humanSize(u.got || 0) + (u.size ? ' of ' + humanSize(u.size) : '');
   const steps = !(running || failed) ? [] : [['devid ' + to, { devid: complete ? 'Checking sha256…' : bytes(), install: 'Installing · the daemon restarts' }],
-    ['Devid.app ' + to, { app: complete ? 'Replacing Devid.app' : bytes(), open: 'Installed' }]].map(([name, now], i) =>
+    [OS.app + ' ' + to, { app: complete ? 'Replacing ' + OS.theApp : bytes(), open: 'Installed' }]].map(([name, now], i) =>
     i < line || step === 'open' ? { name, cls: 'done', state: 'Installed' }
       : i > line ? { name, cls: failed ? 'skip' : 'pending', state: failed ? 'Not updated' : 'Waiting' }
       : failed ? { name, cls: 'bad', state: 'Failed' } : { name, cls: 'now', state: now[step] || 'Starting…' });
@@ -2787,16 +2798,16 @@ function devidItem(st, auto) {
     sub: state === 'checking' ? 'Checking for updates…'
       : running ? 'Updating Devid. This window reopens in the new version when it is done.'
       : failed ? 'The update stopped.'
-      : to ? 'devid and Devid.app ' + to : latest ? 'You have the newest version.' : 'Updates devid and this app',
+      : to ? 'devid and ' + OS.theApp + ' ' + to : latest ? 'You have the newest version.' : 'Updates devid and this app',
     pct: u ? devidPercent(u) : 0,
     metaLeft: step === 'open' ? 'Opening Devid ' + to + '…' : (failed ? 'Stopped at step ' : 'Step ') + (line + 1) + ' of 2',
     metaRight: !running || step === 'open' ? '' : step === 'install' ? 'Sites pause for a few seconds'
       : complete ? 'Verifying the download' : bytes() + (u.size ? pace(u, u.size - (u.got || 0)) : ''),
     steps,
-    errTitle: (step === 'app' ? 'Devid.app ' : 'devid ') + to + ' failed:',
+    errTitle: (step === 'app' ? OS.app : 'devid') + ' ' + to + ' failed:',
     error: u?.error || '',
     errMsg: step === 'devid' ? 'Devid ' + st.version + ' is still installed and running.'
-      : step === 'app' ? 'devid ' + to + ' is installed; Devid.app was not updated. Try again.'
+      : step === 'app' ? 'devid ' + to + ' is installed; ' + OS.theApp + ' was not updated. Try again.'
       : 'Try again, or run devid setup in ' + OS.term + ' to see each step.',
     actions: failed ? [busyBtn('devid-update', 'Try again', () => updateDevid(true), 'primary')] : [
       busyBtn('devid-check', 'Check for updates', () => act('Checking…', async () => {
@@ -2873,7 +2884,7 @@ function runtimeItem(auto) {
  */
 async function updateDevid(again = false) {
   const to = devidTarget(autoUpdates(S.status));
-  if (!again && !await ask('Update Devid' + (to ? ' to ' + to : '') + '?', 'Downloads devid and Devid.app (sha256-checked) and restarts the daemon, ' +
+  if (!again && !await ask('Update Devid' + (to ? ' to ' + to : '') + '?', 'Downloads devid and ' + OS.theApp + ' (sha256-checked) and restarts the daemon, ' +
     'so your sites pause for a few seconds; this window then reopens in the new version.', 'Update'))
     return;
   const u = S.upd.dv = { state: 'running', to, step: 'devid', got: 0, size: 0 };
@@ -3177,7 +3188,7 @@ function versionBanner() {
   if (!app || !daemon || app === daemon) return null;
   const older = (a, b) => a.split('.').map(Number).reduce((r, n, i) => r || n - (Number(b.split('.')[i]) || 0), 0) < 0;
   const [title, sub] = older(app, daemon)
-    ? ['Devid ' + daemon + ' is installed', 'This window is still ' + app + '. Close it, and the ' + OS.icon + ' restarts as the new version.']
+    ? ['Devid ' + daemon + ' is installed', 'This window is still ' + app + '. Close it' + (OS.icon ? ', and the ' + OS.icon + ' restarts as the new version.' : ' and open Devid again.')]
     : ['The Devid daemon is ' + daemon, 'This app is ' + app + '. Update the daemon with devid self-update in ' + OS.term + '.'];
   return h('div.dv-banner.warn', { role: 'status' }, h('span.dv-dot.warn'), text(h('span.dv-strong', {}, title), sub));
 }
@@ -3258,9 +3269,9 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
 });
-// ⌘N (Ctrl+N on Windows): a new project (D-063), from any page, unless a menu or a dialog is open.
+// ⌘N (Ctrl+N on Windows and Linux): a new project (D-063), from any page, unless a menu or a dialog is open.
 document.addEventListener('keydown', (e) => {
-  const [key, other] = WIN ? [e.ctrlKey, e.metaKey] : [e.metaKey, e.ctrlKey];
+  const [key, other] = OS.key === 'Ctrl+' ? [e.ctrlKey, e.metaKey] : [e.metaKey, e.ctrlKey];
   if (!key || e.shiftKey || e.altKey || other || e.key.toLowerCase() !== 'n') return;
   if (menuOpen || !$('overlay').hidden || !S.status) return;
   e.preventDefault();

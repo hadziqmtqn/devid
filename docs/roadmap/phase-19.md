@@ -2,13 +2,13 @@
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
 > Verified against: 2026-12-24 (Devid 0.25.0 and 0.25.1, main f34598d; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066; X1 on the owner's VMs)
-> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2 is next. The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, is written; its checks in CI and on the Ubuntu VM are still to come ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
 ## Where things stand (2026-12-24)
 
-Checked against main at 0.25.0 (8b4ae83). The plan of 2026-12-20 was written before Phase 17's W5 finished; this section replaces its table.
+Checked against main at 0.25.0 (8b4ae83), before X2, which fills every row of the table but the last. The plan of 2026-12-20 was written before Phase 17's W5 finished; this section replaces its table.
 
 - **The app ships for macOS and Windows.** `release.yml` packs `Devid-darwin-*.zip` and `Devid-windows-x86_64.zip`. On Linux `platform::DESKTOP_APP` is `false`, so `devid setup --gui` refuses with a message (D-057).
 - **It builds on Linux.** CI's `gui` job runs clippy and the tests on `ubuntu-latest` (26.04) with `libwebkit2gtk-4.1-dev`. Nothing builds or starts the release app there.

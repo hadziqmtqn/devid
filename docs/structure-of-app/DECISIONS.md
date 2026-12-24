@@ -1613,7 +1613,7 @@ See ARCHITECTURE, "PHP runtime".
   - **WebKitGTK:** Ubuntu's stock desktops have it, Arch's and CachyOS's with Plasma do not. Setup names the package and does not install it, since on Arch that means upgrading the whole system.
   - **Memory:** 180 to 274 MB with the window open (82 to 115 MB on macOS), nothing with it closed. The app stays opt-in.
   - **The glib alert** is fixed since Tauri 2.13 (devid#198).
-- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. Nothing is built yet; X2 is next.
+- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) is written; nothing ships before X3 to X5.
 
 ## D-070: the repositories are mirrored to GitLab (accepted 2026-12-23)
 

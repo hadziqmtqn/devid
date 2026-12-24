@@ -1,6 +1,6 @@
 //! The web view's whole API (D-023). It has two kinds of command:
 //! - **Daemon:** one command that sends a daemon request, from an allowlist.
-//! - **System actions** (`crate::os`, macOS's and Windows' sides): each one checks its target
+//! - **System actions** (`crate::os`, one side for each system): each one checks its target
 //!   against the daemon's own data, so a page can open only Devid's sites, folders and files.
 //!
 //! Every command is async, so it runs off the main thread.
@@ -46,7 +46,7 @@ pub async fn daemon(app: tauri::AppHandle, req: Request) -> Result<Value, String
         crate::mailview::opened(v);
     }
     if !read {
-        crate::tray::refresh(&app);
+        crate::watch::refresh(&app);
     }
     reply
 }
@@ -76,7 +76,8 @@ fn is_read(req: &Request) -> bool {
 }
 
 /// Opens this app's menu-bar icon at login, or stops doing so (D-031). The program is always
-/// this app itself, never one the page names.
+/// this app itself, never one the page names. On Linux, where the app has no icon, the page does not
+/// offer it (D-069).
 #[tauri::command]
 pub async fn login_item(enabled: bool) -> Result<Value, String> {
     let app = std::env::current_exe().map_err(|e| e.to_string())?.display().to_string();
@@ -288,8 +289,8 @@ pub async fn choose_folder(window: tauri::WebviewWindow, purpose: String) -> Res
 }
 
 /// Runs `devid <args>` with the PATH a new terminal would have (doctor's checks, `claude` and
-/// `codex` for `devid mcp`): through the login shell on macOS, from the registry on Windows. An
-/// app opened from the Dock or the Start menu gets an older or shorter PATH instead.
+/// `codex` for `devid mcp`): through the login shell on macOS and Linux, from the registry on
+/// Windows. An app opened from the Dock or a menu gets an older or shorter PATH instead.
 fn devid_in_shell(args: &[&str], limit: Duration) -> Result<Output, String> {
     output(&mut os::devid_in_shell(&devid_bin(), args)?, limit)
 }
@@ -457,14 +458,15 @@ pub async fn in_terminal(action: String) -> Result<String, String> {
 }
 
 /// The terminals a database's client can open in: on macOS the apps that run `.command` files,
-/// Terminal first; on Windows Windows Terminal, PowerShell and Command Prompt.
+/// Terminal first; on Linux the desktop's, its default first; on Windows Windows Terminal, PowerShell
+/// and Command Prompt.
 #[tauri::command]
 pub async fn terminals() -> Vec<Value> {
     os::terminals()
 }
 
 /// Opens a running database's client in a terminal (one that `terminals` lists), as the engine's
-/// main account (D-061). A `.command` or `.cmd` file runs Devid's shim, which reaches the server.
+/// main account (D-061). A `.command`, `.sh` or `.cmd` file runs Devid's shim, which reaches the server.
 /// MongoDB's `root` logs in through a script only the user can read, and the script deletes itself.
 #[tauri::command]
 pub async fn open_db_client(engine: String, app: String) -> Result<String, String> {

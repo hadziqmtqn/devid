@@ -1,6 +1,7 @@
 //! Devid's desktop app (Phase 7, D-023, D-026): a menu-bar icon (an icon in the notification
-//! area on Windows), plus a window that is created when opened and destroyed when closed. Like the
-//! CLI, it is only a daemon client.
+//! area on Windows), plus a window that is created when opened and destroyed when closed. On Linux
+//! it is the window alone, and closing that ends the app (Phase 19, D-069). Like the CLI, it is only
+//! a daemon client: the sites and databases run on without it.
 
 // A release build on Windows is a windowed program: no console window opens with the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -9,10 +10,12 @@ mod api;
 mod mailview;
 mod notify;
 mod os;
+#[cfg(not(target_os = "linux"))]
 mod tray;
+mod watch;
 
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// D-026: the window opens at this size, shrunk to fit the screen, and never gets smaller
 /// than the minimum.
@@ -34,15 +37,18 @@ fn main() {
     }
     #[cfg(windows)]
     os::set_app_id();
-    // One copy runs (W5): on Windows a second launch opens the first copy's window and ends;
-    // macOS's LaunchServices does this itself. `--restarted` comes from `restart`.
+    #[cfg(target_os = "linux")]
+    os::before_gtk();
+    // One copy runs (W5): on Windows and Linux a second launch opens the first copy's window and
+    // ends; macOS's LaunchServices does this itself. `--restarted` comes from `restart`.
     if !os::first_copy(std::env::args().any(|a| a == "--restarted")) {
         return;
     }
     *RUNNING.lock().unwrap() = os::binary_id();
     // `--background` starts with the menu-bar icon only, for launch at login (G3); `--page
-    // settings` opens the window on that page (after an update from the app).
-    let background = std::env::args().any(|a| a == "--background");
+    // settings` opens the window on that page (after an update from the app). Linux has no icon,
+    // so there the window always opens.
+    let background = cfg!(not(target_os = "linux")) && std::env::args().any(|a| a == "--background");
     let page = std::env::args().skip_while(|a| a != "--page").nth(1).and_then(|p| start_page(&p));
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -83,8 +89,12 @@ fn main() {
             } else {
                 tauri::ActivationPolicy::Regular
             });
+            #[cfg(target_os = "linux")]
+            os::follow_dark_style();
             notify::start(app.handle());
+            #[cfg(not(target_os = "linux"))]
             tray::start(app)?;
+            watch::start(app.handle());
             let handle = app.handle().clone();
             os::on_open_again(move || {
                 let app = handle.clone();
@@ -98,10 +108,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("cannot start the Devid app");
 
-    app.run(|app, event| match event {
+    #[cfg(target_os = "linux")]
+    let mut started = false;
+    app.run(move |app, event| match event {
         // The last window closed. Quit passes an exit code and is not caught here.
         // Restarting gives the memory the window used back to the system: about 20 MB, mostly
         // graphics, stays in the process after the window and its web view are gone (D-027).
+        // On Linux this event is let through, so the app ends (D-069).
+        #[cfg(not(target_os = "linux"))]
         RunEvent::ExitRequested { code: None, api, .. } => {
             api.prevent_exit();
             restart(app, &["--background"]);
@@ -109,6 +123,16 @@ fn main() {
         // Opened again from Finder or Spotlight while running.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open_window(app, None),
+        // GTK says this at the start, and again each time the app is opened while it runs
+        // (`os::first_copy`, `os::come_forward`).
+        #[cfg(target_os = "linux")]
+        RunEvent::Ready => {
+            if std::mem::replace(&mut started, true) {
+                open_window(app, None);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        RunEvent::Exit => notify::withdraw(),
         _ => {}
     });
 }
@@ -120,9 +144,16 @@ pub fn open_window(app: &AppHandle, page: Option<&'static str>) {
     // restarts the app as icon-only (D-027), which takes it out of both again.
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    // Linux has no icon to notice an update while the window is closed. So opening the app again, or a
+    // click on a notification, starts the new version.
+    #[cfg(target_os = "linux")]
+    if updated() {
+        let args: Vec<&str> = page.iter().flat_map(|p| ["--page", p]).collect();
+        restart(app, &args);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
-        let _ = window.set_focus();
+        front(&window);
         if let Some(page) = page {
             let _ = window.eval(format!("go('{page}')"));
         }
@@ -164,11 +195,21 @@ pub fn open_window(app: &AppHandle, page: Option<&'static str>) {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(12.0, 23.0));
     match builder.build() {
-        Ok(window) => {
-            let _ = window.set_focus();
+        Ok(window) => front(&window),
+        Err(e) => {
+            eprintln!("devid-gui: cannot open the window: {e}");
+            // With neither a window nor an icon, nobody could see or end the app.
+            #[cfg(target_os = "linux")]
+            app.exit(1);
         }
-        Err(e) => eprintln!("devid-gui: cannot open the window: {e}"),
     }
+}
+
+fn front(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    os::front(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window.set_focus();
 }
 
 /// Whether another app binary was installed over this one since it started. Not while the bundle
@@ -192,8 +233,12 @@ pub fn start_page(name: &str) -> Option<&'static str> {
 /// LaunchServices (`open -n`), like any other launch. Replacing this process with exec() instead
 /// left the update to 0.14.0 with no icon and no window: the new image waited for a launch event
 /// from LaunchServices that never came, until the app was opened again (D-048). On Windows the new
-/// copy gets `--restarted`, so it waits for this one to end instead of handing over to it.
+/// copy gets `--restarted`, so it waits for this one to end instead of handing over to it. On Linux
+/// it hands over, gets no answer once this one is gone, and then starts (`os::first_copy`).
 pub fn restart(app: &AppHandle, args: &[&str]) -> ! {
+    // No `RunEvent::Exit` comes on this way out.
+    #[cfg(target_os = "linux")]
+    notify::withdraw();
     let mut env = app.env();
     let program = env.args_os.first().cloned().unwrap_or_default();
     let restarted = cfg!(windows).then_some("--restarted");
@@ -203,9 +248,10 @@ pub fn restart(app: &AppHandle, args: &[&str]) -> ! {
 }
 
 /// The default size, shrunk to the primary screen's visible area (without the menu bar
-/// and the Dock) minus a margin.
+/// and the Dock) minus a margin. Wayland names no primary screen, so any one has to do there.
 fn fit(app: &AppHandle) -> (f64, f64) {
-    let Ok(Some(monitor)) = app.primary_monitor() else {
+    let any = || app.available_monitors().ok()?.into_iter().next();
+    let Some(monitor) = app.primary_monitor().ok().flatten().or_else(any) else {
         return SIZE;
     };
     let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());

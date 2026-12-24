@@ -6,20 +6,30 @@
 //! On Windows (Phase 17 W5c) they are toasts, posted under the app's AppUserModelID, which the
 //! Start menu shortcut `devid setup --gui` makes carries: Windows shows a desktop app's toasts only
 //! then, and names the app and shows its icon from that shortcut.
+//!
+//! On Linux (Phase 19 X2) they go to the desktop's freedesktop service over D-Bus, under the name and
+//! icon of the app's menu entry. GLib's own notifications would stay in GNOME's list after the app has
+//! ended, where a click does nothing (X1).
 
 use std::sync::OnceLock;
 use tauri::AppHandle;
 
-/// The app, for the delegate's Show.
+/// The app, for a click on a notification.
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// Sets the delegate that shows banners while the window is in front and opens the Mail page on
-/// Show. Call once, on the main thread (Tauri's setup).
+/// Listens for clicks, which open the Mail page; on macOS the delegate also shows banners while the
+/// window is in front. Call once, on the main thread (Tauri's setup).
 pub fn start(app: &AppHandle) {
     let _ = APP.set(app.clone());
     #[cfg(target_os = "macos")]
     mac::set_delegate();
+    #[cfg(target_os = "linux")]
+    linux::listen();
 }
+
+/// Takes back the notifications that are still there as the app ends: a click on one would do nothing.
+#[cfg(target_os = "linux")]
+pub use linux::withdraw;
 
 /// Posts one notification, from any thread. Nothing happens outside an app bundle (a debug build
 /// run from a terminal), where macOS has no notification center for the process.
@@ -36,8 +46,133 @@ pub fn post(app: &AppHandle, title: String, subtitle: String, text: String) {
             }
         });
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (app, title, subtitle, text);
+    // Off the thread that polls the daemon, which would wait for the desktop's answer.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        std::thread::spawn(move || {
+            if let Err(e) = linux::deliver(&title, &subtitle, &text) {
+                eprintln!("devid-gui: no notification: {e}");
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use crate::os::{APP_ID, call, come_forward};
+    use gtk::{
+        gio::{self, DBusCallFlags},
+        glib::{self, prelude::*},
+    };
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    /// The service, and the interface it speaks.
+    const SERVICE: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+
+    /// The notifications of this app that are still there, each with the activation token that a
+    /// click on it brought. None once the app is ending.
+    static SHOWN: Mutex<Option<BTreeMap<u32, String>>> = Mutex::new(Some(BTreeMap::new()));
+
+    /// Hears the clicks and the closings, on the main thread. The service tells every program about
+    /// every notification, so each handler looks for its own.
+    pub fn listen() {
+        let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+        let hear = |signal: &str, then: fn(&glib::Variant)| {
+            let heard = bus.subscribe_to_signal(
+                None,
+                Some(SERVICE),
+                Some(signal),
+                Some(PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |s| then(s.parameters),
+            );
+            // It would stop listening when dropped.
+            std::mem::forget(heard);
+        };
+        // Comes before the click it belongs to, from a desktop that has tokens.
+        hear("ActivationToken", |args| {
+            let Some((id, token)) = args.get::<(u32, String)>() else { return };
+            if let Some(kept) = SHOWN.lock().unwrap().as_mut().and_then(|s| s.get_mut(&id)) {
+                *kept = token;
+            }
+        });
+        hear("ActionInvoked", |args| {
+            let Some((id, _)) = args.get::<(u32, String)>() else { return };
+            let token = SHOWN.lock().unwrap().as_mut().and_then(|s| s.get_mut(&id)).map(std::mem::take);
+            if let (Some(token), Some(app)) = (token, super::APP.get()) {
+                crate::open_window(app, Some("mail"));
+                if !token.is_empty() {
+                    come_forward(&token);
+                }
+            }
+        });
+        hear("NotificationClosed", |args| {
+            if let (Some((id, _)), Some(shown)) = (args.get::<(u32, u32)>(), SHOWN.lock().unwrap().as_mut()) {
+                shown.remove(&id);
+            }
+        });
+    }
+
+    /// Posts one. Plasma and GNOME run its action on a click anywhere on it, and Xfce shows the
+    /// action as a button with this name.
+    pub fn deliver(title: &str, subtitle: &str, text: &str) -> Result<(), String> {
+        let ask =
+            |method: &str, args: &glib::Variant| call(SERVICE, PATH, SERVICE, method, args, DBusCallFlags::NONE, 5_000);
+        let can = ask("GetCapabilities", &().to_variant())?.get::<(Vec<String>,)>().unwrap_or_default().0;
+        let markup = can.iter().any(|c| c == "body-markup");
+        let hints = glib::VariantDict::new(None);
+        hints.insert("desktop-entry", APP_ID);
+        let args = glib::Variant::tuple_from_iter([
+            "Devid".to_variant(),
+            0u32.to_variant(),
+            APP_ID.to_variant(),
+            title.to_variant(),
+            body(subtitle, text, markup).to_variant(),
+            vec!["default", "Open Mail"].to_variant(),
+            hints.end(),
+            // The desktop's own time on screen.
+            (-1i32).to_variant(),
+        ]);
+        let (id,) = ask("Notify", &args)?.get::<(u32,)>().ok_or("the desktop gave it no number")?;
+        match SHOWN.lock().unwrap().as_mut() {
+            Some(shown) => {
+                shown.insert(id, String::new());
+            }
+            None => close(id),
+        }
+        Ok(())
+    }
+
+    /// Two lines below the title. What a mail says must not read as markup where the desktop knows it.
+    pub fn body(subtitle: &str, text: &str, markup: bool) -> String {
+        let lines: Vec<&str> = [subtitle, text].into_iter().filter(|l| !l.is_empty()).collect();
+        let body = lines.join("\n");
+        if markup { glib::markup_escape_text(&body).to_string() } else { body }
+    }
+
+    pub fn withdraw() {
+        let shown = SHOWN.lock().unwrap().take().unwrap_or_default();
+        shown.into_keys().for_each(close);
+    }
+
+    fn close(id: u32) {
+        let args = (id,).to_variant();
+        let _ = call(SERVICE, PATH, SERVICE, "CloseNotification", &args, DBusCallFlags::NO_AUTO_START, 500);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn what_a_mail_says_is_not_markup() {
+            let body = super::body;
+            assert_eq!(body("Tom & <b>Jerry</b>", "", true), "Tom &amp; &lt;b&gt;Jerry&lt;/b&gt;");
+            assert_eq!(body("Tom & <b>Jerry</b>", "", false), "Tom & <b>Jerry</b>", "a desktop without markup");
+            assert_eq!(body("one", "two", true), "one\ntwo");
+        }
+    }
 }
 
 #[cfg(windows)]
