@@ -556,7 +556,7 @@ Windows' own curl 8.8.0 on that VPS (build 26100.1742, no updates) exits 43 on e
   - **Why:** Windows had locked the Administrator account one second after the new files came, since bots on the internet guess that server's RDP password. The security log has the lockout (event 4740, 15:59:25). Windows starts no task as a locked account: `daemon.log` shows no new start, and the five-minute runs at 16:00 and 16:05 were missed too. SSH was refused as well.
   - **It came back by itself:** the lockout ended after 10 minutes, and the task's five-minute trigger started the new daemon 36 s later. `devid doctor` said all good. The app stayed on rc.4, since setup had stopped before it.
   - **Not fixed in 0.25.0:** the message names a log that says nothing about it, and setup could start the daemon itself when Task Scheduler does not. A PC that nobody attacks meets this only after ten wrong passwords in ten minutes.
-  - **Fixed for the next version** (2026-12-24, PR #242; D-068's amendment of that day has the design):
+  - **Fixed in 0.25.1** (2026-12-24, PR #242; D-068's amendment of that day has the design):
     - When no daemon answers 15 s after setup asked for the task, setup starts one itself, says why, and goes on with its other steps. So it does after the UAC step.
     - When that fails too, the error names the cause, such as the locked account, and what kept the daemon from starting.
     - `self-update` runs the new version's `setup`, so the first update to that version has it already.

@@ -28,4 +28,4 @@ Windows locked the VPS's account during its self-update to 0.25.0, so Task Sched
 
 ## Next
 
-The owner decides which version carries it, 0.25.1 or 0.26.0.
+0.25.1 carries it.

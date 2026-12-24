@@ -1576,7 +1576,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Not chosen:**
     - Ending this daemon by itself as soon as the task can run again: that would stop every site and database in the middle of work.
     - Starting it inside a job that lets nothing leave it, as VS Code's server falls back to: it would end with the terminal, and the databases with it. GitHub's Windows runner has such a job. A search of their sources found none in Windows Terminal or VS Code's terminal, and OpenSSH's lets programs leave.
-- **Status:** accepted on 2026-12-19; built in PR #220 (on #219); reboot and sign-out checked on the VPS as the built-in Administrator; amended the same day for administrators with filtered tokens and standard accounts, and both checked on the VPS (`phase-17.md`); released in 0.25.0 on 2026-12-24. The amendment of 2026-12-24 is built in PR #242, for the version after 0.25.0, and checked on CI's Windows Server 2025 runner with the account locked (`phase-17.md`, "0.25.0 (2026-12-24)").
+- **Status:** accepted on 2026-12-19; built in PR #220 (on #219); reboot and sign-out checked on the VPS as the built-in Administrator; amended the same day for administrators with filtered tokens and standard accounts, and both checked on the VPS (`phase-17.md`); released in 0.25.0 on 2026-12-24. The amendment of 2026-12-24 is built in PR #242, which 0.25.1 carries, and checked on CI's Windows Server 2025 runner with the account locked (`phase-17.md`, "0.25.0 (2026-12-24)").
 
 ## D-069: the desktop app on Linux too (accepted 2026-12-20 as a direction, Phase 19)
 

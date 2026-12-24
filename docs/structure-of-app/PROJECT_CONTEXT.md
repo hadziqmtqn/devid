@@ -1,7 +1,7 @@
 # Project Context
 
 > Scope: purpose, scope, constraints, plan and environment of Devid
-> Verified against: 2026-12-24 for the purpose, the scope and the phase table (v0.25.0); the environment and risk notes are dated where they stand
+> Verified against: 2026-12-24 for the purpose, the scope and the phase table (v0.25.1); the environment and risk notes are dated where they stand
 > Status: current
 
 ## Purpose
