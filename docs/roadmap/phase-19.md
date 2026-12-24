@@ -1,30 +1,36 @@
 # Phase 19 Plan: The desktop app on Linux
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
-> Verified against: 2026-12-20 (Devid 0.24.0, main c0ab11e; `crates/gui` (`api.rs`, `main.rs`, `notify.rs`, `tray.rs`, `Cargo.toml`), CI's `gui` job, `platform/linux.rs`'s terminal list, D-057, D-059 and D-066)
-> Status: accepted 2026-12-20 as a direction (D-069). Nothing built yet. It starts after Phase 17 (Windows, 0.25.0), whose W5 gives the app its first non-macOS sides. The design under "Proposal" is Claude's; X1 tests it on the owner's VMs.
+> Verified against: 2026-12-24 (Devid 0.25.0, main 8b4ae83; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066)
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, started on 2026-12-24, the day Phase 17 closed with 0.25.0. The design under "Proposal" is Claude's; X1 tests it on the owner's VMs.
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
-## Where things stand (2026-12-20)
+## Where things stand (2026-12-24)
 
-- **Builds on Linux already:** `crates/gui` is a workspace member outside `default-members`. CI's `gui` job installs `libwebkit2gtk-4.1-dev` on `ubuntu-latest` and runs `cargo clippy -p devid-gui --all-targets -- -D warnings` and `cargo test -p devid-gui`. Only the `cfg(target_os = "macos")` lines are left out there.
-- **Not shipped:** `release.yml` packs the app only as `Devid-darwin-*.zip`. `devid setup --gui` refuses on Linux with a message (D-057).
-- **macOS-only parts of the app:**
+Checked against main at 0.25.0 (8b4ae83). The plan of 2026-12-20 was written before Phase 17's W5 finished; this section replaces its table.
 
-  | Part | macOS today (where) | Linux |
+- **The app ships for macOS and Windows.** `release.yml` packs `Devid-darwin-*.zip` and `Devid-windows-x86_64.zip`. On Linux `platform::DESKTOP_APP` is `false`, so `devid setup --gui` refuses with a message (D-057).
+- **It builds on Linux.** CI's `gui` job runs clippy and the tests on `ubuntu-latest` (26.04) with `libwebkit2gtk-4.1-dev`. Nothing builds or starts the release app there.
+- **W5 gave the app its seams:**
+  - every call to the system is in `crates/gui/src/os/`, with one list of functions that `mac.rs` and `win.rs` both offer. Linux compiles `mac.rs`, whose `open`, `pbcopy` and `osascript` are not there;
+  - the page's words come from one table in `ui/app.js`, picked by `DEVID_PLATFORM`. On Linux it uses macOS's words, without the room for macOS's window buttons;
+  - `first_copy` and `on_open_again` keep one running copy.
+- **What Linux still needs, part by part:**
+
+  | Part | macOS and Windows today (where) | Linux today |
   |---|---|---|
-  | Window and Dock | the activation policy: menu bar only without a window, in the Dock and Cmd+Tab with one (D-030; `main.rs`) | a normal window; no Dock |
-  | Closing the last window | the app restarts itself in the background, in the menu bar only, to give the window's memory back (D-027; `main.rs`, `RunEvent::ExitRequested`) | with no tray to come back from, the app should end instead |
-  | Tray | Tauri's `tray-icon` in the menu bar (`tray.rs`) | the same crate draws through AppIndicator on Linux; GNOME shows it only with an AppIndicator extension |
-  | Notifications | NSUserNotificationCenter through objc2, posted by the app's process (D-050; `notify.rs`) | nothing yet (`notify.rs` does nothing off macOS) |
-  | Folder dialog | `osascript`'s `choose folder` (`api.rs`, `choose_folder`) | not built |
-  | Open a site, Terminal, Finder | `/usr/bin/open` (`api.rs`, `open`) | `xdg-open`; the CLI's terminal list in `platform/linux.rs` (x-terminal-emulator, `$TERMINAL`, konsole, gnome-terminal and others) |
-  | `devid setup`, `self-update`, `uninstall` from the app | a `.command` file opened in the user's terminal app (`api.rs`) | the same idea through the terminal list |
-  | The PATH the app sees | `devid_in_shell`: the user's interactive login shell (`api.rs`) | the same code works on Linux |
-  | Start at login | the app's LaunchAgent (`Request::LoginItem`, `install::app_agent_program`) | an XDG autostart entry |
-  | Install | `devid setup --gui` unpacks Devid.app | refused |
-  | Window size | the primary monitor's work area (`main.rs`) | the same, but Wayland does not let an app place its window |
+  | Closing the last window | the app restarts itself with its icon only, to give the window's memory back (D-027; `main.rs`, `RunEvent::ExitRequested`) | the same: where no tray shows, that leaves an app nobody sees. It should end |
+  | One running copy | LaunchServices on macOS, a mutex and an event on Windows (`first_copy`) | nothing: a second launch is a second app |
+  | Tray | Tauri's `tray-icon` (`tray.rs`), started before the window | AppIndicator, loaded when the app starts. From its source, `libappindicator-sys` panics when the library is missing, which would end the app; X1 checks it |
+  | Notifications | NSUserNotificationCenter and Windows toasts (D-050; `notify.rs`) | `notify::post` does nothing |
+  | Folder dialog | `osascript`; Windows' own dialog (`choose_folder`) | `osascript`, so it fails |
+  | Open a site, a file, a folder | `/usr/bin/open` with macOS's flags; the Windows shell | the same `/usr/bin/open` and flags, which are not Linux's |
+  | Copy | `pbcopy`; the Windows clipboard | `pbcopy`, so it fails |
+  | Open in Terminal, `devid setup` and others in a terminal | Terminal and `.command` files; Windows Terminal and `.cmd` files | the CLI's list in `platform/linux.rs` opens a terminal in a folder, but does not run a script in it |
+  | The PATH the app sees | the login shell (`sh`-style `"$0" "$@"`); the registry on Windows (`devid_in_shell`) | the macOS way, which bash and zsh understand and fish does not |
+  | Start at login | a LaunchAgent; the user's Run key (`install::set_app_agent`) | writes a LaunchAgent, which nothing on Linux reads |
+  | Install | `~/Applications/Devid.app`; `%LOCALAPPDATA%\Programs\Devid` and a Start menu shortcut | refused |
 
 ## Proposal (D-069)
 
