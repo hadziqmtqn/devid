@@ -62,15 +62,23 @@ These are the starting answers. X1 checks each on the VMs before anything is bui
 
 ## X1 results (2026-12-24, so far)
 
-Both KDE Plasma systems, Arch and CachyOS, are done. Ubuntu's GNOME and Xfce are still open, so nothing here is final for them.
+Arch and CachyOS with KDE Plasma are done, and so is Ubuntu's GNOME on Wayland. GNOME on X11 and Xfce are still open, so nothing here is final for them.
 
 ### Setup
 
-- **The VMs:** the owner's Arch and CachyOS, each with Plasma 6.8.3 on Wayland, kernel 7.3.5, glibc 2.44, 2 CPUs and about 4 GB of RAM. Arch has a light theme, bash and a 1024×768 screen; CachyOS has a dark theme, fish and 1216×879. Neither has a real GPU, so programs draw in software.
+- **The VMs**, all the owner's, in Parallels on the old Intel Mac, each with 2 CPUs and about 4 GB of RAM:
+
+  | | Desktop | Kernel, glibc | Theme, login shell | Screen |
+  |---|---|---|---|---|
+  | Arch | Plasma 6.8.3 on Wayland | 7.3.5, 2.44 | light, bash | 1024×768 |
+  | CachyOS | Plasma 6.8.3 on Wayland | 7.3.5, 2.44 | dark, fish | 1216×879 |
+  | Ubuntu 24.04.5 | GNOME 46 on Wayland | 7.0.0, 2.39 | light, bash | 1024×768 |
+
+  They draw on Parallels' virtual GPU. On Ubuntu Mesa calls it `virgl` on the Mac's Intel UHD Graphics 617; on Arch and CachyOS this was not looked at.
 - **The app:** the spike on the local branch `spike/app-linux-x1`, linked for Linux on the M1 and never run there (D-013). It asks for glibc 2.39 at most, which Ubuntu 24.04 has.
-- **Devid:** the released 0.25.0 with one PHP 8.5 site and PostgreSQL 18.7.
-- **The checks:** in the owner's own Plasma session, over SSH, with a mouse and a keyboard made through uinput, so clicks and keys go the way a user's do. The scripts are in the branch's `spike/linux-app/`.
-- **Afterwards** both VMs are as they were: their packages, settings files and units match the record taken first. The one other file is Java's certificate store, which `update-ca-trust` rewrites on every run; Devid's CA is not in it.
+- **Devid:** the released 0.25.0, 0.25.1 on Ubuntu, with one PHP 8.5 site and PostgreSQL 18.7.
+- **The checks:** in the owner's own desktop session, over SSH, with a mouse and a keyboard made through uinput, so clicks and keys go the way a user's do. The scripts are in the branch's `spike/linux-app/`.
+- **Afterwards** Arch and CachyOS are as they were: their packages, settings files and units match the record taken first. The one other file is Java's certificate store, which `update-ca-trust` rewrites on every run; Devid's CA is not in it.
 
 ### Answers
 
@@ -78,7 +86,7 @@ Both KDE Plasma systems, Arch and CachyOS, are done. Ubuntu's GNOME and Xfce are
 
 | System | WebKitGTK 4.1 | On a stock desktop install | From |
 |---|---|---|---|
-| Ubuntu 24.04 | 2.50.4 on the image, 2.52.6 in the updates | yes | package lists |
+| Ubuntu 24.04 | 2.50.4 on the image, 2.52.6 in the updates | yes | the VM (2.52.6), package lists |
 | Ubuntu 26.04 | 2.52.3 | yes | package lists |
 | Xubuntu 24.04 and 26.04 | as Ubuntu | yes | package lists |
 | Arch, KDE Plasma | 2.54.3 a month ago, 2.54.5 now | **no**: 13 packages, 44 MB to download | the VM |
@@ -88,59 +96,68 @@ On Arch the message about the missing package has to say `sudo pacman -Syu webki
 
 **2. Closing and opening: it works as D-069 says.**
 
-- Over three rounds of opening and closing, asked ten times a second, the site answered 55 of 55 times and PostgreSQL 55 of 55 on Arch, 54 of 54 each on CachyOS. The daemon kept its process.
+- Over three rounds of opening and closing, asked ten times a second, the site and PostgreSQL each answered 55 of 55 times on Arch, 54 of 54 on CachyOS and 45 of 45 on Ubuntu. The daemon kept its process.
 - The app ended 50 to 150 ms after the window closed. One of WebKit's processes often outlived it for a moment; 0.6 s after closing none was left.
 - A site linked by the CLI while the app was closed was in the list when the menu opened it again.
 - A second open from the menu brings the window forward, also when it is minimized, and leaves one copy. This needed code of our own: Wayland raises a window only with the token that the menu gives the second copy, and tao 0.38 ends that copy before GTK's own message has left.
 - A restart, as after an update, worked 3 of 3 times.
 
-**3. The tray icon: it works on Plasma, with limits.**
+**3. The tray icon: it works, with limits.** Where it shows, both mouse buttons open the full menu.
 
-- The icon shows, and both buttons open the full menu. "Open Devid" opens a closed window.
-- **It cannot raise an open window on Wayland.** The window stays behind the others and only its task bar button lights up, because the AppIndicator library passes no token on.
-- macOS's black glyph stays black, so on CachyOS's dark panel it can hardly be seen. The icon has to be the colored one, as on Windows.
-- Without the library the app ends at once, so the app has to look for it first. Stock Arch and CachyOS have none; the Arch VM had one only through `network-manager-applet`.
+| | Plasma, Wayland | GNOME, Wayland |
+|---|---|---|
+| The icon | shows | shows in the top bar while Ubuntu's AppIndicator extension is on, as it is by default; without it there is no icon, the app runs on, and the icon appears once the extension is back |
+| "Open Devid", window closed | opens it | opens it |
+| "Open Devid", window behind others | **does not raise it**, only its task bar button lights up: the AppIndicator library passes no token on | brings it forward |
+
+- macOS's black glyph stays black, so it can hardly be seen on CachyOS's dark panel and on GNOME's black top bar. The icon has to be the colored one, as on Windows.
+- Without the library the app ends at once, so the app has to look for it first. Ubuntu has it; stock Arch and CachyOS have none, and the Arch VM had one only through `network-manager-applet`.
 - The library calls itself deprecated in the log.
-- It keeps a process of 28 to 31 MB running that is otherwise not there.
+- It keeps a process of 22 to 31 MB running that is otherwise not there.
 
 **4. Memory:** PSS, which splits shared pages among the programs that use them.
 
-| State | Arch | CachyOS | macOS (Phase 7) |
-|---|---|---|---|
-| Window open on Sites | 274 MB (192 MB private) | 245 MB (191 MB private) | 82 to 115 MB |
-| After opening five more pages | 288 MB | 260 MB | not measured |
-| Icon only | 28 to 31 MB | 30 MB | 6 to 21 MB |
-| Window closed, no icon | 0, no process | 0, no process | the same as icon only |
+| State | Arch | CachyOS | Ubuntu, GNOME on Wayland | macOS (Phase 7) |
+|---|---|---|---|---|
+| Window open on Sites | 274 MB (192 MB private) | 245 MB (191 MB private) | 205 MB (139 MB private) | 82 to 115 MB |
+| After opening five more pages | 288 MB | 260 MB | 222 MB | not measured |
+| Icon only | 28 to 31 MB | 30 MB | 22 MB | 6 to 21 MB |
+| Window closed, no icon | 0, no process | 0, no process | 0, no process | the same as icon only |
 
-- The private part is the same on both. The rest depends on how many other programs use the same libraries.
-- The web page's process takes about half (122 to 139 MB), the app a third (90 to 102 MB) and WebKit's network process 33 MB.
-- Most of it is WebKitGTK itself: on CachyOS 62 MB of its code, 49 MB of its heap and 21 MB of JavaScriptCore. Drawing in software (Mesa and LLVM) is 18 MB, so a real GPU should change little.
+- The part that is not private depends on how many other programs use the same libraries.
+- The web page's process takes about half (105 to 139 MB), the app a third or more (84 to 102 MB) and WebKit's network process 15 to 33 MB.
+- Most of it is WebKitGTK itself: on CachyOS 62 MB of its code, 49 MB of its heap and 21 MB of JavaScriptCore. The graphics driver (Mesa, and the LLVM library it loads) is 18 MB.
 - Telling WebKit to use no GPU at all saves 12 MB, which is not worth a setting.
 - An open window uses 0.6 to 0.9% of one CPU; the icon alone uses none.
-- The page is up 0.6 s (CachyOS) to 1.2 s (Arch) after the menu entry starts.
+- The window is up 0.6 s (CachyOS, Ubuntu) to 1.2 s (Arch) after the menu entry starts, and lists the sites after 1.9 s on Ubuntu.
 
-**5. Notifications: shown with Devid's name and icon; a click opens Mail and brings the window forward.** Both ways do this on Plasma: Devid's own call to the freedesktop service, and GLib's, which picks the service of the desktop. A notification that is still on screen when the app closes does nothing when clicked, so the app should withdraw it as it closes.
+**5. Notifications: shown with Devid's name and icon; a click opens Mail and brings the window forward.** Both ways do this on Plasma and on GNOME: Devid's own call to the freedesktop service, and GLib's, which picks the service of the desktop.
 
-**6. The folder dialog: Plasma's own dialog opens through the portal.** Choosing and cancelling both reach the app.
+One difference decides for the freedesktop call. GNOME removes its notifications by itself when the app ends, but keeps GLib's in its list, where a click does nothing. On Plasma one that is still on screen when the app ends does nothing when clicked either, so the app should withdraw its own as it closes.
+
+**6. The folder dialog: the desktop's own dialog opens through the portal**, Plasma's and GNOME's. Choosing and cancelling both reach the app.
+
+On GNOME the portal is the wrong way, though. Its dialog came after 6 to 8.5 seconds on the VM in all five tries that were timed, and starts in "Recent" instead of a folder. Devid had asked for it within 0.1 s, and a call without Devid waited about 6 s too. GTK's own dialog opens in 0.3 to 0.4 s, in the home folder, and looks like Ubuntu's. So the app should use the portal on Plasma only.
 
 **7. Wayland.**
 
 - **Size:** on Arch the window was wider than the screen at first. Wayland names no primary screen, so the app could not fit itself; taking any screen instead gives 984×680 there.
-- **Place:** the desktop decides it and does not tell the app. Plasma put it in the middle.
-- **Title bar:** Plasma draws its own, so the page needs no window buttons.
+- **Place:** the desktop decides it and does not tell the app. Plasma put it in the middle; GNOME maximized it, since it nearly fills the small screen.
+- **Title bar:** Plasma draws its own. GNOME draws none, so GTK adds one in Ubuntu's look with the usual three buttons. The page needs no window buttons on either.
 - **Focus** goes back to Devid's window after the folder dialog.
 - The app also runs on X11 through XWayland, with the same results. Plasma 6.8 has no X11 session of its own.
 
-**8. The menu entry: found by name, with its icon.** The title bar and the task bar showed a stand-in icon until the app named itself `dev.devid.app`, as its menu entry is called. The entry in `~/.config/autostart` works too: systemd starts the app in the background at login, and the menu then opens its window. Without a tray icon it would only open a window at every login.
+**8. The menu entry: found by name, with its icon**, in Plasma's menu and in GNOME's overview and dock. On Plasma the title bar and the task bar showed a stand-in icon until the app named itself `dev.devid.app`, as its menu entry is called. The entry in `~/.config/autostart` works too: systemd starts the app in the background at login, and the menu then opens its window. Without a tray icon it would only open a window at every login.
 
 **9. The glib alert is gone.** Tauri 2.13 brought glib 0.22.11 (devid#198), and GitHub marks the alert fixed since 2026-12-11. The app stays on GTK 3.
 
 **What else the VMs showed**
 
 - **Settings' Health check failed under fish**, CachyOS's login shell: `fish: $@ is not supported`. macOS's app started Devid with the same line, so the fix went into 0.25.1 (devid#243), tested with the real fish on the same VM.
+- **The page is sometimes drawn wrongly on Ubuntu:** broken icons, stripes, once a quarter of the window. Of 40 further times that a click on a notification brought the window back, 12 left a mistake, mostly a few pixels. It is WebKit painting through Parallels' virtual GPU: with software drawing, with painting on the CPU (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`) and without WebKit's DMA-BUF renderer there was none in 20 tries each. Whether a real graphics card does it is not known; the owner's own Linux machine can show it in X2.
 - **An update goes unnoticed:** once another file takes the binary's place, `current_exe()` names the deleted one.
-- **The dark theme works:** the page follows Plasma's.
-- **Show in the file manager and Open in Terminal work:** Dolphin opens with the file selected and Konsole in the project's folder. Where Dolphin is a Flatpak, as on the Arch VM, nothing answers for the file manager on D-Bus, and `xdg-open` on the folder does the job. A terminal that has been closed stays behind as a dead process until the app ends, so the app has to collect it.
+- **The dark theme works on Plasma and on Ubuntu.** GNOME elsewhere needs a step more: its own dark style sets only `color-scheme`, and the page stays light, since GTK 3 follows the theme's name. Ubuntu's Settings changes that name too.
+- **Show in the file manager and Open in Terminal work:** Dolphin and GNOME's Files open with the file selected, Konsole and GNOME Terminal in the project's folder. A site opens in the default browser, tried with Ubuntu's Firefox. Where Dolphin is a Flatpak, as on the Arch VM, nothing answers for the file manager on D-Bus, and `xdg-open` on the folder does the job. A terminal that has been closed stays behind as a dead process until the app ends, so the app has to collect it.
 
 ### What this changes in the plan, so far
 
