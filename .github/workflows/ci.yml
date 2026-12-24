@@ -135,7 +135,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
+      # fish and zsh: the app runs `devid` in the user's login shell, and a test in os/mac.rs uses
+      # the real ones.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev fish zsh
       - uses: Swatinem/rust-cache@v2
         with:
           key: gui
