@@ -21,14 +21,47 @@ use windows as os;
 pub use os::{
     ADMIN, CLOUDFLARED_DIRS, COPY_COMMANDS, DESKTOP_APP, DEVID_ASSET, ELEVATE_WITH, FPM, NAME, NODE_FROM, NODE_NEWER,
     OPEN_COMMAND, REDIRECT, REDIRECT_FIX, SERVICE, SERVICE_STARTS, SYSTEM_SETUP, arch_key, browser_trust,
-    browser_trust_needed, browser_untrust, established, free_web_ports, install_actions, keep_stopped, load_service,
-    os_checks, prerequisites, rc_files_for, redirect_installed, remove_service, service_loaded, service_path,
+    browser_trust_needed, browser_untrust, established, free_web_ports, install_actions, keep_stopped, os_checks,
+    prerequisites, rc_files_for, redirect_installed, remove_service, service_loaded, service_path, start_service,
     stop_service, system_status, terminal_command, unavailable_server, uninstall_actions,
+};
+
+use crate::{
+    paths::Paths,
+    protocol::{self, Request},
+};
+use std::{
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Seconds the login service gives the daemon to stop: a database may take a minute to stop
 /// cleanly (`db::STOP_TIMEOUT`, D-061), and the rest stops alongside it.
 pub const EXIT_TIMEOUT: u64 = crate::db::STOP_TIMEOUT.as_secs() + 15;
+
+/// How long a daemon gets to answer after it was started.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whether the daemon answers, waiting up to `START_TIMEOUT` for it.
+fn daemon_answers(paths: &Paths) -> bool {
+    let deadline = Instant::now() + START_TIMEOUT;
+    while protocol::request(paths, &Request::Status).is_err() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// The end of `start_service` on macOS and Linux: launchd and systemd say so themselves when they do
+/// not start the daemon, so one that never answers has the reason in its log.
+fn await_daemon(paths: &Paths) -> Result<Option<String>, String> {
+    match daemon_answers(paths) {
+        true => Ok(None),
+        false => Err(format!("daemon did not start; see {}", paths.log_dir().join("daemon.log").display())),
+    }
+}
 
 /// A health check for `devid doctor`: whether it holds, what it checks, and the fix.
 pub type Check = (bool, String, String);

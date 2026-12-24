@@ -105,6 +105,7 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     if !dry_run && let Some(moved) = platform::free_web_ports(paths) {
         println!("  !!  {moved}");
     }
+    let mut without_task = None;
     step(dry_run, &format!("run the daemon as a {} ({})", platform::SERVICE, platform::SERVICE_STARTS), || {
         // D-040: the running commands start again in the new daemon. An older daemon does not know
         // the request, and none may run; either way there is nothing to note.
@@ -113,13 +114,12 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
         if !platform::service_loaded() && request(paths, &Request::Stop).is_ok() {
             wait_until(Duration::from_secs(15), || !paths.socket().exists());
         }
-        platform::load_service(paths).map_err(|e| e.to_string())?;
-        if wait_until(Duration::from_secs(15), || request(paths, &Request::Status).is_ok()) {
-            Ok(platform::service_path().display().to_string())
-        } else {
-            Err(format!("daemon did not start; see {}", paths.log_dir().join("daemon.log").display()))
-        }
+        without_task = platform::start_service(paths)?;
+        Ok(platform::service_path().display().to_string())
     })?;
+    if let Some(why) = without_task {
+        println!("  !!  {why}");
+    }
     step(dry_run, "download composer.phar (sha256-checked)", || {
         install::ensure_composer(paths)
             .map(|new| if new { "downloaded".into() } else { "already there".into() })
@@ -140,10 +140,6 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     } else {
         println!("  {} {} via {}:", if dry_run { "-" } else { ".." }, platform::SYSTEM_SETUP, platform::ELEVATE_WITH);
         helper(HelperAction::Install { dry_run }, paths)?;
-        // Windows (D-068): the UAC step may have started the daemon again from its boot task.
-        if !dry_run {
-            wait_until(Duration::from_secs(15), || request(paths, &Request::Status).is_ok());
-        }
     }
     trust_in_browsers(paths, dry_run);
 

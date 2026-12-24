@@ -15,7 +15,12 @@
 #      place and restarts the daemon from it: a new file at the same path, a new daemon, and the site
 #      still answers.
 #   6. The preshutdown service's signal (D-068), set by hand: the daemon stops its servers and says so.
-#   7. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, no
+#   7. The same self-update while Windows has locked the account, so that Task Scheduler takes the
+#      request to run the task and does not run it: setup starts the daemon itself, says why, and the
+#      site answers after the update and after the elevated step. The signal stops that daemon as
+#      cleanly. In a job that lets nothing outlive it, setup ends with the cause instead of serving
+#      the sites itself. Unlocked, the task's time trigger starts the daemon again.
+#   8. `devid uninstall --purge` puts back what setup changed: no home, no task, no rule, no CA, no
 #      service or its folder, the user's Path as it was, and nothing of Devid's running.
 #
 #   pwsh -File scripts/windows-setup-e2e.ps1 target\debug\devid.exe
@@ -67,7 +72,8 @@ function UserPath {
 }
 
 # One task per user, named by the user's SID (W4).
-$TaskName = '\Devid-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$TaskName = "\Devid-$Sid"
 function Task { & schtasks.exe /Query /TN $TaskName 2>&1 | Out-Null; $LASTEXITCODE -eq 0 }
 $ServiceDir = Join-Path $env:ProgramFiles 'Devid'
 
@@ -76,6 +82,74 @@ function Page([string]$url) {
     $body = (& $schannel -s -S -m 30 $url 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0) { Fail "curl.exe $url exited $LASTEXITCODE`: $body" }
     $body
+}
+
+# The site again, once the daemon that restarted has nginx and PHP running.
+function WaitForSite([string]$when) {
+    WaitFor "https://shop.test/ $when" { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+}
+
+# The daemon by its command line: the PHP pools run from devid.exe too (`daemon php-pool`).
+function Daemons([string]$program) {
+    @(Get-CimInstance Win32_Process -Filter "Name LIKE 'devid.exe%'" |
+            Where-Object { $_.ExecutablePath -eq $program -and $_.CommandLine -match ' daemon run$' })
+}
+
+# What DevidShutdown does at shutdown, by hand: the event that every daemon waits on. An
+# administrator may set it, as the service may. It stays set until reset, which then lets a daemon
+# start again.
+function Signal {
+    $log = Join-Path $home_ 'log\daemon.log'
+    $signal = [Threading.EventWaitHandle]::OpenExisting('Global\Devid-Preshutdown')
+    try {
+        $daemon = Daemons $installed
+        $lines = @(Get-Content $log).Count
+        [void]$signal.Set()
+        WaitFor 'the daemon to stop at the signal' { -not (Get-Process -Id $daemon[0].ProcessId -ErrorAction SilentlyContinue) } 60
+        $said = (Get-Content $log | Select-Object -Skip $lines) -join "`n"
+        if ($said -notmatch 'Windows shuts down; stopping' -or $said -notmatch 'stopped in [0-9.]+s; Windows may shut down') {
+            Fail "daemon.log at the signal: $said"
+        }
+        if (Get-Process -Name nginx, php-cgi -ErrorAction SilentlyContinue) { Fail 'nginx or PHP still runs after the signal' }
+    } finally {
+        [void]$signal.Reset()
+        $signal.Dispose()
+    }
+}
+
+# Whether Windows has locked this account after wrong passwords.
+function Locked { (Get-CimInstance Win32_UserAccount -Filter "LocalAccount = TRUE AND SID = '$Sid'").Lockout }
+
+# Applies the account policies in `inf`, as `secedit /export` writes them.
+function SetPolicy([string]$inf) {
+    & secedit.exe /configure /db "$inf.sdb" /cfg $inf /areas SECURITYPOLICY /quiet | Out-Null
+}
+
+# What the installed devid.exe says to `arguments`, and its exit code, from a process of its own in a
+# new job with `limits`, as an SSH session or a terminal may have.
+function InJob([int]$limits, [string[]]$arguments) {
+    $job = Start-Job -ScriptBlock {
+        param([int]$limits, [string]$devid, [string[]]$arguments)
+        Add-Type -Namespace Devid -Name Job -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
+[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+'@
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, which is class 9, has its LimitFlags at byte 16.
+        $info = [byte[]]::new(144)
+        [BitConverter]::GetBytes($limits).CopyTo($info, 16)
+        $handle = [Devid.Job]::CreateJobObjectW([IntPtr]::Zero, [IntPtr]::Zero)
+        if (-not [Devid.Job]::SetInformationJobObject($handle, 9, $info, $info.Length)) { throw 'the job has no limits' }
+        $self = [Diagnostics.Process]::GetCurrentProcess().Handle
+        if (-not [Devid.Job]::AssignProcessToJobObject($handle, $self)) { throw 'the process is not in the job' }
+        & $devid @arguments 2>&1 | ForEach-Object { "$_" }
+        "exit code $LASTEXITCODE"
+    } -ArgumentList $limits, $installed, $arguments
+    if (-not (Wait-Job $job -Timeout 180)) { Fail "devid $($arguments -join ' ') did not end" }
+    $out = @(Receive-Job $job)
+    Remove-Job $job
+    $out | Write-Host
+    $out -join "`n"
 }
 
 # The DOM of `url` in a headless browser with a profile of its own.
@@ -221,7 +295,7 @@ try {
     }
     if (((& $installed helper status 2>&1) -join "`n") -notmatch 'ok\s+shutdown service') { Fail 'the shutdown service does not run' }
     # The step registers the task again, which restarts the daemon.
-    WaitFor 'https://shop.test/ after the elevated step' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    WaitForSite 'after the elevated step'
     Write-Host 'ok: a second elevated step configures what is there'
 
     Step 'devid self-update while the daemon runs'
@@ -231,11 +305,6 @@ try {
     Set-Content (Join-Path $latest 'devid-version.txt') '99.0.0'
     $hash = (Get-FileHash (Join-Path $latest 'devid-windows-x86_64.exe') -Algorithm SHA256).Hash.ToLower()
     Set-Content (Join-Path $latest 'checksums.txt') "$hash  devid-windows-x86_64.exe"
-    # The daemon by its command line: the PHP pools run from devid.exe too (`daemon php-pool`).
-    function Daemons([string]$program) {
-        @(Get-CimInstance Win32_Process -Filter "Name LIKE 'devid.exe%'" |
-                Where-Object { $_.ExecutablePath -eq $program -and $_.CommandLine -match ' daemon run$' })
-    }
     # The file's NTFS ID: the release holds the same bytes, so only the ID shows a new file.
     function FileId([string]$path) { ((fsutil file queryFileID $path) -join ' ') -replace '^.*: ', '' }
     $idBefore = FileId $installed
@@ -253,31 +322,85 @@ try {
     if ((Get-FileHash $installed).Hash -ne (Get-FileHash $Devid).Hash) { Fail "$installed is not the release's devid.exe" }
     WaitFor 'the old daemon to stop' { -not (Get-Process -Id $daemonBefore[0].ProcessId -ErrorAction SilentlyContinue) } 30
     WaitFor 'a daemon from the new devid.exe' { (Daemons $installed).Count -eq 1 } 60
-    WaitFor 'https://shop.test/ after the update' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    WaitForSite 'after the update'
     Write-Host 'ok: self-update replaced the running devid.exe and restarted the daemon from the new one'
 
     Step 'the preshutdown signal'
-    # What DevidShutdown does at shutdown, by hand: the event that every daemon waits on. An
-    # administrator may set it, as the service may. It stays set until reset, which then lets the
-    # task start the daemon again.
-    $log = Join-Path $home_ 'log\daemon.log'
-    $signal = [Threading.EventWaitHandle]::OpenExisting('Global\Devid-Preshutdown')
-    try {
-        $daemon = Daemons $installed
-        [void]$signal.Set()
-        WaitFor 'the daemon to stop at the signal' { -not (Get-Process -Id $daemon[0].ProcessId -ErrorAction SilentlyContinue) } 60
-        $said = (Get-Content $log -Tail 60) -join "`n"
-        if ($said -notmatch 'Windows shuts down; stopping' -or $said -notmatch 'stopped in [0-9.]+s; Windows may shut down') {
-            Fail "daemon.log at the signal: $said"
-        }
-        if (Get-Process -Name nginx, php-cgi -ErrorAction SilentlyContinue) { Fail 'nginx or PHP still runs after the signal' }
-    } finally {
-        [void]$signal.Reset()
-        $signal.Dispose()
-    }
+    Signal
     & schtasks.exe /Run /TN $TaskName | Out-Null
-    WaitFor 'https://shop.test/ after the signal' { (& $schannel -s -m 10 'https://shop.test/' 2>$null) -match '^shop on shop\.test' } 60
+    WaitForSite 'after the signal'
     Write-Host 'ok: the preshutdown signal stopped the daemon cleanly, and the task started it again'
+
+    Step 'devid self-update while Windows has locked the account'
+    # As on the VPS on 2026-12-24, where bots that guess passwords locked it during an update. The
+    # runner's account is the built-in Administrator, which Windows locks only if AllowAdministratorLockout
+    # says so.
+    $before = Join-Path $work 'policy-before.inf'
+    & secedit.exe /export /cfg $before /areas SECURITYPOLICY | Out-Null
+    $locking = Join-Path $work 'policy-locking.inf'
+    Set-Content $locking -Encoding Unicode @'
+[Unicode]
+Unicode=yes
+[Version]
+signature="$CHICAGO$"
+Revision=1
+[System Access]
+LockoutBadCount = 3
+ResetLockoutCount = 30
+LockoutDuration = 30
+AllowAdministratorLockout = 1
+'@
+    Add-Type -Namespace Devid -Name Logon -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+public static extern bool LogonUserW(string user, string domain, string password, int type, int provider, out IntPtr token);
+'@
+    try {
+        SetPolicy $locking
+        for ($try = 1; -not (Locked); $try++) {
+            if ($try -gt 10) { Fail 'ten wrong passwords did not lock the account' }
+            $token = [IntPtr]::Zero
+            # A network logon, as over RDP.
+            [void][Devid.Logon]::LogonUserW($env:USERNAME, '.', "wrong $try", 3, 0, [ref]$token)
+        }
+        $env:DEVID_RELEASE_BASE = ([Uri](Join-Path $work 'release')).AbsoluteUri
+        # KILL_ON_JOB_CLOSE and BREAKAWAY_OK, as OpenSSH's sessions have: the end of the session ends
+        # what is still in its job.
+        $said = InJob 0x2800 'self-update'
+        Remove-Item Env:DEVID_RELEASE_BASE
+        Write-Host ("the task's last result: 0x{0:X8}" -f (Get-ScheduledTaskInfo -TaskName $TaskName.TrimStart('\')).LastTaskResult)
+        # Setup's words, or schtasks' own when it already refuses to register the task.
+        $why = 'has locked this account|currently locked out'
+        if ($said -notmatch $why -or $said -notmatch 'exit code 0$') { Fail "self-update with the account locked: $said" }
+        $daemon = Daemons $installed
+        if ($daemon.Count -ne 1) { Fail "expected one daemon running $installed, found $($daemon.Count)" }
+        WaitForSite 'after the update with the account locked'
+        $said = (& $installed helper install 2>&1) -join "`n"
+        Write-Host $said
+        WaitFor 'the daemon to restart' { -not (Get-Process -Id $daemon[0].ProcessId -ErrorAction SilentlyContinue) } 30
+        WaitForSite 'after the elevated step with the account locked'
+        Signal
+        # Without BREAKAWAY_OK the daemon cannot leave the job.
+        $said = InJob 0 'setup', '--no-php', '--no-server'
+        if ($said -notmatch $why -or $said -notmatch 'os error 5' -or $said -notmatch 'exit code 1$') {
+            Fail "setup in a job that lets nothing leave it: $said"
+        }
+    } finally {
+        & net.exe user $env:USERNAME /active:yes | Out-Null
+        SetPolicy $before
+    }
+    if (Locked) { Fail 'the account is still locked' }
+    # Nothing but the task's time trigger starts the daemon now. It fires every five minutes; every
+    # minute here, so that this need not wait as long.
+    $xml = (& schtasks.exe /Query /TN $TaskName /XML) -join "`n"
+    if ($xml -notmatch '<Interval>PT5M</Interval>') { Fail "the task has no five-minute trigger: $xml" }
+    $everyMinute = Join-Path $work 'task-every-minute.xml'
+    Set-Content $everyMinute ($xml -replace '<Interval>PT5M</Interval>', '<Interval>PT1M</Interval>') -Encoding Unicode
+    & schtasks.exe /Create /TN $TaskName /XML $everyMinute /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail 'schtasks did not take the task with a trigger every minute' }
+    WaitFor 'the task to start the daemon again' { (Daemons $installed).Count -eq 1 } 90
+    if ((Get-Process -Id (Daemons $installed)[0].ProcessId).SessionId -ne 0) { Fail 'the daemon does not run in session 0' }
+    WaitForSite 'from the task again'
+    Write-Host 'ok: with the account locked, setup started the daemon without the task, which took over later'
 
     Step 'devid uninstall --purge'
     # The installed devid.exe, as a user runs it: Windows cannot delete it while it runs.

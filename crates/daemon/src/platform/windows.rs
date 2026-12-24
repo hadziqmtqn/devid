@@ -541,7 +541,8 @@ pub fn task_xml(sid: &str, bin: &Path, start: Start) -> String {
 /// databases died within 0.1 s on the VPS (2026-12-19), with or without AllowHardTerminate. Outside
 /// the job, the daemon lives until the preshutdown service's signal stops it. When a daemon already
 /// answers, as when the five-minute trigger fires, it does nothing. Should Windows refuse to let the
-/// daemon leave the job, it runs here, as before.
+/// daemon leave the job, it runs here, as before, so this may not return: only the task calls it, and
+/// setup, which has more to do, has `start_alone`.
 pub fn launch(paths: &Paths) -> Result<(), String> {
     if protocol::request(paths, &Request::Status).is_ok() {
         return Ok(());
@@ -605,36 +606,165 @@ fn schtasks(args: &[&OsStr]) -> io::Result<()> {
     Err(io::Error::other(format!("`schtasks {}` failed: {said}", args.join(" "))))
 }
 
-/// Registers the task and starts it, so the daemon runs now and at every boot or login. Task
-/// Scheduler cannot set an environment variable, so the task runs Devid's default home.
+/// Registers the task and starts it, so the daemon runs now and at every boot or login, and waits
+/// for the daemon to answer. Task Scheduler cannot set an environment variable, so the task runs
+/// Devid's default home. When Task Scheduler does not start the daemon, this does, and the result
+/// says why (`settle`).
 ///
 /// An elevated setup registers the boot task itself. Without elevation Task Scheduler refuses an S4U
 /// task, and it refuses to turn one back on or to replace it, so a boot task already there is
-/// started as it is, or, after `devid daemon stop` turned it off, the daemon is started by hand until
+/// started as it is, or, after `devid daemon stop` turned it off, the daemon runs without it until
 /// the UAC step (`elevated_task`) registers it again. Otherwise the task starts at login.
-pub fn load_service(paths: &Paths) -> io::Result<()> {
-    if paths.home != paths::user_home().join(".devid") {
-        return Err(io::Error::other(format!(
+pub fn start_service(paths: &Paths) -> Result<Option<String>, String> {
+    if !default_home(paths) {
+        return Err(format!(
             "the background task runs Devid's default home only, since Task Scheduler cannot set DEVID_HOME; \
              start the daemon for {} with `devid daemon run`",
             paths.home.display()
-        )));
+        ));
     }
-    let sid = crate::sys::user_sid()?;
-    if crate::sys::is_root() {
-        return register(paths, &sid, Start::Boot);
-    }
-    match task_state(&task_name(&sid)) {
-        Some((Start::Boot, true)) => {
-            stop_daemon(paths);
-            schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), &task_name(&sid)])
+    let sid = crate::sys::user_sid().map_err(|e| e.to_string())?;
+    let asked = if crate::sys::is_root() {
+        register(paths, &sid, Start::Boot)
+    } else {
+        match task_state(&task_name(&sid)) {
+            Some((Start::Boot, true)) => {
+                stop_daemon(paths);
+                schtasks(&[OsStr::new("/Run"), OsStr::new("/TN"), &task_name(&sid)])
+            }
+            Some((Start::Boot, false)) => {
+                stop_daemon(paths);
+                return start_alone(paths).map(|_| None).map_err(|e| format!("the daemon did not start: {e}"));
+            }
+            _ => register(paths, &sid, Start::Login),
         }
-        Some((Start::Boot, false)) => {
-            stop_daemon(paths);
-            launch(paths).map_err(io::Error::other)
-        }
-        _ => register(paths, &sid, Start::Login),
+    };
+    settle(asked, || super::daemon_answers(paths), || refusal(&task_name(&sid), &sid), || start_alone(paths))
+}
+
+/// After the UAC step (`elevated_task`), which started the daemon again from the boot task: it has
+/// the same trouble with a task that does not run, and as an administrator it leaves starting the
+/// daemon without the task to the process that asked for it.
+pub fn after_elevated_task(paths: &Paths) -> Result<Option<String>, String> {
+    if !default_home(paths) {
+        return Ok(None);
     }
+    let sid = crate::sys::user_sid().map_err(|e| e.to_string())?;
+    settle(Ok(()), || super::daemon_answers(paths), || refusal(&task_name(&sid), &sid), || start_alone(paths))
+}
+
+/// The home the task runs.
+fn default_home(paths: &Paths) -> bool {
+    paths.home == paths::user_home().join(".devid")
+}
+
+/// The daemon must run after setup, with Task Scheduler or without it. `asked` is what schtasks said
+/// to the request to run the task. That it took the request does not mean that the task runs: on the
+/// VPS (2026-12-24) Windows locked the account one second before a self-update asked, and every site
+/// was down until the lock ended, with nothing in daemon.log. So a daemon that does not answer in
+/// time is started without the task, by `start`, which says whether the daemon that then answers is
+/// its own, since the task's may only have been slow.
+///
+/// None when the task's daemon runs, else what the user should know. The task needs nothing more to
+/// take over: its launcher does nothing while a daemon answers, and its next trigger after this one
+/// has ended starts a new one.
+fn settle(
+    asked: io::Result<()>,
+    answers: impl FnOnce() -> bool,
+    refusal: impl FnOnce() -> String,
+    start: impl FnOnce() -> Result<bool, String>,
+) -> Result<Option<String>, String> {
+    let (why, then) = match asked {
+        Ok(()) if answers() => return Ok(None),
+        Ok(()) => (refusal(), "the task takes over once this daemon ends, at the latest when the PC restarts"),
+        Err(e) => (e.to_string(), "run `devid setup` again, so that it also starts by itself"),
+    };
+    match start() {
+        Ok(false) => Ok(None),
+        Ok(true) => Ok(Some(format!("{why}. The daemon now runs without the task; {then}"))),
+        Err(e) => Err(format!("{why}. The daemon did not start without the task either: {e}")),
+    }
+}
+
+/// Why `task` did not start the daemon, as far as Windows says: the error of its last start, and
+/// whether the account `sid` is locked. schtasks reports neither when it is asked to run a task, and
+/// says what it does in the PC's language, so PowerShell gets both, as a number and as True or False.
+fn refusal(task: &OsStr, sid: &str) -> String {
+    let task = ps_quote(task.to_string_lossy().trim_start_matches('\\'));
+    let account = ps_quote(&format!("LocalAccount = TRUE AND SID = '{sid}'"));
+    let script = format!(
+        "$s = New-Object -ComObject Schedule.Service; $s.Connect(); \
+         $s.GetFolder('\\').GetTask({task}).LastTaskResult; \
+         (Get-CimInstance Win32_UserAccount -Filter {account}).Lockout"
+    );
+    let out = Command::new(powershell())
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .output();
+    refusal_from(&out.map(|out| decode(&out.stdout)).unwrap_or_default())
+}
+
+/// `refusal` from what its script printed, a line each. The result is an HRESULT, which PowerShell
+/// prints as a signed number.
+fn refusal_from(said: &str) -> String {
+    /// ERROR_ACCOUNT_LOCKED_OUT.
+    const LOCKED_OUT: u32 = 0x8007_0775;
+    /// SCHED_S_TASK_HAS_NOT_RUN.
+    const HAS_NOT_RUN: u32 = 0x0004_1303;
+    let locked = said.lines().any(|line| line.trim() == "True");
+    let result = said.lines().find_map(|line| line.trim().parse::<i64>().ok()).map(|code| code as u32);
+    match result {
+        _ if locked || result == Some(LOCKED_OUT) => "Windows has locked this account after too many wrong passwords, \
+             and Task Scheduler starts nothing for it until the lock ends"
+            .into(),
+        // It ran and its daemon does not answer, or this is what an earlier run left.
+        Some(0) => "the background task did not start the daemon, though Task Scheduler reports no error".into(),
+        Some(HAS_NOT_RUN) => "Task Scheduler did not run the background task".into(),
+        // A Win32 error, such as an account without the right to log on as a batch job.
+        Some(code) if code >> 16 == 0x8007 => format!(
+            "Task Scheduler could not run the background task: {}",
+            io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+        ),
+        Some(code) => format!("the background task did not start the daemon: its last result is {code:#x}"),
+        None => "the background task did not start the daemon, and Windows does not say why".into(),
+    }
+}
+
+/// Starts the daemon without the task, outside this process's job (`sys::start_alone`), and waits for
+/// a daemon to answer: whether it is this one. Unlike `launch` it never runs the daemon in this
+/// process: where the job lets nothing leave it, that is an error.
+#[cfg(windows)]
+fn start_alone(paths: &Paths) -> Result<bool, String> {
+    let log = paths.log_dir().join("daemon.log");
+    let args = ["daemon", "run"].map(OsString::from);
+    let daemon = crate::sys::start_alone(&install::installed_bin(paths), &args).map_err(|e| match e.kind() {
+        io::ErrorKind::PermissionDenied => {
+            format!("{e}; if this terminal lets no program outlive it, run `devid setup` in another one")
+        }
+        _ => e.to_string(),
+    })?;
+    let deadline = Instant::now() + super::START_TIMEOUT;
+    loop {
+        // Asked before the request, so that a daemon that ended because another one runs gets that
+        // one's answer.
+        let ended = daemon.exit_code();
+        if let Ok(status) = protocol::request(paths, &Request::Status) {
+            return Ok(status["pid"] == daemon.pid);
+        }
+        if let Some(code) = ended {
+            return Err(format!("it ended with {code:#x}; see {}", log.display()));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("it does not answer; see {}", log.display()));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Jobs exist only on Windows; this copy keeps the module building elsewhere.
+#[cfg(not(windows))]
+fn start_alone(_paths: &Paths) -> Result<bool, String> {
+    Err(io::Error::from(io::ErrorKind::Unsupported).to_string())
 }
 
 /// Registers `sid`'s task to start the daemon at `start`, replacing what was there, and starts it.
@@ -673,7 +803,7 @@ pub fn elevated_task(install: bool, sid: &str) -> Result<String, String> {
         return Ok("the background task starts at login: an S4U task needs the user's own administrator rights".into());
     }
     let paths = Paths::from_env();
-    if paths.home != paths::user_home().join(".devid") {
+    if !default_home(&paths) {
         return Ok("the background task runs Devid's default home only; nothing to change".into());
     }
     // D-040: the running commands start again in the restarted daemon.
@@ -937,6 +1067,59 @@ mod tests {
         assert_eq!(decode(b"<Task>"), "<Task>");
     }
 
+    /// Setup ends with a running daemon whether or not Task Scheduler runs the task, and says so when
+    /// it does not.
+    #[test]
+    fn the_daemon_starts_without_a_task_that_does_not_run() {
+        let why = || "the account is locked".to_string();
+        let no_question = || -> String { panic!("asked why, with nothing to explain") };
+        let no_start = || -> Result<bool, String> { panic!("started a second daemon") };
+        assert_eq!(settle(Ok(()), || true, no_question, no_start), Ok(None), "the task's daemon answers");
+
+        // Task Scheduler takes the request and does not run the task (the VPS, 2026-12-24).
+        let note = settle(Ok(()), || false, why, || Ok(true)).unwrap().unwrap();
+        assert!(note.starts_with("the account is locked. The daemon now runs without the task"), "{note}");
+        assert!(note.contains("the task takes over"), "{note}");
+
+        // schtasks refuses the request: its own words, and no wait for a daemon nobody started.
+        let refused = Err(io::Error::other("`schtasks /Create` failed: ERROR: Access is denied."));
+        let no_wait = || -> bool { panic!("waited for a task that was not started") };
+        let note = settle(refused, no_wait, no_question, || Ok(true)).unwrap().unwrap();
+        assert!(note.contains("ERROR: Access is denied.") && note.contains("run `devid setup` again"), "{note}");
+
+        // The task was only slow: its daemon answers, not the second one.
+        assert_eq!(settle(Ok(()), || false, why, || Ok(false)), Ok(None));
+
+        // Neither way works, as in a job that lets nothing leave it: an error with both reasons.
+        let error = settle(Ok(()), || false, why, || Err("Access is denied. (os error 5)".into())).unwrap_err();
+        assert!(error.starts_with("the account is locked") && error.ends_with("Access is denied. (os error 5)"));
+    }
+
+    /// The task runs the default home alone, so nothing starts a daemon in its place for another one.
+    #[test]
+    fn another_home_has_no_task_to_stand_in_for() {
+        let paths = Paths { home: PathBuf::from("/devid-test/another-home") };
+        let error = start_service(&paths).unwrap_err();
+        assert!(error.contains("default home only") && error.contains("`devid daemon run`"), "{error}");
+        assert_eq!(after_elevated_task(&paths), Ok(None));
+    }
+
+    /// The message names what kept the task from running, from numbers that do not depend on the PC's
+    /// language.
+    #[test]
+    fn the_refusal_names_its_cause() {
+        let locked = "Windows has locked this account after too many wrong passwords";
+        assert!(refusal_from("0\r\nTrue\r\n").starts_with(locked), "the last start may be an earlier one");
+        assert!(refusal_from("-2147022987\r\nFalse\r\n").starts_with(locked), "0x80070775");
+        let no_batch_logon = refusal_from("-2147023511\r\nFalse\r\n");
+        assert!(no_batch_logon.ends_with("(os error 1385)"), "0x80070569 in Windows' words: {no_batch_logon}");
+        assert!(refusal_from("0\r\nFalse\r\n").ends_with("reports no error"));
+        assert!(refusal_from("267011\r\nFalse\r\n").ends_with("did not run the background task"));
+        assert!(refusal_from("1\r\nFalse\r\n").ends_with("its last result is 0x1"));
+        assert!(refusal_from("False\r\n").ends_with("Windows does not say why"), "no such task");
+        assert!(refusal_from("").ends_with("Windows does not say why"), "no PowerShell");
+    }
+
     /// With no redirect, a site's address drops its port only when the web server listens on 80
     /// and 443 itself.
     #[test]
@@ -1139,6 +1322,39 @@ mod tests {
         deleted.unwrap();
         assert_eq!(state, Some((start, true)), "read back from schtasks' XML");
         assert!(schtasks(&[OsStr::new("/Query"), OsStr::new("/TN"), OsStr::new(&name)]).is_err(), "removed");
+    }
+
+    /// Task Scheduler takes the request to run a task whose program is not there, as it does for a
+    /// locked account, and the error is in the task's last result. As an administrator, whom it lets
+    /// register an S4U task.
+    #[cfg(windows)]
+    #[test]
+    fn the_refusal_comes_from_task_scheduler() {
+        if !crate::sys::is_root() {
+            eprintln!("skipped: only as an administrator");
+            return;
+        }
+        let name = OsString::from(format!(r"\Devid-test-refusal-{}", std::process::id()));
+        let sid = crate::sys::user_sid().unwrap();
+        let file = std::env::temp_dir().join(format!("devid-task-refusal-{}.xml", std::process::id()));
+        let missing = std::env::temp_dir().join("devid-no-such-program.exe");
+        fs::write(&file, utf16(&task_xml(&sid, &missing, Start::Boot))).unwrap();
+        let task = |verb: &str, rest: &[&OsStr]| {
+            schtasks(&[&[OsStr::new(verb), OsStr::new("/TN"), name.as_os_str()], rest].concat())
+        };
+        let created = task("/Create", &[OsStr::new("/XML"), file.as_os_str(), OsStr::new("/F")]);
+        let _ = fs::remove_file(&file);
+        created.unwrap();
+        let asked = task("/Run", &[]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut why = refusal(&name, &sid);
+        while !why.ends_with("(os error 2)") && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(500));
+            why = refusal(&name, &sid);
+        }
+        task("/Delete", &[OsStr::new("/F")]).unwrap();
+        assert!(asked.is_ok(), "schtasks says nothing of it: {asked:?}");
+        assert!(why.starts_with("Task Scheduler could not run") && why.ends_with("(os error 2)"), "{why}");
     }
 
     /// The tables name the process that listens on a TCP port or holds a UDP one: this one.
