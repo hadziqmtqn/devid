@@ -34,14 +34,15 @@ trap finish EXIT
 
 # Every file and folder of the home folder, with the content of all but large files. Left out: the
 # toolchain and the checkout, which the test does not touch, the cache, which every program shares, and
-# the browsers' certificate databases, whose certificates linux-e2e.sh compares.
+# the browsers' certificate databases, whose certificates linux-e2e.sh compares. What this user cannot
+# read does not end the test: find then exits with 1, and names it in snapshot.log.
 snapshot() {
   (
     cd "$HOME"
     skip=(-path ./work -o -path ./.cargo -o -path ./.rustup -o -path ./.cache -o -path ./.pki -o -name cert9.db -o -name key4.db)
-    find . -xdev \( "${skip[@]}" \) -prune -o -printf '%y %m %p %l\n'
-    find . -xdev \( "${skip[@]}" \) -prune -o -type f -size -1024k -exec sha256sum {} +
-  ) 2>/dev/null | sort
+    find . -xdev \( "${skip[@]}" \) -prune -o -printf '%y %m %p %l\n' || true
+    find . -xdev \( "${skip[@]}" \) -prune -o -type f -size -1024k -exec sha256sum {} + || true
+  ) 2>>"$T/snapshot.log" | sort
 }
 app_runs() { pgrep -u "$(id -u)" -f "$APP" >/dev/null; }
 webkit() { ldconfig -p | grep -q 'libwebkit2gtk-4\.1\.so\.0'; }
@@ -51,6 +52,7 @@ sudo loginctl enable-linger "$USER"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
+[ -S "$XDG_RUNTIME_DIR/bus" ] || fail "the user's systemd did not start"
 # Ubuntu's desktop has an empty folder for the user's menu entries, which uninstall must leave. The
 # units' folder is one that uninstall leaves behind when Devid made it, with or without the app.
 mkdir -p "$HOME/.local/share/applications" "$HOME/.config/systemd/user"
