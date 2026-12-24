@@ -687,8 +687,10 @@ fn settle(
 }
 
 /// Why `task` did not start the daemon, as far as Windows says: the error of its last start, and
-/// whether the account `sid` is locked. schtasks reports neither when it is asked to run a task, and
-/// says what it does in the PC's language, so PowerShell gets both, as a number and as True or False.
+/// whether the account `sid` is locked, since a start that Windows refuses a locked account leaves
+/// that error as it was (CI's runner, 2026-12-24). schtasks reports neither when it is asked to run a
+/// task, and says what it does in the PC's language, so PowerShell gets both, as a number and as True
+/// or False.
 fn refusal(task: &OsStr, sid: &str) -> String {
     let task = ps_quote(task.to_string_lossy().trim_start_matches('\\'));
     let account = ps_quote(&format!("LocalAccount = TRUE AND SID = '{sid}'"));
@@ -707,16 +709,14 @@ fn refusal(task: &OsStr, sid: &str) -> String {
 /// `refusal` from what its script printed, a line each. The result is an HRESULT, which PowerShell
 /// prints as a signed number.
 fn refusal_from(said: &str) -> String {
-    /// ERROR_ACCOUNT_LOCKED_OUT.
-    const LOCKED_OUT: u32 = 0x8007_0775;
     /// SCHED_S_TASK_HAS_NOT_RUN.
     const HAS_NOT_RUN: u32 = 0x0004_1303;
-    let locked = said.lines().any(|line| line.trim() == "True");
-    let result = said.lines().find_map(|line| line.trim().parse::<i64>().ok()).map(|code| code as u32);
-    match result {
-        _ if locked || result == Some(LOCKED_OUT) => "Windows has locked this account after too many wrong passwords, \
-             and Task Scheduler starts nothing for it until the lock ends"
-            .into(),
+    if said.lines().any(|line| line.trim() == "True") {
+        return "Windows has locked this account after too many wrong passwords, and Task Scheduler starts \
+                nothing for it until the lock ends"
+            .into();
+    }
+    match said.lines().find_map(|line| line.trim().parse::<i64>().ok()).map(|code| code as u32) {
         // It ran and its daemon does not answer, or this is what an earlier run left.
         Some(0) => "the background task did not start the daemon, though Task Scheduler reports no error".into(),
         Some(HAS_NOT_RUN) => "Task Scheduler did not run the background task".into(),
@@ -1109,8 +1109,7 @@ mod tests {
     #[test]
     fn the_refusal_names_its_cause() {
         let locked = "Windows has locked this account after too many wrong passwords";
-        assert!(refusal_from("0\r\nTrue\r\n").starts_with(locked), "the last start may be an earlier one");
-        assert!(refusal_from("-2147022987\r\nFalse\r\n").starts_with(locked), "0x80070775");
+        assert!(refusal_from("0\r\nTrue\r\n").starts_with(locked), "the last start was an earlier one");
         let no_batch_logon = refusal_from("-2147023511\r\nFalse\r\n");
         assert!(no_batch_logon.ends_with("(os error 1385)"), "0x80070569 in Windows' words: {no_batch_logon}");
         assert!(refusal_from("0\r\nFalse\r\n").ends_with("reports no error"));
