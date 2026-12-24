@@ -30,7 +30,7 @@ Devid is a native local PHP and Node.js development app for macOS, Linux and Win
 - [Phase 16 plan](roadmap/phase-16.md): subdomains of a site, `https://<sub>.<name>.test` with a certificate for them, accounts that may create databases, and WordPress Multisite in `devid new` (D-065, accepted 2026-11-28; done in 0.23.0, released 2026-11-29).
 - [Phase 17 plan](roadmap/phase-17.md): Windows 11 x64, with the daemon, the CLI, the TUI and the desktop app, and PHP through php-cgi since Windows has no php-fpm (D-066, accepted 2026-11-30 as a direction; done in 0.25.0, released 2026-12-24 after four rcs on a Windows Server 2025 VPS).
 - [Phase 18 plan](roadmap/phase-18.md): `devid mcp`, an MCP server over stdio for coding agents, read-only unless the user allows changes, added to Claude Code and Codex by `devid mcp add` and by the app's AI Agents page (D-067, accepted 2026-12-01; done in 0.24.0, released 2026-12-01).
-- [Phase 19 plan](roadmap/phase-19.md): the desktop app on Linux, Ubuntu and the Arch-based distributions on x86_64, after Windows (D-069, accepted 2026-12-20 as a direction; supersedes D-059's "only on request").
+- [Phase 19 plan](roadmap/phase-19.md): the desktop app on Linux, Ubuntu and the Arch-based distributions on x86_64, after Windows (D-069, accepted 2026-12-20 as a direction; supersedes D-059's "only on request"; X1, the spike on the owner's VMs, done 2026-12-24).
 - [PHP 8.6](implementation-timeline/daemon/2026-11-25-php-8.6.md): 8.6 joins 8.3, 8.4 and 8.5 in 0.20.1, built before static-php-cli supports it, with 8.5 still the default (D-062, accepted 2026-11-25; done in 0.20.1, released 2026-11-25).
 - [Implementation timeline](implementation-timeline/README.md): one record per merged milestone.
 
