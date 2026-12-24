@@ -14,3 +14,4 @@
 | [new-project](new-project/README.md) | `devid new`: projects made with each framework's own tool (Phase 15) |
 | [subdomains](subdomains/README.md) | subdomains of a site, their certificates, and what builds on them (Phase 16) |
 | [mcp](mcp/README.md) | `devid mcp`, the MCP server for AI agents, and the app's AI Agents page (Phase 18) |
+| [windows](windows/README.md) | Devid on Windows 11 x64, with the desktop app (Phase 17) |
