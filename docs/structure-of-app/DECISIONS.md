@@ -1606,7 +1606,7 @@ See ARCHITECTURE, "PHP runtime".
 - **Plan:** `docs/roadmap/phase-19.md`, milestones X1 to X5.
 - **Confirmed by X1 on 2026-12-24**, on the owner's Ubuntu 24.04 (GNOME on Wayland and X11, Xfce), Arch and CachyOS (KDE Plasma) VMs (`phase-19.md`, "X1 results"):
   - **The window:** on every desktop the app's processes end with it, and the site and PostgreSQL answered every request meanwhile. The menu opens it again with the daemon's present state; a second open brings it forward.
-  - **No tray icon in the first release.** It works on Ubuntu's GNOME and on Xfce. On Plasma it cannot raise a window that is behind others, stock Arch and CachyOS lack its library, without which the app ends at once, and it keeps 20 to 31 MB in memory. It can come later as an extra.
+  - **No tray icon in the first release** (Claude's proposal from these results). It works on Ubuntu's GNOME and on Xfce. On Plasma it cannot raise a window that is behind others, stock Arch and CachyOS lack its library, without which the app ends at once, and it keeps 20 to 31 MB in memory. It can come later as an extra.
   - **No "Open Devid at login" either:** without the icon it would only open a window at every login, and the sites start with the daemon.
   - **The package** is the plain binary with a menu entry and an icon under the home folder.
   - **The folder dialog** is the desktop's own, through the XDG portal, with GTK's own where there is no portal.

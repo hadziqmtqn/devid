@@ -107,7 +107,7 @@ On Arch the message about the missing package has to say `sudo pacman -Syu webki
 - A second open from the menu brings the window forward, also when it is minimized, and leaves one copy. This needed code of our own, for Wayland and for X11:
   - **Wayland** raises a window only with the token that the menu gives the second copy, and tao 0.38 ends that copy before GTK's own message has left.
   - **X11:** tao asks for the focus with the time of the last click in Devid itself. When another program has been used since, Xfce puts the window in front and leaves the keyboard with that program. This happened 3 of 3 times from Xfce's application finder and 1 of 3 times from a notification. Asking with the X server's present time (`gdk_x11_get_server_time`) gave Devid the keyboard 6 of 6 times.
-- A restart, as after an update, worked 3 of 3 times.
+- A restart, as after an update, worked 3 of 3 times on Arch and on Xfce.
 
 **3. The tray icon: it works, with limits.** Where it shows, both mouse buttons open the full menu.
 
@@ -115,7 +115,7 @@ On Arch the message about the missing package has to say `sudo pacman -Syu webki
 |---|---|---|---|
 | The icon | shows | shows in the top bar while Ubuntu's AppIndicator extension is on, as it is by default; without it there is no icon, the app runs on, and the icon appears once the extension is back | shows in the panel |
 | "Open Devid", window closed | opens it | opens it | opens it |
-| "Open Devid", window behind others | **does not raise it**, only its task bar button lights up: the AppIndicator library passes no token on | brings it forward | brings it forward |
+| "Open Devid", window behind others | **does not raise it**, only its task bar button lights up: the AppIndicator library passes no token on | brings it forward; on X11 once not, while the other program was still opening, then 3 of 3 times | brings it forward |
 
 - macOS's black glyph stays black, so it can hardly be seen on CachyOS's dark panel and on GNOME's black top bar. The icon has to be the colored one, as on Windows.
 - Without the library the app ends at once, so the app has to look for it first. Ubuntu has it; stock Arch and CachyOS have none, and the Arch VM had one only through `network-manager-applet`.
@@ -162,7 +162,7 @@ The slow one is the VM's virtual GPU, not the portal. GNOME's portal is a GTK 4 
 - **Size:** on Arch the window was wider than the screen at first. Wayland names no primary screen, so the app could not fit itself; taking any screen instead gives 984×680 there.
 - **Place:** on Wayland the desktop decides it and does not tell the app. Plasma put it in the middle; GNOME maximized it, since it nearly fills the small screen. On X11 it opens in the middle and fits the screen, on GNOME and on Xfce.
 - **Title bar:** Plasma and Xfce draw their own. GNOME draws none, so GTK adds one in Ubuntu's look with the usual three buttons. The page needs no window buttons on any of them.
-- **Focus** goes back to Devid's window after the folder dialog.
+- **Focus** goes back to Devid's window after the folder dialog. On GNOME on X11 the app had it back right away after one of two dialogs; the other was not looked into.
 - On Plasma the app also runs on X11 through XWayland, with the same results. Plasma 6.8 has no X11 session of its own.
 
 **8. The menu entry: found by name, with its icon**, in Plasma's menu, in GNOME's overview and dock, and in Xfce's application finder and menu, under Development. On Plasma the title bar and the task bar showed a stand-in icon until the app named itself `dev.devid.app`, as its menu entry is called. The entry in `~/.config/autostart` works on all three desktops: the app starts in the background at login, and the menu then opens its window. Without a tray icon it would only open a window at every login.
