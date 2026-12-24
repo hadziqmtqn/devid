@@ -20,7 +20,16 @@ devid-daemon = { path = "../daemon" }
 serde.workspace = true
 serde_json.workspace = true
 # No default features: no asset compression, no runtime ACL, no Linux X11/D-Bus.
-tauri = { version = "2.12.5", default-features = false, features = ["wry", "tray-icon"] }
+tauri = { version = "2.12.5", default-features = false, features = ["wry"] }
+
+# The menu-bar icon. Linux has none (D-069), and without this feature nothing of it is built there.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri = { version = "2.12.5", default-features = false, features = ["tray-icon"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Phase 19 X2: the clipboard, the folder dialog, D-Bus (GIO) and the window's focus and theme. The
+# same GTK that Tauri's window already uses.
+gtk = { version = "0.19", features = ["v3_24"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # New-mail notifications (D-050). Both are already in Tauri's tree; NSUserNotification is the only new feature.

@@ -21,3 +21,4 @@
 | 2026-11-22 | [Dev servers on demand in the desktop app and the TUI (Phase 10 O5, D-054, v0.17.0)](2026-11-22-on-demand-app-tui.md) |
 | 2026-12-11 | [Fix: hints drawn in the page instead of native tooltips that stayed on screen](2026-12-11-in-page-hints.md) |
 | 2026-12-24 | [Fix: Health check and AI Agents work when the login shell is fish](2026-12-24-fish-login-shell.md) |
+| 2026-12-24 | [Phase 19 X2: the app's Linux side (D-069)](2026-12-24-linux-app.md) |

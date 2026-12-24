@@ -622,40 +622,106 @@ pub fn os_checks(paths: &Paths) -> Vec<Check> {
     checks
 }
 
-/// Terminals and how each is told its folder, after Debian's x-terminal-emulator alternative and
-/// $TERMINAL, which start in the current folder: KDE's and GNOME's first (Arch has no alternative).
-const TERMINALS: [(&str, &str); 8] = [
-    ("konsole", "--workdir"),
-    ("gnome-terminal", "--working-directory"),
-    ("kgx", "--working-directory"),
-    ("xfce4-terminal", "--working-directory"),
-    ("alacritty", "--working-directory"),
-    ("kitty", "--directory"),
-    ("foot", "--working-directory"),
-    ("xterm", ""),
+/// The terminals Devid knows, as (program, name, the option before a folder, the option before a
+/// command to run): KDE's and GNOME's first. Debian's x-terminal-emulator alternative (Arch has none)
+/// and $TERMINAL come before them all.
+const TERMINALS: [(&str, &str, &str, &str); 9] = [
+    ("konsole", "Konsole", "--workdir", "-e"),
+    ("gnome-terminal", "GNOME Terminal", "--working-directory", "--"),
+    ("ptyxis", "Ptyxis", "--working-directory", "--"),
+    ("kgx", "Console", "--working-directory", "--"),
+    ("xfce4-terminal", "Xfce Terminal", "--working-directory", "-x"),
+    ("alacritty", "Alacritty", "--working-directory", "-e"),
+    ("kitty", "kitty", "--directory", ""),
+    ("foot", "foot", "--working-directory", ""),
+    ("xterm", "XTerm", "", "-e"),
 ];
+const ALTERNATIVE: &str = "x-terminal-emulator";
 
 fn in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(name)).find(|c| c.is_file())
 }
 
-/// The terminal to open and its arguments, for `dir`; `found` says which programs exist. A Flatpak
-/// terminal is not on the list: Konsole's (`org.kde.konsole`, which Discover installs on Arch's KDE)
-/// starts its shell in the home folder whatever folder it is given (Phase 13 A4).
-fn terminal_for(
-    dir: &str,
+/// A terminal of this desktop, and how it is told a folder and a command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Terminal {
+    pub name: String,
+    pub program: String,
+    folder: &'static str,
+    run: &'static str,
+}
+
+impl Terminal {
+    /// A new window in `dir`.
+    pub fn in_folder(&self, dir: &str) -> Command {
+        let mut cmd = Command::new(&self.program);
+        if !self.folder.is_empty() {
+            cmd.args([self.folder, dir]);
+        }
+        cmd.current_dir(dir);
+        cmd
+    }
+
+    /// A new window that runs a sh script and closes with it. Always as two words, `/bin/sh` and the
+    /// file: Debian's wrapper around GNOME Terminal splits a single one at its spaces.
+    pub fn run_script(&self, script: &Path) -> Command {
+        let mut cmd = Command::new(&self.program);
+        if !self.run.is_empty() {
+            cmd.arg(self.run);
+        }
+        cmd.arg("/bin/sh").arg(script);
+        cmd
+    }
+}
+
+/// The terminals, the default first: the alternative, which leads to `alternative`, then $TERMINAL,
+/// then the known ones that `found` finds. A Flatpak terminal is not on the list: Konsole's
+/// (`org.kde.konsole`, which Discover installs on Arch's KDE) starts its shell in the home folder
+/// whatever folder it is given (Phase 13 A4).
+fn terminals_from(
+    alternative: Option<&str>,
     terminal_env: Option<String>,
     found: impl Fn(&str) -> bool,
-) -> Option<(String, Vec<String>)> {
-    let mut defaults = std::iter::once("x-terminal-emulator".to_string()).chain(terminal_env.filter(|t| !t.is_empty()));
-    if let Some(t) = defaults.find(|t| found(t)) {
-        return Some((t, vec![]));
-    }
-    TERMINALS.iter().find(|(t, _)| found(t)).map(|(t, flag)| match *flag {
-        "" => (t.to_string(), vec![]),
-        flag => (t.to_string(), vec![flag.to_string(), dir.to_string()]),
-    })
+) -> Vec<Terminal> {
+    // `run` is for a program Devid does not know. Such a one, and Debian's wrappers
+    // (gnome-terminal.wrapper), start in the current folder. Ptyxis, Ubuntu 26.04's alternative, does
+    // not, so a known program always gets its option.
+    let terminal = |program: &str, leads_to: &str, run: Option<&'static str>| {
+        let file = leads_to.rsplit('/').next().unwrap_or(leads_to);
+        let name = file.trim_end_matches(".wrapper");
+        let known = TERMINALS.iter().find(|(p, ..)| *p == name);
+        Terminal {
+            name: known.map_or_else(|| capital(name), |k| k.1.to_string()),
+            program: program.to_string(),
+            folder: known.filter(|_| file == name).map_or("", |k| k.2),
+            run: run.or(known.map(|k| k.3)).unwrap_or("-e"),
+        }
+    };
+    let mut list: Vec<Terminal> = Vec::new();
+    // Every alternative takes -e and a command (Debian policy 11.8.3).
+    list.extend(alternative.map(|leads_to| terminal(ALTERNATIVE, leads_to, Some("-e"))));
+    list.extend(terminal_env.filter(|t| !t.is_empty() && found(t)).map(|t| terminal(&t, &t, None)));
+    list.extend(TERMINALS.iter().filter(|(p, ..)| found(p)).map(|(p, ..)| terminal(p, p, None)));
+    let mut names = HashSet::new();
+    list.retain(|t| names.insert(t.name.clone()));
+    list
+}
+
+fn capital(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The terminals here, the desktop's default first.
+pub fn terminals() -> Vec<Terminal> {
+    let alternative = in_path(ALTERNATIVE).map(|p| p.canonicalize().unwrap_or(p).display().to_string());
+    terminals_from(alternative.as_deref(), std::env::var("TERMINAL").ok(), |t| in_path(t).is_some())
+}
+
+/// The first of them, or what to install when there is none.
+pub fn default_terminal() -> Result<Terminal, String> {
+    terminals().into_iter().next().ok_or_else(|| no_terminal(pacman()))
 }
 
 fn no_terminal(pacman: bool) -> String {
@@ -668,11 +734,7 @@ fn no_terminal(pacman: bool) -> String {
 
 /// Opens the desktop's terminal in `dir`.
 pub fn terminal_command(dir: &str) -> Result<Command, String> {
-    let (program, args) = terminal_for(dir, std::env::var("TERMINAL").ok(), |t| in_path(t).is_some())
-        .ok_or_else(|| no_terminal(pacman()))?;
-    let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(dir);
-    Ok(cmd)
+    Ok(default_terminal()?.in_folder(dir))
 }
 
 /// Apache on macOS is the system httpd, and Linux has none to borrow (D-057).
@@ -896,24 +958,67 @@ mod tests {
     #[test]
     fn the_terminal_is_found_and_told_its_folder() {
         let only = |names: &'static [&'static str]| move |t: &str| names.contains(&t);
+        let words = |cmd: Command| -> Vec<String> {
+            std::iter::once(cmd.get_program())
+                .chain(cmd.get_args())
+                .map(|w| w.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let folder = |list: Vec<Terminal>| list.first().map(|t| words(t.in_folder("/p")));
+        let konsole = only(&["konsole", "gnome-terminal"]);
         assert_eq!(
-            terminal_for("/p", None, only(&["x-terminal-emulator", "konsole"])),
-            Some(("x-terminal-emulator".into(), vec![]))
-        );
-        assert_eq!(terminal_for("/p", Some("foot".into()), only(&["foot", "konsole"])), Some(("foot".into(), vec![])));
-        assert_eq!(
-            terminal_for("/p", None, only(&["konsole", "gnome-terminal"])),
-            Some(("konsole".into(), vec!["--workdir".into(), "/p".into()]))
+            folder(terminals_from(Some("/usr/bin/gnome-terminal.wrapper"), None, konsole)).unwrap(),
+            ["x-terminal-emulator"],
+            "the alternative starts in the current folder"
         );
         assert_eq!(
-            terminal_for("/p", Some(String::new()), only(&["kgx"])),
-            Some(("kgx".into(), vec!["--working-directory".into(), "/p".into()]))
+            folder(terminals_from(Some("/usr/bin/ptyxis"), None, only(&["ptyxis"]))).unwrap(),
+            ["x-terminal-emulator", "--working-directory", "/p"],
+            "Ubuntu 26.04: Ptyxis alone would open in the home folder"
         );
-        assert_eq!(terminal_for("/p", None, only(&["xterm"])), Some(("xterm".into(), vec![])));
+        assert_eq!(
+            folder(terminals_from(None, Some("foot".into()), only(&["foot", "konsole"]))).unwrap(),
+            ["foot", "--working-directory", "/p"]
+        );
+        assert_eq!(folder(terminals_from(None, Some("st".into()), only(&["st", "konsole"]))).unwrap(), ["st"]);
+        assert_eq!(folder(terminals_from(None, None, konsole)).unwrap(), ["konsole", "--workdir", "/p"]);
+        assert_eq!(
+            folder(terminals_from(None, Some(String::new()), only(&["kgx"]))).unwrap(),
+            ["kgx", "--working-directory", "/p"]
+        );
+        assert_eq!(folder(terminals_from(None, None, only(&["xterm"]))).unwrap(), ["xterm"]);
+        assert_eq!(terminals_from(None, None, konsole)[0].in_folder("/p").get_current_dir(), Some(Path::new("/p")));
         // Arch's KDE with only Discover's Flatpak Konsole: no terminal, and a message that says why.
-        assert_eq!(terminal_for("/p", None, only(&["org.kde.konsole"])), None);
+        assert!(terminals_from(None, None, only(&["org.kde.konsole"])).is_empty());
         assert!(no_terminal(true).contains("`sudo pacman -S --needed konsole`"));
         assert!(no_terminal(false).contains("`sudo apt install gnome-terminal`"));
+    }
+
+    #[test]
+    fn every_terminal_runs_a_script_its_own_way() {
+        let run = |t: &Terminal| -> Vec<String> {
+            t.run_script(Path::new("/h/my run/x.sh")).get_args().map(|w| w.to_string_lossy().into_owned()).collect()
+        };
+        let list = terminals_from(None, None, |_| true);
+        assert_eq!(list.len(), TERMINALS.len());
+        for (terminal, option) in list.iter().zip(["-e", "--", "--", "--", "-x", "-e", "", "", "-e"]) {
+            let words = run(terminal);
+            assert_eq!(words[words.len() - 2..], ["/bin/sh", "/h/my run/x.sh"], "{}", terminal.name);
+            assert_eq!(words[..words.len() - 2].concat(), option, "{}", terminal.name);
+        }
+
+        // The desktop's default goes by the name of what it leads to, and is listed once.
+        let found = |t: &str| ["gnome-terminal", "xterm", "xfce4-terminal"].contains(&t);
+        let list = terminals_from(Some("/usr/bin/gnome-terminal.wrapper"), Some("xfce4-terminal".into()), found);
+        let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.program.as_str())).collect();
+        assert_eq!(
+            names,
+            [("GNOME Terminal", "x-terminal-emulator"), ("Xfce Terminal", "xfce4-terminal"), ("XTerm", "xterm")]
+        );
+        assert_eq!(run(&list[0])[0], "-e", "every alternative takes -e (Debian policy 11.8.3)");
+        assert_eq!(run(&list[1])[0], "-x", "$TERMINAL keeps the option Devid knows for it");
+        let other = terminals_from(Some("/usr/bin/terminator"), None, |_| false);
+        assert_eq!(other[0].name, "Terminator", "one that Devid does not know");
     }
 
     #[test]
