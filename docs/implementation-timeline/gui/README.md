@@ -23,3 +23,4 @@
 | 2026-12-24 | [Fix: the Databases page's icons have their color](2026-12-24-inline-styles.md) |
 | 2026-12-24 | [Fix: Health check and AI Agents work when the login shell is fish](2026-12-24-fish-login-shell.md) |
 | 2026-12-24 | [Phase 19 X2: the app's Linux side (D-069)](2026-12-24-linux-app.md) |
+| 2026-12-24 | [Phase 19 X3: install and uninstall on Linux](2026-12-24-linux-install.md) |
