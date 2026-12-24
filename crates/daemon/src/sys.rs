@@ -967,6 +967,21 @@ pub fn start_restricted(
     )
 }
 
+/// Starts `program args` as a background process of this user that outlives this one and whatever
+/// started it (`win32::start_alone`), the way Task Scheduler starts the daemon's task: with the
+/// environment a new process of this user gets rather than this terminal's, and in System32, so that
+/// it holds no folder of the user's.
+#[cfg(windows)]
+pub fn start_alone(program: &Path, args: &[OsString]) -> io::Result<Process> {
+    let env = login_environment().unwrap_or_else(|_| std::env::vars_os().collect());
+    win32::start_alone(
+        &nul_terminated(program.as_os_str()),
+        command_line(program, args),
+        &environment_block(&env),
+        &nul_terminated(system32("").as_os_str()),
+    )
+}
+
 /// Whether a process in the job of user command `pgid` has an established TCP connection on its
 /// local port `port`: on-demand's open-connection check (D-054) on Windows, from the TCP table and
 /// the command's job, as libproc and `/proc` serve it elsewhere.

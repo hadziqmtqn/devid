@@ -2104,6 +2104,10 @@ fn helper(action: HelperAction, paths: &Paths) -> Result<(), String> {
             // another account, so it gets the user's SID.
             #[cfg(windows)]
             args.extend(["--task-user".into(), devid_daemon::sys::user_sid().map_err(|e| e.to_string())?.into()]);
+            #[cfg(windows)]
+            if install {
+                return elevate_with_daemon(paths, args);
+            }
             elevate(paths, args)
         }
         HelperAction::Apply { mode, tld, dns_port, http_port, https_port, ca, report, task_user } => {
@@ -2187,6 +2191,26 @@ fn elevate(paths: &Paths, mut args: Vec<std::ffi::OsString>) -> Result<(), Strin
              blocked devid.exe (Smart App Control), or the step could not reach this terminal"
         )),
         _ => Err(format!("helper failed (exit code {code})")),
+    }
+}
+
+/// `elevate` for the install step, which stops the daemon and starts it again from the boot task it
+/// registers (D-068): the daemon runs after it as well, with the task or without it.
+#[cfg(windows)]
+fn elevate_with_daemon(paths: &Paths, args: Vec<std::ffi::OsString>) -> Result<(), String> {
+    let ran = request(paths, &Request::Status).is_ok();
+    let done = elevate(paths, args);
+    if !ran && !(done.is_ok() && devid_daemon::sys::boot_task_possible()) {
+        return done;
+    }
+    match devid_daemon::platform::windows::after_elevated_task(paths) {
+        Ok(None) => done,
+        Ok(Some(why)) => {
+            println!("  !!  {why}");
+            done
+        }
+        // The step's own error, when it has one, comes first.
+        Err(e) => done.and(Err(e)),
     }
 }
 
