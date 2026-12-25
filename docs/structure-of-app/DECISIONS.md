@@ -1548,7 +1548,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Unchanged:** the daemon runs as the user, with the user's files, commands and PATH; PostgreSQL still starts under a restricted token; `devid daemon stop` still asks over the pipe and then turns the task off.
 - **Costs:**
   - Sites and databases run from boot, before and without a login, as a service would. On an 8 GB PC that is their idle memory from boot; `devid autostart` still decides whether nginx and PHP start with the daemon.
-  - The service is one more process, idle at a few MB, and setup's UAC step does more. A self-update does not replace the service's copy; `devid helper install` (and so `devid setup`) does.
+  - The service is one more process, idle at a few MB, and setup's UAC step does more. A self-update does not replace the service's copy, and neither does `devid setup` while the system setup is in place, since it then skips the elevated step; `devid helper install` does. *(Corrected on 2026-12-25: this said that `devid setup` does too.)*
   - A window or prompt from a user command (`devid cmd`) cannot reach the desktop from session 0. Dev servers need none.
 - **Not chosen:**
   - A Windows service running the daemon as SYSTEM: it would run the user's PHP and commands with SYSTEM's rights (D-066's reason).
@@ -1614,7 +1614,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Memory:** 180 to 274 MB with the window open (82 to 115 MB on macOS), nothing with it closed. The app stays opt-in.
   - **The glib alert** is fixed since Tauri 2.13 (devid#198).
 - **How setup gets it (X3, 2026-12-24; Claude's choice by the macOS and Windows pattern):** from this devid's own release, checked against its `checksums.txt`, which also says whether the release has the app for Linux. Before X4 publishes it, `devid setup --gui` says that there is none and downloads nothing, so no release promises an app that is not there (`phase-19.md`, "X3").
-- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) and X3 (install and uninstall) are merged, and X4 (the release build) passed CI and a `release.yml` dry run on 2026-12-25 (devid#249). The first release with the app is X5's.
+- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) and X3 (install and uninstall) are merged, and so is X4 (the release build, devid#249), after CI and a `release.yml` dry run on 2026-12-25. The first release with the app is X5's, 0.26.0.
 
 ## D-070: the repositories are mirrored to GitLab (accepted 2026-12-23)
 
