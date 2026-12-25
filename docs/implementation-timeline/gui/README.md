@@ -25,3 +25,4 @@
 | 2026-12-24 | [Phase 19 X2: the app's Linux side (D-069)](2026-12-24-linux-app.md) |
 | 2026-12-24 | [Phase 19 X3: install and uninstall on Linux](2026-12-24-linux-install.md) |
 | 2026-12-25 | [Phase 19 X4: the release build of the app for Linux](2026-12-25-linux-release.md) |
+| 2026-12-25 | [Fix: a card's rows keep its rounded corners](2026-12-25-card-corners.md) |

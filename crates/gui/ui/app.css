@@ -88,9 +88,12 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 16px; margin: 20px 4px 8px; }
 .dv-head .dv-h2 { margin: 0; }
 .dv-card { background: var(--surface); border: .5px solid var(--border); border-radius: 10px; }
+/* What a card's first and last child paint (a color, a row's inset shadow) ends at its corners. Clipping the card instead would cut the menus that open from its rows. */
+.dv-card > :first-child { border-top-left-radius: 10px; border-top-right-radius: 10px; }
+.dv-card > :last-child { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 .dv-row { display: flex; align-items: center; gap: 8px 10px; min-height: 42px; padding: 7px 12px; }
 .dv-row + .dv-row { box-shadow: inset 12px .5px 0 var(--surface), inset 0 .5px 0 var(--border); }
-.dv-row.is-asking { background: var(--danger-soft); }
+.dv-row.is-asking { background: var(--danger-soft); box-shadow: none; }
 .dv-row.is-asking.go { background: var(--accent-soft); }
 .dv-line { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .dv-host { padding: 0; border: 0; background: none; font-weight: 500; text-align: left; cursor: pointer; }
@@ -292,8 +295,6 @@ p.dv-note { margin: 10px 4px 0; }
 .up-item + .up-item { border-top: .5px solid var(--border); }
 .up-item.is-running { background: color-mix(in srgb, var(--switch-on) 5%, var(--surface)); }
 .up-item.is-failed { background: color-mix(in srgb, var(--danger-bg) 5%, var(--surface)); }
-.up-item:first-child { border-radius: 10px 10px 0 0; }
-.up-item:last-child { border-radius: 0 0 10px 10px; }
 .up-head { display: flex; align-items: center; gap: 12px; }
 .up-icon { width: 32px; height: 32px; flex: none; display: block; }
 .up-icon.rt { display: grid; place-items: center; border-radius: 8px; background: #5E5CE6; color: #fff; }
