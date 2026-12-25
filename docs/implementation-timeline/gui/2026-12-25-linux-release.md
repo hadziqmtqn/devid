@@ -1,7 +1,7 @@
 # Phase 19 X4: the release build of the app for Linux
 
 > Date: 2026-12-25 · Branch: `phase19-x4` · Plan: [phase-19.md](../../roadmap/phase-19.md), "X4", D-069
-> Status: written and checked on the Mac; CI and the `release.yml` dry run are still to come
+> Status: CI passed on the pull request (devid#249); the `release.yml` dry run is still to come
 
 ## Outcome
 
@@ -26,6 +26,10 @@ The next devid release carries `Devid-linux-x86_64.tar.gz`. `devid setup --gui` 
 
 - **On the Mac:** `cargo fmt`, clippy with `-D warnings`, and all 267 tests of the daemon and the CLI.
 - **`publish`'s two scripts,** taken from `release.yml` and run with empty files and a stand-in for `gh`: every asset is there and named in `checksums.txt`, but for that file itself and `manifest.json`, as before.
+- **CI on devid#249** (run 51701865697): every job passed.
+  - **The real app on Ubuntu 24.04 and 26.04:** it started and showed its page, `devid self-update` replaced it while it was open, and opening it again left one copy, running from the new file. `devid uninstall --purge` then quit it and put the home folder back.
+  - **The pictures from 26.04:** the Sites page is drawn as it should be, with its icons and fonts. The first shows nginx as not installed, and the one after the update shows it running with PHP 8.5.
+  - **A stand-in for the app** passed the install, self-update and uninstall in `linux-e2e` (Ubuntu) and `arch-e2e` (Arch). It has no page, so nothing was opened again there.
 
 ## Not checked
 
