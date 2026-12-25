@@ -150,7 +150,9 @@ if [ -n "${STAND_IN:-}" ]; then
   sleep 0.5
 else
   webkit || fail "the app needs WebKitGTK 4.1 here"
-  Xvfb :97 -screen 0 1280x800x24 -fbdir "$T" >"$T/xvfb.log" 2>&1 & XVFB=$!
+  # -noreset: an X server starts afresh when its last client leaves, and refuses connections meanwhile.
+  # The app is the only client here, and after an update its new copy connects once the old one is gone.
+  Xvfb :97 -screen 0 1280x800x24 -noreset -fbdir "$T" >"$T/xvfb.log" 2>&1 & XVFB=$!
   export DISPLAY=:97
   unset WAYLAND_DISPLAY
   wait_for 10 "the virtual screen" [ -S /tmp/.X11-unix/X97 ]
