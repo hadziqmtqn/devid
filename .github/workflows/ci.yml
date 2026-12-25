@@ -220,13 +220,19 @@ jobs:
       # The desktop app's install and uninstall with a stand-in for the app (Phase 19 X3): the runner
       # has no WebKitGTK, so setup and doctor have to name Ubuntu's package.
       - run: scripts/linux-app-e2e.sh target/x86_64-unknown-linux-musl/release/devid
+      # For linux-app-e2e-26, and for the owner's VMs, like the Windows build.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: devid-linux-x86_64
+          path: target/x86_64-unknown-linux-musl/release/devid
+          retention-days: 7
 
   linux-app-e2e:
     # Phase 19 X3 (D-069): the release app for Linux, packed as setup unpacks it, installed by
-    # `devid setup --gui` from a release on disk: its files, menu entry and icons, an update, and an
-    # uninstall while the app runs on a virtual screen, which must leave the home folder as it was.
-    # Built on 24.04, the oldest Ubuntu Devid runs on. linux-e2e and arch-e2e do the same with a
-    # stand-in for the app, on systems without WebKitGTK.
+    # `devid setup --gui` from a release on disk: its files, menu entry and icons, its start on a
+    # virtual screen, a self-update while it is open (X4), and an uninstall while it runs, which must
+    # leave the home folder as it was. Built on 24.04, the oldest Ubuntu Devid runs on. linux-e2e and
+    # arch-e2e do the same with a stand-in for the app, on systems without WebKitGTK.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -241,8 +247,35 @@ jobs:
       - run: scripts/linux-app-e2e.sh target/debug/devid dist/Devid-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@v7
         with:
-          name: Devid-linux-x86_64
+          name: devid-linux-app
           path: dist/Devid-linux-x86_64.tar.gz
+          retention-days: 7
+
+  linux-app-e2e-26:
+    # Phase 19 X4: the same app and the static devid, both built on 24.04, on Ubuntu 26.04 with the
+    # one package that setup names for WebKitGTK. release.yml checks both systems this way before it
+    # publishes. The pictures of the virtual screen show how the page is drawn there.
+    needs: [linux-e2e, linux-app-e2e]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: devid-linux-*
+          path: dist
+          merge-multiple: true
+      # Artifacts lose the executable bit.
+      - run: chmod +x dist/devid
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-0 desktop-file-utils xvfb
+      - run: scripts/linux-app-e2e.sh dist/devid dist/Devid-linux-x86_64.tar.gz
+        env:
+          SCREENS: screens
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: screens-ubuntu-26.04
+          path: screens
           retention-days: 7
 
   arch-e2e:

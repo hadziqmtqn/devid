@@ -188,10 +188,7 @@ pub fn setup(paths: &Paths, dry_run: bool, pick: Pick) -> Result<(), String> {
     // there, so `devid self-update` (which runs the new binary's setup) updates it too.
     let app = install::app_bundle(paths);
     if pick.gui || app.exists() {
-        // A dry run downloads nothing, so it cannot tell whether this release has the app for Linux:
-        // the first ones do not (Phase 19 X4 publishes it).
-        let maybe = if dry_run && cfg!(target_os = "linux") { ", if this release has it for Linux" } else { "" };
-        step(dry_run, &format!("install the Devid app ({}, sha256-checked){maybe}", app.display()), || {
+        step(dry_run, &format!("install the Devid app ({}, sha256-checked)", app.display()), || {
             install_app(paths).map(|_| OPEN_APP_FROM.into())
         })?;
         if !dry_run && let Some(missing) = platform::app_missing() {
