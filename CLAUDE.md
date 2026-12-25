@@ -1,6 +1,6 @@
 # Devid
 
-Native local PHP and Node.js development app for macOS, Linux (Ubuntu and Arch, D-057, D-059) and Windows 11 (D-066); Herd-like, no Homebrew, no VM. Rust workspace: `crates/daemon` (the library), `crates/cli` (the `devid` binary, with the TUI) and `crates/gui` (the desktop app, Tauri v2, on macOS and Windows; D-023). All logic stays in the daemon (D-012).
+Native local PHP and Node.js development app for macOS, Linux (Ubuntu and Arch, D-057, D-059) and Windows 11 (D-066); Herd-like, no Homebrew, no VM. Rust workspace: `crates/daemon` (the library), `crates/cli` (the `devid` binary, with the TUI) and `crates/gui` (the desktop app, Tauri v2; D-023, D-069). All logic stays in the daemon (D-012).
 
 ## Read first
 

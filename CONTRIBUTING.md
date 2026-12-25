@@ -21,7 +21,7 @@ These limits are decisions (see [`docs/structure-of-app/DECISIONS.md`](docs/stru
 - **One web server for every site:** nginx by default, Caddy or Apache instead.
 - **Databases: MySQL, PostgreSQL and MongoDB,** from Devid's own builds (D-061). Each one is off until the user starts it, listens on 127.0.0.1 only, and leaves other servers alone, such as DBngin's or Homebrew's.
 - **Idle cost matters.** Devid is built on an Apple M1 with 8 GB of RAM, and it also runs on 2-core Intel Macs. Background work, polling and memory at idle need a reason.
-- **One platform at a time** (D-044): macOS on Intel and Apple silicon, then Linux (Ubuntu and Arch), then Windows 11. The desktop app on Linux is next (D-069). Code for one operating system stays in as few places as possible (D-019): `crates/daemon/src/platform/` for the system setup, the background service and each system's own words, `crates/daemon/src/sys/` for its calls, and `crates/gui/src/os/` for the app.
+- **One platform at a time** (D-044): macOS on Intel and Apple silicon, then Linux (Ubuntu and Arch), then Windows 11, then the desktop app on Linux (D-069). Code for one operating system stays in as few places as possible (D-019): `crates/daemon/src/platform/` for the system setup, the background service and each system's own words, `crates/daemon/src/sys/` for its calls, and `crates/gui/src/os/` for the app.
 
 ## The code
 
@@ -39,7 +39,7 @@ A Rust workspace:
 You need Rust stable with `rustfmt` and `clippy` (`rustup component add rustfmt clippy`).
 
 - **macOS:** the Xcode Command Line Tools (`xcode-select --install`). That is enough for everything, the desktop app included.
-- **Linux:** the daemon, the CLI and the TUI build and run. The desktop app compiles and passes its tests with `libwebkit2gtk-4.1-dev`, as in CI, but does not ship for Linux yet.
+- **Linux:** the daemon, the CLI and the TUI build and run. So does the desktop app, with `libwebkit2gtk-4.1-dev` on Ubuntu or `webkit2gtk-4.1` on Arch.
 - **Windows:** Windows 11 on x64, Rust's MSVC toolchain and the Visual Studio Build Tools with "Desktop development with C++". That is enough for everything. Check out with LF line endings (`git config core.autocrlf false`), as CI does.
 
 ```sh
