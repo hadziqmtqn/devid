@@ -1,5 +1,6 @@
 #!/bin/bash
-# Packs the desktop app for Linux (Phase 19 X3, D-069) as `devid setup --gui` unpacks it: a tar of the
+# Packs the desktop app for Linux (Phase 19 X3, D-069), in release.yml and in CI (linux-app-e2e), as
+# `devid setup --gui` and self-update unpack it: a tar of the
 # folder `Devid`, with the binary and an icon per size. The menu entry is not in it, since it names the
 # user's own home folder: setup writes it (crates/daemon/src/platform/linux/app.rs).
 # Building needs libwebkit2gtk-4.1-dev; on Ubuntu 24.04 the binary also runs on newer systems.

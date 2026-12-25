@@ -113,7 +113,7 @@ enum Command {
         #[arg(long)]
         no_sudo: bool,
         /// Also install the Devid desktop app (macOS: ~/Applications; Windows: your programs and the
-        /// Start menu). An installed one is always updated
+        /// Start menu; Linux: the application menu). An installed one is always updated
         #[arg(long)]
         gui: bool,
     },

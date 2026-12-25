@@ -2,7 +2,7 @@
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
 > Verified against: 2026-12-24 (Devid 0.25.0 and 0.25.1, main f34598d; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066; X1 on the owner's VMs)
-> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, passed its checks on the Ubuntu VM on Wayland and X11 and in CI, and is merged ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). X3, install and uninstall, passed on the same VM ([record](../implementation-timeline/gui/2026-12-24-linux-install.md)); X4, the release build, is next. The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, passed its checks on the Ubuntu VM on Wayland and X11 and in CI, and is merged ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). X3, install and uninstall, passed on the same VM ([record](../implementation-timeline/gui/2026-12-24-linux-install.md)). X4, the release build, is written ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)); X5, the guide, an rc and the release, is next. The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
@@ -199,18 +199,26 @@ The slow one is the VM's virtual GPU, not the portal. GNOME's portal is a GTK 4 
 
 - **Whether a real graphics card draws the page right.** Only the owner's own Linux machine can show it. If it does not, the app should tell WebKit to paint on the CPU.
 - **How fast GNOME's folder dialog opens** with a real graphics card.
-- **Ubuntu 26.04:** only its package lists were read. X4's smoke test should start the app there too.
+- **Ubuntu 26.04's desktop:** X4's test starts the app there on a virtual screen, without GNOME. Its portal, its notifications and its terminal, Ptyxis, are still to be seen.
 
 ## X3: install and uninstall
 
 What the owner's plan left open is Claude's choice here, by the pattern of macOS and Windows.
 
 - **Where setup gets the app:** from this devid's own release, `devid-v<version>`, checked against that release's `checksums.txt`, as on macOS and Windows. The asset is `Devid-linux-x86_64.tar.gz`: a tar, since unpacking a zip on Linux takes a package of its own.
-- **Before X4 publishes it:** `checksums.txt` says whether the release has the app. Without an entry, `devid setup --gui` ends with "devid <version> has no desktop app for Linux; the CLI and the TUI do the same work", and downloads nothing. So a release made between X3 and X4 promises nothing, and X4 has no switch in the code to flip. Until X4, the help text of `--gui` names only macOS and Windows, and a dry run on Linux says "if this release has it for Linux", since it does not look.
+- **Before X4 publishes it:** `checksums.txt` says whether the release has the app. Without an entry, `devid setup --gui` ends with "devid <version> has no desktop app for Linux; the CLI and the TUI do the same work", and downloads nothing. So a release made between X3 and X4 promises nothing, and X4 had no switch in the code to flip.
 - **Where it goes:** the app in `~/.devid/app`, swapped whole on an update; the menu entry in `~/.local/share/applications/dev.devid.app.desktop`; the icon in six sizes in `~/.local/share/icons/hicolor`. No root step.
 - **A missing WebKitGTK** does not stop the install. Setup names the package, `sudo apt install libwebkit2gtk-4.1-0` or `sudo pacman -Syu webkit2gtk-4.1`, and does not install it; `devid doctor` repeats it until it is there. After that one command the app opens, with no second `devid setup`.
 - **Uninstall** quits the app, waits for WebKit's own processes, and removes the app, its entry, its icons and what its page kept (`~/.local/share/dev.devid.app`). Setup writes down which folders it had to make, and uninstall removes only those, and only when they are empty.
 - **At login:** `devid login-item` refuses on Linux and is not in the help there; `devid status` and the TUI say nothing about the app at login.
+
+## X4: the release build
+
+- **The app has a job of its own in `release.yml`,** `build-linux-app` on `ubuntu-24.04`. `build-linux` checks devid on a system without WebKitGTK, and stays one. It keeps no cache: a cold build takes two minutes, and every cache pushes others out of the 10 GB that GitHub keeps for the repository.
+- **What ships is what is tested:** `linux-app-e2e` takes the static devid and the packed app from their jobs and runs `scripts/linux-app-e2e.sh` with them on Ubuntu 24.04 and 26.04. It installs only `libwebkit2gtk-4.1-0`, the package that setup names. Nothing is published unless both pass.
+- **"It starts" means that the page is up:** the app prints its page's title once the page is in the window, as the Windows test reads it. The job also keeps pictures of the virtual screen.
+- **Self-update needed no new code:** the new devid's own `setup` updates an installed app, on Linux through X3's code. The test runs a real `devid self-update` while the app is open. Opening the app again must then end the old copy and leave one new one.
+- **Every pull request** runs the same test, on 26.04 too (`linux-app-e2e-26`).
 
 ## Milestones
 
@@ -219,7 +227,7 @@ What the owner's plan left open is Claude's choice here, by the pattern of macOS
 | X1 | **Spike** on the owner's Ubuntu, Arch KDE Plasma and CachyOS VMs on the old Intel Mac (never the M1, D-013) | the answers to "X1: what the spike must answer" are in this doc, and D-069 is confirmed or changed to match them (done 2026-12-24, see "X1 results") |
 | X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them (passed on devid#246, merged 2026-12-24); the app's checks pass on the Ubuntu VM (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-app.md)) |
 | X3 | **Install and uninstall:** `devid setup --gui` on Linux, the `.desktop` file and icon, the missing-package messages, `devid uninstall` | an end-to-end test on a runner (`linux-app-e2e`); uninstall leaves the VM as it was (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-install.md)) |
-| X4 | **Release build:** the app in the Linux release job (`scripts/bundle-app-linux.sh` on `ubuntu-24.04`; the archive in `checksums.txt`, the assets and the release notes), a start-up smoke test, on 26.04 too, and self-update. With it, the help text of `--gui` names Linux, and the dry run drops "if this release has it for Linux" | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run) |
+| X4 | **Release build:** the app in the Linux release job (`scripts/bundle-app-linux.sh` on `ubuntu-24.04`; the archive in `checksums.txt`, the assets and the release notes), a start-up smoke test, on 26.04 too, and self-update. With it, the help text of `--gui` names Linux, and the dry run drops "if this release has it for Linux" | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run); written 2026-12-25 ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)), the dry run is still to come |
 | X5 | **Docs and release:** the guide's Linux page and README in English and Indonesian | released after an rc on the three VMs and the owner's try of the app |
 
 ## Not in this phase
