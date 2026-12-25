@@ -33,13 +33,14 @@ finish() {
 trap finish EXIT
 
 # Every file and folder of the home folder, with the content of all but large files. Left out: the
-# toolchain and the checkout, which the test does not touch, the cache, which every program shares, and
-# the browsers' certificate databases, whose certificates linux-e2e.sh compares. What this user cannot
-# read does not end the test: find then exits with 1, and names it in snapshot.log.
+# toolchain and the checkout, which the test does not touch, GitHub's runner, which writes and removes
+# its logs meanwhile, the cache, which every program shares, and the browsers' certificate databases,
+# whose certificates linux-e2e.sh compares. A file that is gone or closed to this user does not end the
+# test: find then exits with 1, and snapshot.log names the file.
 snapshot() {
   (
     cd "$HOME"
-    skip=(-path ./work -o -path ./.cargo -o -path ./.rustup -o -path ./.cache -o -path ./.pki -o -name cert9.db -o -name key4.db)
+    skip=(-path ./work -o -path ./actions-runner -o -path ./.cargo -o -path ./.rustup -o -path ./.cache -o -path ./.pki -o -name cert9.db -o -name key4.db)
     find . -xdev \( "${skip[@]}" \) -prune -o -printf '%y %m %p %l\n' || true
     find . -xdev \( "${skip[@]}" \) -prune -o -type f -size -1024k -exec sha256sum {} + || true
   ) 2>>"$T/snapshot.log" | sort
