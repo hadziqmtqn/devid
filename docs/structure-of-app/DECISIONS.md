@@ -1614,7 +1614,7 @@ See ARCHITECTURE, "PHP runtime".
   - **Memory:** 180 to 274 MB with the window open (82 to 115 MB on macOS), nothing with it closed. The app stays opt-in.
   - **The glib alert** is fixed since Tauri 2.13 (devid#198).
 - **How setup gets it (X3, 2026-12-24; Claude's choice by the macOS and Windows pattern):** from this devid's own release, checked against its `checksums.txt`, which also says whether the release has the app for Linux. Before X4 publishes it, `devid setup --gui` says that there is none and downloads nothing, so no release promises an app that is not there (`phase-19.md`, "X3").
-- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) and X3 (install and uninstall) are merged, and X4 (the release build) is written. The first release with the app is X5's.
+- **Status:** accepted on 2026-12-20 as a direction, confirmed by X1 on 2026-12-24. X2 (the app's Linux side) and X3 (install and uninstall) are merged, and X4 (the release build) passed CI and a `release.yml` dry run on 2026-12-25 (devid#249). The first release with the app is X5's.
 
 ## D-070: the repositories are mirrored to GitLab (accepted 2026-12-23)
 
