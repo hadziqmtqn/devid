@@ -39,9 +39,10 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 - Phase 17 (accepted 2026-11-30 as a direction, done in 0.25.0): Windows 11 x64. The daemon, the CLI, the TUI and the desktop app, with PHP through php-cgi in a pool the daemon runs, since Windows has no php-fpm (D-066).
 - Phase 18 (accepted 2026-12-01, done in 0.24.0): an MCP server for AI agents. `devid mcp` runs over stdio while an agent uses it, read-only unless the user allows changes; `devid mcp add` and the app's AI Agents page add it to Claude Code and Codex (D-067).
 - Phase 19 (accepted 2026-12-20 as a direction, confirmed by its spike on 2026-12-24): the desktop app on Linux, Ubuntu and the Arch-based distributions on x86_64, so every system Devid supports has the app. A window from the application menu whose closing stops nothing, without a tray icon in the first release (D-069).
+- Phase 20 (accepted 2026-12-26 as a direction, planned as 0.27.0): MariaDB as a fourth database engine next to MySQL, on macOS, Linux and Windows at once, with the macOS build made from source (D-071).
 
 **Non-goals:**
-- Databases beyond MySQL, PostgreSQL and MongoDB (Redis or Valkey, MariaDB, Elasticsearch), databases started on demand, and upgrades or imports across series other than dump and restore (D-061). The owner still uses DBngin, next to Devid's servers.
+- Databases beyond MySQL, PostgreSQL and MongoDB (Redis or Valkey, Elasticsearch; MariaDB comes in Phase 20, D-071), databases started on demand, and upgrades or imports across series other than dump and restore (D-061). The owner still uses DBngin, next to Devid's servers.
 - Per-site web server choice.
 - Arbitrary extra PHP extensions in v1 (see D-008).
 - In v1: mail catcher, dump viewer, log viewer, share/tunnel (deferred, D-011). Share/tunnel is scheduled for Phase 8 (D-037), the mail catcher for Phase 9 (D-049).
@@ -69,6 +70,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 | 17 | Windows 11 x64: the daemon, the CLI, the TUI and the desktop app (D-066); plan in `docs/roadmap/phase-17.md` | done 2026-12-24: W1 on the runners 2026-12-01 and on the owner's Windows 11 VM 2026-12-13, W3 2026-12-11, W2 and W4 2026-12-19, W5, the app, 2026-12-23 with the owner's try of it, and 0.25.0 released after rc.1 to rc.4 on a Windows Server 2025 VPS (W6) |
 | 18 | An MCP server for AI agents: `devid mcp` over stdio, `devid mcp add`, and the app's AI Agents page (D-067); plan in `docs/roadmap/phase-18.md` | done 2026-12-01: M1 to M5 on 2026-12-01, and 0.24.0 after rc.1 on the owner's M1 (with their own Claude Code and their try of the app) and the Ubuntu and Arch VMs (M6) |
 | 19 | The desktop app on Linux: Ubuntu and the Arch-based distributions, x86_64 (D-069); plan in `docs/roadmap/phase-19.md` | under way: X1, the spike on the owner's Ubuntu, Arch and CachyOS VMs, done 2026-12-24; X2, the app's Linux sides, merged the same day (devid#246); X3, `devid setup --gui` and uninstall, merged 2026-12-25 (devid#248); X4, the release build, merged the same day after a dry run (devid#249); X5, the guide and the release, is under way: 0.26.0-rc.1 passed on the three VMs on 2026-12-25, and 0.26.0 is next |
+| 20 | MariaDB as a fourth database engine (D-071); plan in `docs/roadmap/phase-20.md` | accepted 2026-12-26 as a direction, planned as 0.27.0 on macOS, Linux and Windows at once; K1, a spike of the builds and the server's behavior, comes first |
 
 ## Open risks (Phase 1 must prove)
 
