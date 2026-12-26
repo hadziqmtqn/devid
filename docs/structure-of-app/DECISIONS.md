@@ -1,7 +1,7 @@
 # Decisions
 
 > Scope: decisions that constrain Devid's design
-> Verified against: 2026-11-25
+> Verified against: 2026-12-26
 > Status: current
 
 Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx`.
@@ -45,6 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
+| D-071 | 2026-12-26 | accepted 2026-12-26 as a direction (Phase 20; extends D-058 and D-061) | MariaDB as a fourth database engine next to MySQL: the LTS series 11.8 and 12.3, the official Linux and Windows builds mirrored and macOS built from source, since MariaDB publishes no macOS build; its own server, port, data and accounts, off until started |
 | D-070 | 2026-12-23 | accepted 2026-12-23 (builds on D-043) | Devid's three repositories are copied to GitLab by one GitHub Actions workflow in `devid`: every branch and tag, not releases, issues or pull requests; GitHub stays the source |
 | D-069 | 2026-12-20 | accepted 2026-12-20 as a direction (Phase 19; supersedes D-059's "the Linux desktop app comes only on request", continues D-057's "the app on Linux after them"); confirmed by X1 on 2026-12-24, without a tray icon in the first release | The desktop app comes to Linux (Ubuntu and the Arch-based distributions, x86_64) after Phase 17, so every system Devid supports has it; the same Tauri app on the distribution's WebKitGTK, opt-in through `devid setup --gui` as on macOS; on Linux a normal window from the application menu, whose closing ends the app but never the daemon, its sites or databases, with a tray icon only as an optional extra; notifications, the folder dialog, the terminal and the file manager get Linux sides; a spike on the owner's VMs settles the details first |
 | D-068 | 2026-12-19 | accepted 2026-12-19 (Phase 17; supersedes D-066's logon task) | On Windows the daemon runs in the background, in session 0: a Task Scheduler task with an S4U logon (the user's identity, no password stored) at boot, registered in setup's UAC step since only the user's own elevated token may (amended 2026-12-19; a standard account keeps the logon task in its session); a small Windows service as LocalService, from a copy under Program Files, signals the daemon at preshutdown so the databases stop cleanly; setup grants the user "Log on as a batch job" in its UAC step; when Task Scheduler does not run the task, setup starts the daemon without it (amended 2026-12-24) |
@@ -1632,3 +1633,27 @@ See ARCHITECTURE, "PHP runtime".
   - A workflow in each repository: each push would arrive at once, for three copies of the file and of the secret.
   - A personal access token: it opens the whole GitLab account. A project access token needs Premium on GitLab.com.
   - A mirroring action from the Marketplace: it would hold the key, for a few lines of git.
+
+## D-071: MariaDB as a fourth database engine (accepted 2026-12-26 as a direction, Phase 20)
+
+- **Context:**
+  - D-061 gave Devid MySQL, PostgreSQL and MongoDB, and left MariaDB out.
+  - On 2026-12-26 a MariaDB developer asked the owner on social media whether Devid has MariaDB. The owner: "jadi ada baiknya disediakan".
+  - MariaDB publishes Linux x86_64 and Windows x64 archives with SHA-256s, and none for macOS. Homebrew builds it for Apple silicon, not for Intel.
+  - Oracle stopped building MySQL for Intel Macs (D-058), so Devid has no MySQL-compatible server there that still gets fixes.
+- **Decision:**
+  - **A fourth engine,** `mariadb`, next to MySQL and not instead of it: a server, a port, a data folder and accounts of its own, under D-061's rules (127.0.0.1 only, off until started, kept by `uninstall --purge`). Both can run at once.
+  - **Series:** the LTS series 11.8 (the default) and 12.3. No rolling releases.
+  - **Builds,** in D-058's release track: the official Linux and Windows archives mirrored and trimmed; macOS on Apple silicon and Intel built from the official source, as PostgreSQL is. Official macOS archives would replace that build if MariaDB ever publishes them.
+  - **Terminal commands:** `mariadb` and `mariadb-dump`. `mysql` and `mysqldump` stay MySQL's.
+  - **`.env` lines** say `DB_CONNECTION=mariadb`, and `devid new` offers MariaDB for Laravel, Symfony and WordPress without changing its defaults.
+  - **One release for every system.** MariaDB comes to macOS, Linux and Windows together, planned as 0.27.0. Devid's own macOS build does not wait for MariaDB's plans.
+  - **The app** shows it as a fourth tab on the Databases page. A second sidebar, as on the Logs page, is the alternative if the tabs prove too crowded.
+  - **A spike first** (K1). If MariaDB cannot be built reliably for Apple silicon, the phase stops before any Devid code. If only Intel fails, MariaDB ships without it.
+- **Costs:** a large C++ build for each series on both Mac runners, fixes for macOS that arrive only when we build them, and larger database releases. No RAM until it is started.
+- **Not chosen:**
+  - **MariaDB instead of MySQL:** the two differ, and existing sites, data and `.env` files use MySQL.
+  - **Linux and Windows only:** macOS is Devid's first platform and the owner's own.
+  - **Third-party macOS builds,** or Homebrew's bottles: D-058's reason and D-001.
+- **Plan:** `docs/roadmap/phase-20.md`, milestones K1 to K5, with the owner's answers of 2026-12-26.
+- **Status:** accepted on 2026-12-26 as a direction; K1 confirms or changes the details. Nothing is built yet.
