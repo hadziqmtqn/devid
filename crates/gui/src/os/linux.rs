@@ -54,8 +54,14 @@ const TERMINAL_FAILS_WITHIN: Duration = Duration::from_millis(500);
 /// the program it opened.
 const OPEN_FAILS_WITHIN: Duration = Duration::from_secs(5);
 
-/// Something only the main thread may do, from any thread. None when the app is already ending.
+/// Something only the main thread may do, from any thread. None without GTK, as in the tests: no main
+/// loop runs there, and what GLib leaves for one would be waited for without end. `gtk::init` makes the
+/// main thread the owner of GLib's main context for good, so in the app its loop always runs this. Once
+/// that loop has ended, the wait lasts until the process is gone, a moment later.
 fn on_main<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if !gtk::is_initialized() {
+        return None;
+    }
     let (tx, rx) = mpsc::channel();
     glib::MainContext::default().invoke(move || {
         let _ = tx.send(what());
@@ -71,7 +77,7 @@ fn click_token() -> Option<String> {
         fn gdk_x11_display_get_user_time(display: *mut gtk::gdk::ffi::GdkDisplay) -> u32;
     }
     on_main(|| {
-        let display = gtk::is_initialized().then(gtk::gdk::Display::default)??;
+        let display = gtk::gdk::Display::default()?;
         match display.type_().name() {
             "GdkWaylandDisplay" => {
                 // GIO insists on a program here. GTK does not read it.
@@ -386,6 +392,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// CI, 2026-12-26: two tests started a program at the same moment. One had GLib's main context, so
+    /// GLib left the other's question for a main loop, and that test waited until the job was stopped.
+    #[test]
+    fn without_gtk_nothing_waits_for_a_main_loop() {
+        let context = glib::MainContext::default();
+        let _taken = context.acquire().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send((click_token(), on_main(|| ()))));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok((None, None)));
     }
 
     #[test]
