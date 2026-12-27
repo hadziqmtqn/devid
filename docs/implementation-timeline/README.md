@@ -8,7 +8,7 @@
 | [daemon](daemon/README.md) | daemon process, socket protocol, config, CLI client |
 | [tui](tui/README.md) | the terminal UI (Phase 4) |
 | [extensions](extensions/README.md) | the PHP extension catalog (Phase 6) |
-| [gui](gui/README.md) | the desktop app (Phase 7) |
+| [gui](gui/README.md) | the desktop app (Phase 7), and on Linux (Phase 19) |
 | [linux](linux/README.md) | Devid on Linux: Ubuntu (Phase 12) and Arch (Phase 13) |
 | [databases](databases/README.md) | MySQL, PostgreSQL and MongoDB run by Devid (Phase 14) |
 | [new-project](new-project/README.md) | `devid new`: projects made with each framework's own tool (Phase 15) |

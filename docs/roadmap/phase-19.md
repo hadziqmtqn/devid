@@ -1,8 +1,8 @@
 # Phase 19 Plan: The desktop app on Linux
 
 > Scope: Devid's desktop app on Linux (Ubuntu 24.04 and 26.04, and the Arch-based distributions, on x86_64), next to the CLI and the TUI that Linux has had since 0.19.0 and 0.20.0 (D-069)
-> Verified against: 2026-12-24 (Devid 0.25.0 and 0.25.1, main f34598d; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066; X1 on the owner's VMs)
-> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, passed its checks on the Ubuntu VM on Wayland and X11 and in CI, and is merged ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). X3, install and uninstall, passed on the same VM ([record](../implementation-timeline/gui/2026-12-24-linux-install.md)). X4, the release build, passed CI and a `release.yml` dry run and is merged ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)). X5, the guide, 0.26.0-rc.1 and the release, is under way ("X5"): rc.1 passed on the three VMs on 2026-12-25 and the owner tried the app, so 0.26.0 is next; its self-update and the uninstall are checked there after the release. The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
+> Verified against: 2026-12-24 (Devid 0.25.0 and 0.25.1, main f34598d; `crates/gui`, CI's `gui` job, `platform/linux.rs`, `install.rs`, D-057, D-059 and D-066; X1 on the owner's VMs; 0.26.0-rc.1 on the same VMs on 2026-12-25, and the released 0.26.0, release run 51869178440 at main ee597b7, on 2026-12-26 and 2026-12-27)
+> Status: accepted 2026-12-20 as a direction (D-069). X1, the spike, done on 2026-12-24 on the owner's Ubuntu, Arch and CachyOS VMs; it confirms D-069 and leaves the tray icon out of the first Linux release ("X1 results"). X2, the app's Linux side, passed its checks on the Ubuntu VM on Wayland and X11 and in CI, and is merged ([record](../implementation-timeline/gui/2026-12-24-linux-app.md)). X3, install and uninstall, passed on the same VM ([record](../implementation-timeline/gui/2026-12-24-linux-install.md)). X4, the release build, passed CI and a `release.yml` dry run and is merged ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)). X5, the guide and the release, done on 2026-12-27 ([record](../implementation-timeline/gui/2026-12-27-linux-0.26.0.md)): rc.1 passed on the three VMs on 2026-12-25 and the owner tried the app, 0.26.0 was released on 2026-12-26 with the guide, and its self-update and uninstall passed on the same VMs ("X5 results"). **Phase 19 is done.** The design under "Proposal" is Claude's, with X1's changes in "What this changes in the plan".
 
 On 2026-12-20 the owner asked whether Windows already had the app. After the answer (not yet, W5) and a table of which system has it, they said every system should have a desktop app to make Devid easier to use, and then "Masukkan ke rencana". This reverses D-059's "the Linux desktop app comes only on request" and carries out what D-057's plan put off: "the CLI and the TUI first; the app on Linux after them".
 
@@ -237,6 +237,36 @@ What the owner's plan left open is Claude's choice here, by the pattern of macOS
 
 **Then 0.26.0:** its version pull request with the README, the release, the guide, and the closing docs.
 
+## X5 results (2026-12-27)
+
+**0.26.0 is out, with the app for Linux.** The owner tagged main ee597b7 (devid#252) on 2026-12-26, and release run 51869178440 passed every job. `devid-v0.26.0` is GitHub's Latest, `devid-latest` carries the same files, and all of them match `checksums.txt`. The guide (devid-site#30) went live the same day in English and Indonesian.
+
+**rc.1 on the three VMs (2026-12-25), and 0.26.0 over it by `devid self-update` with the app open:**
+
+| | Ubuntu 24.04.5, GNOME | Arch, KDE Plasma | CachyOS, KDE Plasma, fish |
+|---|---|---|---|
+| rc.1 with `--gui` | over 0.25.1, whose `devid setup --gui` refuses: 5 s | first install: 35 s | first install: 27 s |
+| WebKitGTK | there | missing; setup and doctor name the package, and the app opens once it is there | as on Arch |
+| Opening and closing, three rounds: requests answered, the site and PostgreSQL each | 164 of 164 | 177 of 177 | 184 of 184 |
+| `devid self-update` to 0.26.0 | 5.2 s | 5.7 s | 2.9 s |
+| Requests meanwhile, the site and PostgreSQL each | 149 of 151 | 164 of 166 | 162 of 164 |
+| `devid uninstall --purge --delete-databases` | 4.4 s | 6.8 s | 3.4 s |
+
+- **The rest of the list passed with rc.1:** the menu entry with its icon, one copy, a notification whose click opens the Mail page, the desktop's folder dialog, the file manager with the folder selected, and a site in the browser over HTTPS without a warning. "Open folder in terminal" opened GNOME Terminal and Konsole. The Arch VM has no terminal, and there the message names `sudo pacman -S --needed konsole`.
+- **The update:** the CLI, the daemon and the app's file are 0.26.0's, and the open window stays rc.1 until it is closed, as meant. Two requests each failed, most likely while the daemon restarted. Opened again from the menu, the app runs the new file, and `devid doctor` says "all good".
+- **devid#251 in the built app:** the lower left corner of a card is square in rc.1 and round in 0.26.0, on all three.
+- **The uninstall,** with the app open, left no process, file, unit or firewall rule of Devid's. On Arch it turned systemd-resolved off again and put NetworkManager's `/etc/resolv.conf` back.
+- **The VMs are as they were,** after the packages and test files that the checks had added were taken away by hand. What still differs is the systems' own: Java's certificate store and `/etc/.updated` on Arch and CachyOS, the Snap Store's automatic update and two CUPS files on Ubuntu, caches and the browsers' profiles; and one line of a test page in CachyOS's clipboard history. On CachyOS a Laravel project that the tests did not make was left for the owner to decide on.
+
+**Not checked:** `sudo pacman -Syu webkit2gtk-4.1` itself, since it upgrades the owner's whole VM. The package came from Arch's archive, in the version of the VM's own lists.
+
+**Found, and not fixed in 0.26.0:**
+
+- **"Devid is not running" can stay in an open window** after the daemon restarts, as after a self-update from a terminal. On Ubuntu it stayed for 43 s and more, until another page was opened. On Arch it was there 3 s after the update and gone once another page was opened; on CachyOS it did not show. The page asks every 2 s. When a request falls in the restart it shows the error, and the next answer does not draw the page again if its data is what it was before (`refresh()` in `ui/app.js`). For the same reason the note that the window is still the old version does not show. macOS and Windows use the same page, and it is older than 0.26.
+- **That note has it backwards for an rc:** on Arch, rc.1's window asked for an update of 0.26.0's daemon, since the page cannot read "0-rc" as a number. Only users of an rc can meet it.
+- **`devid link` returns about 60 ms before nginx has the new site,** so a request right after it can fail on TLS (seen with 0.25.1).
+- **`devid doctor` names Homebrew on Linux** in its advice for `php` on PATH.
+
 ## Milestones
 
 | # | Milestone | Done when |
@@ -244,8 +274,8 @@ What the owner's plan left open is Claude's choice here, by the pattern of macOS
 | X1 | **Spike** on the owner's Ubuntu, Arch KDE Plasma and CachyOS VMs on the old Intel Mac (never the M1, D-013) | the answers to "X1: what the spike must answer" are in this doc, and D-069 is confirmed or changed to match them (done 2026-12-24, see "X1 results") |
 | X2 | **The app's Linux sides:** the window that ends on close, notifications, folder dialog, terminal, file manager, wording, and what X1 added to the list; no tray icon and no start at login | CI's `gui` job builds and tests them (passed on devid#246, merged 2026-12-24); the app's checks pass on the Ubuntu VM (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-app.md)) |
 | X3 | **Install and uninstall:** `devid setup --gui` on Linux, the `.desktop` file and icon, the missing-package messages, `devid uninstall` | an end-to-end test on a runner (`linux-app-e2e`); uninstall leaves the VM as it was (done 2026-12-24, [record](../implementation-timeline/gui/2026-12-24-linux-install.md)) |
-| X4 | **Release build:** the app in the Linux release job (`scripts/bundle-app-linux.sh` on `ubuntu-24.04`; the archive in `checksums.txt`, the assets and the release notes), a start-up smoke test, on 26.04 too, and self-update. With it, the help text of `--gui` names Linux, and the dry run drops "if this release has it for Linux" | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run); done 2026-12-25 ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)), but `publish` itself first runs with X5's rc |
-| X5 | **Docs and release:** the guide in English and Indonesian, the README, 0.26.0-rc.1 and 0.26.0 | released after an rc on the three VMs and the owner's try of the app |
+| X4 | **Release build:** the app in the Linux release job (`scripts/bundle-app-linux.sh` on `ubuntu-24.04`; the archive in `checksums.txt`, the assets and the release notes), a start-up smoke test, on 26.04 too, and self-update. With it, the help text of `--gui` names Linux, and the dry run drops "if this release has it for Linux" | a `release.yml` dry run builds and smoke-tests it (owner's OK for the dry run); done 2026-12-25 ([record](../implementation-timeline/gui/2026-12-25-linux-release.md)), and `publish` ran for the first time with X5's rc.1 the same day |
+| X5 | **Docs and release:** the guide in English and Indonesian, the README, 0.26.0-rc.1 and 0.26.0 | released after an rc on the three VMs and the owner's try of the app (done 2026-12-27: 0.26.0 released on 2026-12-26, [record](../implementation-timeline/gui/2026-12-27-linux-0.26.0.md)) |
 
 ## Not in this phase
 
