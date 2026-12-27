@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". No released Devid has MariaDB yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". K5, the guide, 0.27.0-rc.1 and the release, is under way, see "K5". No released Devid has MariaDB yet.
 
 ## Why
 
@@ -262,6 +262,29 @@ So the tabs have room to spare at every size, and nothing here asks for the seco
 - **`devid mcp`,** as a client would use it: start, a database, an account, its `.env` lines, and a WordPress project on MariaDB.
 - **All tests** of the daemon, the CLI and the app, and clippy, also for Linux and Windows (the daemon and the CLI).
 - **Not checked:** the buttons in the app's own window, since these tests may not press them, and the app on Linux and Windows.
+
+## K5: the guide, the rc and the release
+
+**The guide** is a pull request in `devid-site`, in English and Indonesian: MariaDB on the Databases page and on the six other pages that name the engines, how to move a database from MySQL, the landing page's copy of the app, and 0.27 on the roadmap. The site is live, so it is merged with 0.27.0 and not before. The README and CONTRIBUTING change in the 0.27.0 pull request for the same reason: the README's commands install the newest full release.
+
+The guide's commands from MySQL to MariaDB ran on the owner's M1 on 2026-12-27, from MySQL 8.4 to MariaDB 11.8, with a JSON column, a generated column, a view and an emoji.
+
+**0.27.0-rc.1** comes first, as a pre-release: `devid-latest`, `devid self-update` and every install stay on 0.26.0. Its version pull request comes after devid#253, #257 and #258. `release.yml` now runs `scripts/db-e2e.sh` on its Intel Mac too, before anything is published. Until then Devid itself had never run MariaDB on one, only the builds had been tested there (K2). After the publish, `devid-v0.27.0-rc.1` has to hold every file named in its `checksums.txt`, and `devid-latest` has to be as before.
+
+**On the owner's M1 next to DBngin, on one Linux VM and on the Windows VPS,** with a record of the machine before and after:
+
+1. rc.1 goes over the installed 0.26.0 with `DEVID_VERSION=0.27.0-rc.1`. `devid doctor` says "all good", and the databases, accounts and settings from before are still there.
+2. `devid db start mariadb` downloads 11.8 and picks a free port. MySQL runs next to it, and on the M1 DBngin's servers keep their ports and process IDs.
+3. An account with its `.env` lines, a dump and a restore, and `devid new wordpress --db mariadb` answering over HTTPS.
+4. MariaDB comes back after `devid daemon stop` and a start, and on Linux and Windows after a restart of the machine. On Windows its log must show a clean stop before the restart.
+5. In the app: the four tabs at the smallest window and at the default one, an account from the page, and Open in Terminal. This is the first look at the real page on Linux and Windows.
+6. `devid mcp`'s database tools with `mariadb`, on the M1.
+7. The owner's own try of the app.
+8. `devid self-update` from rc.1 to 0.27.0 once that is out. On the VM, `devid uninstall --purge` then keeps the data, and with `--delete-databases` leaves the machine as in the first record.
+
+**Not covered by these machines:** macOS 12 to 14, Intel Macs by hand, and Windows 11 itself, since the VPS is Windows Server 2025. The guide says that MariaDB has only been tried on macOS 15 and newer.
+
+**Then 0.27.0:** its version pull request with the README and CONTRIBUTING, the release, the guide, and the closing docs.
 
 ## Milestones
 
