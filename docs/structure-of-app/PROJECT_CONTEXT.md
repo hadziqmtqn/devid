@@ -42,7 +42,7 @@ The driver is the owner's hardware. Until 2026-11-20 it was an Intel Mac (i5-821
 - Phase 20 (accepted 2026-12-26, planned as 0.27.0; K1, the spike, and K2, the builds, are done, `db-latest` has MariaDB since 2026-12-27, and K3, the daemon, the CLI and the TUI, and K4, the app, `devid new` and `devid mcp`, were built the same day): MariaDB as a fourth database engine next to MySQL, on macOS, Linux and Windows at once, with the macOS build made from source (D-071).
 
 **Non-goals:**
-- Databases beyond MySQL, PostgreSQL and MongoDB (Redis or Valkey, Elasticsearch; MariaDB comes in Phase 20, D-071), databases started on demand, and upgrades or imports across series other than dump and restore (D-061). The owner still uses DBngin, next to Devid's servers.
+- Databases beyond MySQL, MariaDB (D-071), PostgreSQL and MongoDB (Redis or Valkey, Elasticsearch), databases started on demand, and upgrades or imports across series other than dump and restore (D-061). The owner still uses DBngin, next to Devid's servers.
 - Per-site web server choice.
 - Arbitrary extra PHP extensions in v1 (see D-008).
 - In v1: mail catcher, dump viewer, log viewer, share/tunnel (deferred, D-011). Share/tunnel is scheduled for Phase 8 (D-037), the mail catcher for Phase 9 (D-049).
