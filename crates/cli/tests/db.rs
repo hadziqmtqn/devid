@@ -1,7 +1,7 @@
 //! Phase 14 D2 (D-061): Devid installs a database from its database release, sets up the data,
 //! runs the server with the daemon and gives Devid its own account. Fake servers (a shell script
 //! and perl, which listen on the port and make the socket as the real ones do) stand in for MySQL,
-//! PostgreSQL and MongoDB; the real ones ran through the same steps in D1's spike (spike/db/). On
+//! MariaDB, PostgreSQL and MongoDB; the real ones run in scripts/db-e2e.sh and windows-e2e.ps1. On
 //! Windows the stand-in program plays them, and each server stops through its own tool (D-066).
 
 mod common;
@@ -39,10 +39,12 @@ fn program(bin: &Path, name: &str) {
 fn unix_program(name: &str) -> String {
     match name {
         "mysqld" => mysqld(),
+        "mariadbd" => mariadbd(),
         "postgres" => postgres(),
         "mongod" => mongod(),
         "initdb" => initdb(),
         "mysql" => client("mysql", "root"),
+        "mariadb" => client("mariadb", "root"),
         "psql" => client("psql", "postgres"),
         "mongosh" => client("mongosh", "root"),
         // Only Windows stops a database with its own tool (D-066).
@@ -50,8 +52,8 @@ fn unix_program(name: &str) -> String {
     }
 }
 
-/// Listens on its port and makes its socket like a database, writes its pid file, and on SIGTERM
-/// or SIGINT removes the socket and exits: perl <port> <socket or ""> <pid file or ""> <state or "">.
+/// Listens on its port and makes its socket like a database, writes its pid file, greets each
+/// connection as MySQL and MariaDB do, and on SIGTERM or SIGINT removes the socket and exits: perl <port> <socket or ""> <pid file or ""> <state or "">.
 /// A state goes on the pid file's eighth line, as PostgreSQL's postmaster.pid has it.
 #[cfg(unix)]
 const SERVE: &str = r#"exec perl -MIO::Socket::INET -e '
@@ -61,7 +63,8 @@ my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, List
 if ($pidfile) { open(my $p, ">", $pidfile) or die; print $p "$$\n"; print $p "\n" x 6, "$state\n" if $state; close $p; }
 if ($sock) { open(my $f, ">", $sock) or die; close $f; }
 $SIG{TERM} = $SIG{INT} = sub { unlink $sock if $sock; exit 0 };
-while (1) { my $c = $s->accept; close $c if $c; }
+$SIG{PIPE} = "IGNORE";
+while (1) { my $c = $s->accept or next; print $c "S"; close $c; }
 ' "$port" "$sock" "$pidfile" "$state""#;
 
 /// A fake server or client: `body` sets `port`, `sock`, `pidfile` and `state` from the arguments (or
@@ -84,6 +87,27 @@ fn mysqld() -> String {
                --pid-file=*) pidfile=\"${{a#--pid-file=}}\" ;;\n\
              esac; done\n\
              if [ -n \"$init\" ]; then mkdir -p \"$data/mysql\"; exit 0; fi\n{SERVE}"
+        ),
+    )
+}
+
+/// `--bootstrap` reads SQL from stdin, into data and temporary folders that must be there; a start
+/// also needs its certificate (D-071).
+#[cfg(unix)]
+fn mariadbd() -> String {
+    logged(
+        "mariadbd",
+        &format!(
+            "for a in \"$@\"; do case \"$a\" in\n\
+               --bootstrap) init=1 ;;\n\
+               --datadir=*) data=\"${{a#--datadir=}}\"; [ -d \"$data\" ] || exit 7 ;;\n\
+               --tmpdir=*) [ -d \"${{a#--tmpdir=}}\" ] || exit 8 ;;\n\
+               --ssl-cert=*|--ssl-key=*) [ -f \"${{a#--ssl-*=}}\" ] || exit 9 ;;\n\
+               --port=*) port=\"${{a#--port=}}\" ;;\n\
+               --socket=*) sock=\"${{a#--socket=}}\" ;;\n\
+               --pid-file=*) pidfile=\"${{a#--pid-file=}}\" ;;\n\
+             esac; done\n\
+             if [ -n \"$init\" ]; then cat >> \"$DEVID_HOME/db-calls.log\"; mkdir \"$data/mysql\"; exit; fi\n{SERVE}"
         ),
     )
 }
@@ -130,11 +154,22 @@ if [ -n "$file" ]; then sql=$(cat "$file"); else sql=$(cat); fi
 printf '%s\n' "$sql" >> "$DEVID_HOME/db-calls.log"
 users="$DEVID_HOME/db-users-@NAME@"
 [ -f "$users" ] || echo @MAIN@ > "$users"
+# There while an account may make databases of its own (D-065).
+prefix="$DEVID_HOME/db-prefix-@NAME@"
+case "$sql" in
+  *REVOKE*) rm -f "$prefix" ;;
+  *'\_%`.* TO'*) : > "$prefix" ;;
+esac
 case "$sql" in
   *"User NOT IN"*|*"FROM pg_roles"*|*"system.users.find("*) cat "$users" ;;
   *"SELECT Host FROM mysql.user"*)
     n=${sql#*User = \'}; n=${n%%\'*}
-    if grep -qx "$n" "$users"; then if [ "$n" = root ]; then echo localhost; else echo %; fi; fi ;;
+    if grep -qx "$n" "$users"; then case "$n-@NAME@" in
+      root-mariadb) printf '%s\n' localhost 127.0.0.1 ::1 ;;
+      root-*) echo localhost ;;
+      *) echo % ;;
+    esac; fi ;;
+  *"SELECT Host FROM mysql.db"*) if [ -f "$prefix" ]; then echo %; fi ;;
   *"WHERE datallowconn"*) echo postgres ;;
 esac
 printf '%s\n' "$sql" | sed -n "s/.*CREATE USER '\([a-z0-9_]*\)'.*/\1/p; s/.*CREATE ROLE \([a-z0-9_]*\) .*/\1/p; s/.*createUser({user: \"\([a-z0-9_]*\)\".*/\1/p" >> "$users"
@@ -153,12 +188,29 @@ fn initdb() -> String {
     )
 }
 
+const MARIADB_SQL: [&str; 6] = [
+    "mariadb_system_tables",
+    "mariadb_performance_tables",
+    "mariadb_system_tables_data",
+    "fill_help_tables",
+    "maria_add_gis_sp_bootstrap",
+    "mariadb_sys_schema",
+];
+
 /// An archive with the programs `files` in bin/, and its manifest entry for every platform.
 fn asset(root: &Path, rel: &Path, name: &str, version: &str, files: &[&str]) -> Value {
     let stage = root.join(format!("stage-{name}"));
     fs::create_dir_all(stage.join("bin")).unwrap();
     for file in files {
         program(&stage.join("bin"), file);
+    }
+    if name.starts_with("mariadb-") {
+        // What `mariadbd --bootstrap` reads, in this order; the third also names the computer.
+        fs::create_dir_all(stage.join("share")).unwrap();
+        for sql in MARIADB_SQL {
+            let host = if sql.ends_with("_data") { "SELECT @@hostname INTO @current_hostname;\n" } else { "" };
+            fs::write(stage.join("share").join(format!("{sql}.sql")), format!("{host}-- {sql}\n")).unwrap();
+        }
     }
     let archive = format!("{name}-{version}.tar.gz");
     tar_gz(&rel.join(&archive), &stage);
@@ -173,6 +225,7 @@ fn publish(root: &Path, rel: &Path, tag: &str, mysql: &str) {
     let manifest = json!({
         "schema": 1, "tag": tag, "repo": "local/test",
         "mysql": {"8.4": asset(root, rel, "mysql-8.4", mysql, &["mysqld", "mysql", "mysqladmin"])},
+        "mariadb": {"11.8": asset(root, rel, "mariadb-11.8", "11.8.10", &["mariadbd", "mariadb", "mariadb-admin", "mariadb-dump"])},
         "postgresql": {"18": asset(root, rel, "postgresql-18", "18.7", &["postgres", "initdb", "psql", "pg_ctl"])},
         "mongodb": {"8.0": asset(root, rel, "mongodb-8.0", "8.0.38", &["mongod"])},
         "mongosh": asset(root, rel, "mongosh", "2.14.3", &["mongosh"]),
@@ -206,24 +259,26 @@ fn password_in(text: &str) -> String {
 }
 
 /// A home with a database release and each engine's port in config.toml, and the daemon's env.
-fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 3], [(String, String); 2]) {
+fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 4], [(String, String); 2]) {
     let root = temp_root(tag);
     let home = root.join("home");
     let rel = root.join("release");
     fs::create_dir_all(&rel).unwrap();
     fs::create_dir_all(&home).unwrap();
     publish(&root, &rel, "db-test-1", "8.4.13");
-    let ports = [free_tcp_port(), free_tcp_port(), free_tcp_port()];
+    let ports = [free_tcp_port(), free_tcp_port(), free_tcp_port(), free_tcp_port()];
     fs::write(
         home.join("config.toml"),
         format!(
             "{}dns_port = {}\nupdate_check_minutes = 0\n\
-             [databases.mysql]\nport = {}\n[databases.postgresql]\nport = {}\n[databases.mongodb]\nport = {}\n",
+             [databases.mysql]\nport = {}\n[databases.postgresql]\nport = {}\n[databases.mongodb]\nport = {}\n\
+             [databases.mariadb]\nport = {}\n",
             test_ports(),
             free_udp_port(),
             ports[0],
             ports[1],
-            ports[2]
+            ports[2],
+            ports[3]
         ),
     )
     .unwrap();
@@ -353,11 +408,82 @@ fn databases_install_start_stop_and_come_back() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Phase 20 (D-071): MariaDB next to MySQL, each on its own port. It is set up by `--bootstrap`, runs
+/// with a certificate and a temporary folder of its own, and has accounts and clients of its own.
+#[test]
+fn mariadb_runs_next_to_mysql() {
+    let (root, home, [my, _, _, maria], env) = setup("devid-db-maria");
+    let command = |name: &str| home.join(format!("bin/{name}{}", std::env::consts::EXE_SUFFIX));
+    // The clients are links to an installed devid.
+    fs::create_dir_all(home.join("bin")).unwrap();
+    fs::write(command("devid"), "").unwrap();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let daemon = start_daemon_env(&home, &env);
+    let ok = |args: &[&str]| {
+        let o = devid(&home, args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        out(&o)
+    };
+    ok(&["db", "start", "mysql"]);
+    let text = ok(&["db", "start", "mariadb"]);
+    assert!(text.contains(&format!("MariaDB 11.8.10 runs on 127.0.0.1:{maria}")), "{text}");
+    for (engine, port) in [("mysql", my), ("mariadb", maria)] {
+        let d = database(&home, engine);
+        assert_eq!((d["state"].as_str(), d["port"].as_u64()), (Some("running"), Some(port as u64)), "{d}");
+    }
+
+    // The archive's own SQL in its order, one statement per line, and no account for the computer's
+    // name.
+    let log = calls(&home);
+    let sql: String = MARIADB_SQL.iter().map(|name| format!("-- {name}\n")).collect();
+    assert!(log.contains(&format!("CREATE DATABASE mysql;\nUSE mysql;\nSET @auth_root_socket=NULL;\n{sql}")), "{log}");
+    assert!(!log.contains("@current_hostname"), "{log}");
+    assert!(log.contains("CREATE USER IF NOT EXISTS 'devid'@'localhost'"), "{log}");
+    let runs: Vec<&str> = log.lines().filter(|l| l.starts_with("mariadbd ") && l.contains("--port=")).collect();
+    assert_eq!(runs.len(), 1, "{log}");
+    for flag in ["--ssl-cert=", "--ssl-key=", "--tmpdir=", "--skip-log-bin", "--performance-schema=OFF"] {
+        assert!(runs[0].contains(flag), "{flag}: {}", runs[0]);
+    }
+    owner_only(&home.join("data/mariadb-11.8/devid-key.pem"));
+    owner_only(&home.join("data/mariadb-11.8/accounts.toml"));
+
+    // Clients under MariaDB's own names; `mysql` stays MySQL's.
+    for client in ["mysql", "mysqldump", "mariadb", "mariadb-dump"] {
+        assert!(command(client).is_file(), "{client}");
+    }
+
+    // Accounts, and Laravel's own driver name for MariaDB.
+    let text = ok(&["db", "user", "add", "mariadb", "my_app", "--create-databases"]);
+    assert!(text.contains(&format!("DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT={maria}\n")), "{text}");
+    assert!(text.contains("my_app may make and drop databases named my_app_…"), "{text}");
+    // MariaDB's REVOKE fails without the grant, so a second `off` sends none.
+    for _ in 0..2 {
+        ok(&["db", "user", "create-databases", "mariadb", "my_app", "off"]);
+    }
+    let revokes = calls(&home).matches(r"REVOKE ALL ON `my\_app\_%`.* FROM 'my_app'@'%';").count();
+    assert_eq!((revokes, calls(&home).contains("REVOKE IF EXISTS")), (1, false));
+    // `root` signs in from three hosts, and gets one password for all of them.
+    ok(&["db", "user", "password", "mariadb", "root", "--password", "root-pass-1"]);
+    let users = ["localhost", "127.0.0.1", "::1"].map(|h| format!("'root'@'{h}' IDENTIFIED BY 'root-pass-1'"));
+    assert!(calls(&home).contains(&format!("ALTER USER {};", users.join(", "))), "{}", calls(&home));
+
+    // Each stops on its own; the data stays, and the clients go with the last series.
+    let (my_pid, maria_pid) = (pid_of(&home, "mysql"), pid_of(&home, "mariadb"));
+    ok(&["db", "stop", "mariadb"]);
+    wait_for("mariadb to stop", || !alive(maria_pid));
+    assert!(alive(my_pid) && database(&home, "mysql")["state"] == "running");
+    assert!(ok(&["db", "remove", "mariadb", "11.8"]).contains("its data stays in"));
+    assert!(home.join("data/mariadb-11.8/mysql").is_dir());
+    assert!(!command("mariadb").exists() && !command("mariadb-dump").exists() && command("mysql").exists());
+    daemon.stop();
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// D3 (D-061): accounts with generated passwords, their `.env` lines, a database of its own, a new
 /// port, and removing a series while its data stays.
 #[test]
 fn accounts_env_port_and_remove() {
-    let (root, home, [my, pg, mongo], env) = setup("devid-db-acc");
+    let (root, home, [my, pg, mongo, _], env) = setup("devid-db-acc");
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let daemon = start_daemon_env(&home, &env);
     let ok = |args: &[&str]| {

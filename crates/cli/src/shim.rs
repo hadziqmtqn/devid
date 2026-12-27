@@ -4,9 +4,9 @@
 //! - `php8.3`, `php8.4`, `php8.5`, `php8.6`: that version, wherever you are (D-053).
 //! - `nginx`, `caddy`, `mailpit`: Devid's own copies, set up to act on Devid's config (D-053).
 //! - `wp`: WP-CLI on the current folder's PHP, once `devid new wordpress` has downloaded it (D-063).
-//! - `mysql`, `mysqldump`, `psql`, `pg_dump`, `pg_restore`, `mongosh`: the clients of the series
-//!   Devid runs, set to reach Devid's server unless told where to go (D-061). Linked only once their
-//!   engine is installed.
+//! - `mysql`, `mysqldump`, `mariadb`, `mariadb-dump`, `psql`, `pg_dump`, `pg_restore`, `mongosh`: the
+//!   clients of the series Devid runs, set to reach Devid's server unless told where to go (D-061).
+//!   Linked only once their engine is installed.
 //!
 //! They work without the daemon, reading config.toml directly, so they stay fast and usable when the
 //! daemon is down.
@@ -189,7 +189,7 @@ fn db_client_command(paths: &Paths, name: &str, args: Vec<OsString>) -> Result<C
         (_, None) => {
             cmd.args(args);
         }
-        (Engine::Mysql, Some(port)) => {
+        (Engine::Mysql | Engine::Mariadb, Some(port)) => {
             // The option-file flags must come first, so Devid's go after them; a defaults file or a
             // login path of the user's own says where to go by itself.
             let lead = args.iter().take_while(|a| a.to_str().is_some_and(|a| a.starts_with("--defaults-"))).count();
@@ -203,7 +203,7 @@ fn db_client_command(paths: &Paths, name: &str, args: Vec<OsString>) -> Result<C
                             cmd.arg("--host=127.0.0.1");
                         }
                         false => {
-                            cmd.args(db::mysql_target(paths, port));
+                            cmd.args(db::mysql_target(paths, engine, port));
                         }
                     }
                 }
@@ -260,7 +260,7 @@ fn installed_bin(bin: PathBuf, engine: Engine, series: &str) -> Result<PathBuf, 
     )
 }
 
-/// Whether the arguments of a MySQL client set one of these options: `--name`, `--name=…`, `-x`
+/// Whether the arguments of a MySQL or MariaDB client set one of these options: `--name`, `--name=…`, `-x`
 /// or `-x…`. A lone `--` ends the options.
 fn mysql_given(words: &[&str], long: &[&str], short: &[char]) -> bool {
     words.iter().take_while(|w| **w != "--").any(|w| match w.strip_prefix("--") {
@@ -320,12 +320,13 @@ mod tests {
         std::fs::remove_dir_all(&paths.home).unwrap();
     }
 
-    /// A Devid home with MySQL 8.4, PostgreSQL 18 and MongoDB 8.0 "installed", and `port` saved for
-    /// each engine (0: never started).
+    /// A Devid home with MySQL 8.4, MariaDB 11.8, PostgreSQL 18 and MongoDB 8.0 "installed", and `port`
+    /// saved for each engine (0: never started).
     fn db_home(tag: &str, port: u16) -> Paths {
         let paths = home(tag);
         for (engine, series, programs) in [
             (Engine::Mysql, "8.4", &["mysqld", "mysql", "mysqldump"][..]),
+            (Engine::Mariadb, "11.8", &["mariadbd", "mariadb", "mariadb-dump"][..]),
             (Engine::Postgresql, "18", &["postgres", "psql", "pg_dump", "pg_restore"][..]),
             (Engine::Mongodb, "8.0", &["mongod"][..]),
         ] {
@@ -338,7 +339,7 @@ mod tests {
         std::fs::create_dir_all(db::mongosh(&paths).parent().unwrap()).unwrap();
         std::fs::write(db::mongosh(&paths), "").unwrap();
         let mut config = Config::load_or_create(&paths.config()).unwrap();
-        for (engine, series) in [("mysql", "8.4"), ("postgresql", "18"), ("mongodb", "8.0")] {
+        for (engine, series) in [("mysql", "8.4"), ("mariadb", "11.8"), ("postgresql", "18"), ("mongodb", "8.0")] {
             config.databases.insert(
                 engine.into(),
                 devid_daemon::config::Database { series: series.into(), port, enabled: port != 0 },
@@ -368,6 +369,11 @@ mod tests {
         assert_eq!(file, ["--defaults-file=/x.cnf", "-e", "SELECT 1"], "the user's option file says where to go");
         let password = argv(&command("mysql", args(&["-p", "--", "-hfoo"]), &paths).unwrap());
         assert_eq!(password[..3], ["--host=127.0.0.1", "--port=3307", "--user=root"], "-p is the password, not -P");
+
+        // MariaDB's clients take the same options, and MySQL's keep their own names.
+        let maria = command("mariadb-dump", args(&["shop"]), &paths).unwrap();
+        assert_eq!(maria.get_program(), db::bin(&paths, Engine::Mariadb, "11.8", "mariadb-dump"));
+        assert_eq!(argv(&maria), ["--host=127.0.0.1", "--port=3307", "--user=root", "shop"]);
         std::fs::remove_dir_all(&paths.home).unwrap();
     }
 

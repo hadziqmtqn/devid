@@ -5,13 +5,15 @@
 # D3: `devid db user` makes accounts that use their own database over TCP with their password, gives
 # one a new password and removes it while its data stays; `devid db port` moves a server. The
 # servers come back after the daemon restarts, and `devid db stop` stops them. No sudo: it runs on a
-# throwaway DEVID_HOME under /tmp, short enough for MySQL's socket path (103 bytes).
+# throwaway DEVID_HOME under /tmp, short enough for MySQL's and MariaDB's socket paths (103 bytes).
+# MariaDB (D-071) runs next to MySQL, and stops cleanly even when the stop comes as it starts.
 #   scripts/db-e2e.sh <path to devid>
 set -euo pipefail
 DEVID="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 DEVID_HOME="$(mktemp -d /tmp/dbe2e.XXXXXX)"
 export DEVID_HOME
 DAEMON=""
+engines="mysql mariadb postgresql mongodb"
 
 fail() {
   echo "FAIL: $*" >&2
@@ -62,6 +64,8 @@ as_user() {
       printf '[client]\nuser=%s\npassword=%s\n' "$3" "$4" >"$DEVID_HOME/as.cnf"
       chmod 600 "$DEVID_HOME/as.cnf"
       "$bin/mysql" --defaults-file="$DEVID_HOME/as.cnf" -h127.0.0.1 -P"$2" -N -D "$5" -e "$6" ;;
+    # Over TCP its client asks for TLS, and checks the server's certificate against the password.
+    mariadb) MYSQL_PWD="$4" "$bin/mariadb" --no-defaults -u"$3" -h127.0.0.1 -P"$2" -N -D "$5" -e "$6" ;;
     postgresql) PGPASSWORD="$4" "$bin/psql" -X -q -A -t -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$2" -U "$3" -d "$5" -c "$6" ;;
     mongodb) "$mongosh" --quiet --norc "mongodb://$3:$4@127.0.0.1:$2/$5?authSource=$5" --eval "$6" ;;
   esac
@@ -82,7 +86,7 @@ count() {
 # The rows the main account sees in <database>.migrations: as <engine> <port> <database>.
 as_main() {
   case "$1" in
-    mysql) "$bin/mysql" --no-defaults -uroot -h127.0.0.1 -P"$2" -N -e "SELECT COUNT(*) FROM $3.migrations" ;;
+    mysql | mariadb) "$bin/$1" --no-defaults -uroot -h127.0.0.1 -P"$2" -N -e "SELECT COUNT(*) FROM $3.migrations" ;;
     postgresql) "$bin/psql" -X -q -A -t -w -h 127.0.0.1 -p "$2" -U postgres -d "$3" -c 'SELECT COUNT(*) FROM migrations' ;;
     mongodb) "$mongosh" --quiet --norc "mongodb://root:$(mongo_root)@127.0.0.1:$2/admin" \
       --eval "print(db.getSiblingDB('$3').migrations.countDocuments())" ;;
@@ -90,7 +94,7 @@ as_main() {
 }
 
 # D-065 (Phase 16 S3): an account that may make databases, as a tenancy package needs, for one
-# per tenant. On MySQL only those named <account>_…; on PostgreSQL any, which it then owns, while
+# per tenant. On MySQL and MariaDB only those named <account>_…; on PostgreSQL any, which it then owns, while
 # another account's database stays out of its reach. `off` takes the right back.
 tenants() {
   local engine="$1" port="$2" tpw
@@ -104,11 +108,11 @@ tenants() {
   as_user "$engine" "$port" tenant "$tpw" tenant "DROP DATABASE tenant_t1" >/dev/null ||
     fail "$engine: tenant cannot drop tenant_t1"
   case "$engine" in
-    mysql)
-      ! as_user mysql "$port" tenant "$tpw" tenant "CREATE DATABASE other" >/dev/null 2>&1 ||
-        fail "mysql: tenant made a database outside tenant_…"
-      ! as_user mysql "$port" tenant "$tpw" tenant "SELECT COUNT(*) FROM shop.migrations" >/dev/null 2>&1 ||
-        fail "mysql: tenant reads shop's database" ;;
+    mysql | mariadb)
+      ! as_user "$engine" "$port" tenant "$tpw" tenant "CREATE DATABASE other" >/dev/null 2>&1 ||
+        fail "$engine: tenant made a database outside tenant_…"
+      ! as_user "$engine" "$port" tenant "$tpw" tenant "SELECT COUNT(*) FROM shop.migrations" >/dev/null 2>&1 ||
+        fail "$engine: tenant reads shop's database" ;;
     postgresql)
       ! as_user postgresql "$port" tenant "$tpw" tenant "DROP DATABASE shop" >/dev/null 2>&1 ||
         fail "postgresql: tenant dropped shop's database" ;;
@@ -117,6 +121,8 @@ tenants() {
     fail "devid db user create-databases $engine tenant off"
   ! as_user "$engine" "$port" tenant "$tpw" tenant "CREATE DATABASE tenant_t2" >/dev/null 2>&1 ||
     fail "$engine: tenant still makes databases after off"
+  # Twice: there is nothing to take back the second time, which MariaDB's REVOKE refuses.
+  "$DEVID" db user create-databases "$engine" tenant off >/dev/null || fail "$engine: a second off"
   "$DEVID" db user remove "$engine" tenant >/dev/null || fail "devid db user remove $engine tenant"
   echo "ok: $engine: an account that may make databases (D-065)"
 }
@@ -167,7 +173,7 @@ update_check_minutes = 0
 EOF
 start_daemon
 
-for engine in mysql postgresql mongodb; do
+for engine in $engines; do
   "$DEVID" db start "$engine" || fail "devid db start $engine"
   [ "$(field "$engine" state)" = running ] || fail "$engine is $(field "$engine" state)"
   port="$(field "$engine" port)"
@@ -189,6 +195,27 @@ for engine in mysql postgresql mongodb; do
       who="$("$bin/mysql" --defaults-file="$DEVID_HOME/devid.cnf" -N -e 'SELECT CURRENT_USER()')" ||
         fail "Devid's own account over the socket"
       [ "$who" = devid@localhost ] || fail "Devid's own account is $who"
+      ;;
+    mariadb)
+      sql() { "$bin/mariadb" --no-defaults -uroot -h127.0.0.1 -P"$port" -N -e "$1" 2>/dev/null | tr -s '\t ' ' '; }
+      [ "$(sql 'SELECT CURRENT_USER()')" = root@localhost ] || fail "MariaDB's root over TCP without a password"
+      settings="$(sql "SELECT @@bind_address, @@log_bin, @@performance_schema, @@tmpdir = '$DEVID_HOME/run/mariadb-$series-tmp'")"
+      [ "$settings" = "127.0.0.1 0 0 1" ] || fail "MariaDB's settings: $settings"
+      # No account for the computer's name, and no `test` database that anyone may use.
+      who="$(sql "SELECT GROUP_CONCAT(User, '@', Host ORDER BY User, Host) FROM mysql.user")"
+      [ "$who" = "devid@localhost,mariadb.sys@localhost,root@127.0.0.1,root@::1,root@localhost" ] ||
+        fail "MariaDB's accounts: $who"
+      [ -z "$(sql "SHOW DATABASES LIKE 'test'")" ] || fail "MariaDB has a test database"
+      users="$("$DEVID" db user list mariadb)"
+      [[ "$users" == *root* && "$users" != *mariadb.sys* ]] || fail "db user list mariadb: $users"
+      who="$(MYSQL_PWD="$(secret "$accounts" devid)" "$bin/mariadb" --no-defaults -udevid \
+        --socket="$DEVID_HOME/run/mariadb.sock" -N -e 'SELECT CURRENT_USER()')" || fail "Devid's own account over the socket"
+      [ "$who" = devid@localhost ] || fail "Devid's own account is $who"
+      # An account with a password goes through TLS, with the certificate Devid made.
+      pw="$("$DEVID" db user add mariadb tls | pw_of)" || fail "devid db user add mariadb tls"
+      [[ "$(as_user mariadb "$port" tls "$pw" tls "SHOW STATUS LIKE 'Ssl_cipher'")" == *TLS_* ]] || fail "MariaDB without TLS"
+      "$DEVID" db user remove mariadb tls >/dev/null || fail "devid db user remove mariadb tls"
+      [ "$port" != "$(field mysql port)" ] && [ "$(field mysql state)" = running ] || fail "MySQL next to MariaDB"
       ;;
     postgresql)
       psql() { "$bin/psql" -X -q -A -t -w -v ON_ERROR_STOP=1 "$@"; }
@@ -228,20 +255,31 @@ echo "ok: PostgreSQL moved from $old to $new"
 
 # The daemon stops its servers, and the ones that are on start again with it.
 ports=""
-for engine in mysql postgresql mongodb; do ports="$ports $(field "$engine" port)"; done
+for engine in $engines; do ports="$ports $(field "$engine" port)"; done
 stop_daemon
 for port in $ports; do
   ! listening "$port" || fail "the server on $port still runs after the daemon stopped"
 done
 start_daemon
-for engine in mysql postgresql mongodb; do
+for engine in $engines; do
   for _ in $(seq 150); do [ "$(field "$engine" state)" = running ] && break; sleep 0.2; done
   [ "$(field "$engine" state)" = running ] || fail "$engine did not start again with the daemon"
 done
-echo "ok: all three started again with the daemon"
+echo "ok: all four started again with the daemon"
+
+# A stop that comes while MariaDB starts: a signal at the wrong moment leaves it running until it is
+# killed 60 s later (K1), so Devid waits until it can take one.
+for _ in 1 2 3 4 5; do
+  "$DEVID" stop mariadb >/dev/null || fail "devid stop mariadb"
+  "$DEVID" start mariadb >/dev/null || fail "devid start mariadb"
+done
+for _ in $(seq 150); do [ "$(field mariadb state)" = running ] && break; sleep 0.2; done
+[ "$(field mariadb state)" = running ] || fail "MariaDB is $(field mariadb state) after five restarts"
+! grep -q "ignored its stop signal" "$DEVID_HOME/daemon.log" || fail "a server did not stop when asked"
+echo "ok: MariaDB stops while it starts"
 
 # `devid db stop` stops each one and keeps it off; the data stays.
-for engine in mysql postgresql mongodb; do
+for engine in $engines; do
   port="$(field "$engine" port)"
   series="$(field "$engine" series)"
   "$DEVID" db stop "$engine" >/dev/null || fail "devid db stop $engine"

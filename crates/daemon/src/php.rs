@@ -418,6 +418,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
             ready_redirect: None,
             ready_file: Some(socket(paths, version)),
             ready_in_pid_file: false,
+            ready_greeting: false,
             restricted: false,
             console: false,
         };
@@ -445,6 +446,7 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
         ready_redirect: None,
         ready_file: None,
         ready_in_pid_file: false,
+        ready_greeting: false,
         restricted: false,
         console: false,
     }

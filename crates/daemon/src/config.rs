@@ -37,7 +37,7 @@ pub struct Config {
     pub apps: BTreeMap<String, App>,
     /// Mail (D-049): Mailpit catches the mail apps send.
     pub mail: Mail,
-    /// Databases (D-061): one server per engine ("mysql", "postgresql", "mongodb"), off until
+    /// Databases (D-061): one server per engine ("mysql", "mariadb", "postgresql", "mongodb"), off until
     /// `devid db start` starts it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub databases: BTreeMap<String, Database>,

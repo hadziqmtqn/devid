@@ -1507,6 +1507,7 @@ function mailOff(m) {
 
 const DB_ENGINES = {
   mysql: { label: 'MySQL', usual: 3306, main: 'root', clients: 'mysql · mysqldump', tile: '#2F7FB5' },
+  mariadb: { label: 'MariaDB', usual: 3306, main: 'root', clients: 'mariadb · mariadb-dump', tile: '#8A5A3C' },
   postgresql: { label: 'PostgreSQL', usual: 5432, main: 'postgres', clients: 'psql · pg_dump · pg_restore', tile: '#4A67B0' },
   mongodb: { label: 'MongoDB', usual: 27017, main: 'root', clients: 'mongosh', tile: '#2F9E5B' },
 };
@@ -1571,7 +1572,7 @@ function loadTerminals() {
   invoke('terminals').then((t) => { S.db.terms = t; refresh(true); }, () => { S.db.terms = []; });
 }
 
-const DB_CLIENT = { mysql: 'mysql', postgresql: 'psql', mongodb: 'mongosh' };
+const DB_CLIENT = { mysql: 'mysql', mariadb: 'mariadb', postgresql: 'psql', mongodb: 'mongosh' };
 
 /** Opens the engine's client as its main account in terminal app `t`, which the page remembers. */
 function openDbClient(engine, t) {
@@ -1883,7 +1884,7 @@ async function newDbPassword(engine, name) {
 }
 
 /** D-065: what an account that may make databases can make; `name` is null in the New account dialog. */
-const dbCreateAbout = (engine, name) => engine === 'mysql'
+const dbCreateAbout = (engine, name) => ['mysql', 'mariadb'].includes(engine)
   ? 'For an app with a database per tenant: ' + (name || 'the account') + ' may make and drop databases named ' + (name || '<account>') + '_…, and no others. '
     + 'Set the tenancy package’s database prefix to ' + (name || '<account>') + '_.'
   : 'For an app with a database per tenant: ' + (name || 'the account') + ' may make databases, and owns the ones it makes.';

@@ -287,7 +287,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<MailAction>,
     },
-    /// MySQL, PostgreSQL and MongoDB, run by Devid on this computer. With no action: their status
+    /// MySQL, MariaDB, PostgreSQL and MongoDB, run by Devid on this computer. With no action: their status
     Db {
         #[command(subcommand)]
         action: Option<DbAction>,
@@ -334,7 +334,7 @@ enum DbAction {
         available: bool,
     },
     /// Download a database without starting it (default series: the one in use, else MySQL 8.4,
-    /// PostgreSQL 18, MongoDB 8.0)
+    /// MariaDB 11.8, PostgreSQL 18, MongoDB 8.0)
     Install { engine: String, series: Option<String> },
     /// Run a database from now on, with Devid; the first time, Devid downloads it, sets it up and
     /// picks its port (the usual one, or the next free one)
@@ -376,11 +376,11 @@ enum DbUserAction {
         /// The password (default: a generated one)
         #[arg(long)]
         password: Option<String>,
-        /// No database of its own (MySQL and PostgreSQL)
+        /// No database of its own (not on MongoDB)
         #[arg(long, conflicts_with = "database")]
         no_database: bool,
-        /// It may also make databases, for an app with one per tenant: on MySQL those named
-        /// `<name>_…`, on PostgreSQL any (it owns them); not on MongoDB
+        /// It may also make databases, for an app with one per tenant: on MySQL and MariaDB
+        /// those named `<name>_…`, on PostgreSQL any (it owns them); not on MongoDB
         #[arg(long)]
         create_databases: bool,
     },
@@ -1155,7 +1155,7 @@ fn db_user(action: DbUserAction, paths: &Paths) -> Result<(), String> {
 /// D-065: what an account that may make databases can make.
 fn may_create(engine: &serde_json::Value, name: &str) -> String {
     match engine.as_str() {
-        Some("mysql") => {
+        Some("mysql" | "mariadb") => {
             format!("{name} may make and drop databases named {name}_… (a tenancy package's database prefix: {name}_)")
         }
         _ => format!("{name} may make databases, and owns the ones it makes"),

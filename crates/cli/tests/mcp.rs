@@ -175,7 +175,7 @@ fn read_tools_for_both_kinds_of_client() {
     // Devid's databases, none of which has run here, and Mail, which is off.
     let dbs = agent.call("databases", json!({}))["structuredContent"]["databases"].clone();
     let engines: Vec<&str> = dbs.as_array().unwrap().iter().map(|d| d["engine"].as_str().unwrap()).collect();
-    assert_eq!(engines, ["mysql", "postgresql", "mongodb"], "{dbs}");
+    assert_eq!(engines, ["mysql", "mariadb", "postgresql", "mongodb"], "{dbs}");
     let env = agent.call("db_env", json!({"engine": "mysql"}));
     assert_eq!(env["isError"], true, "{env}");
     assert!(env["content"][0]["text"].as_str().unwrap().contains("has not run yet"), "{env}");

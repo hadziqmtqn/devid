@@ -219,7 +219,7 @@ pub struct AccountRow {
     /// "kept" (Devid set it), "none" (the main account, trusted from this computer), "unknown".
     pub password: String,
     pub main: bool,
-    /// D-065: it may make databases (MySQL: named `<name>_…`).
+    /// D-065: it may make databases (MySQL and MariaDB: named `<name>_…`).
     pub create_databases: bool,
 }
 
@@ -685,7 +685,7 @@ impl App {
                 Some(row) => {
                     let (engine, name, on) = (v.engine.clone(), row.name.clone(), !row.create_databases);
                     let what = match (on, engine.as_str()) {
-                        (true, "mysql") => {
+                        (true, "mysql" | "mariadb") => {
                             format!("Let {name} make and drop databases named {name}_…, one per tenant?")
                         }
                         (true, _) => format!("Let {name} make databases? It owns the ones it makes."),

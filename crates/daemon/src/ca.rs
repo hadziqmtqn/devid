@@ -107,6 +107,27 @@ fn write_secret(path: &Path, pem: &str) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
+/// A self-signed certificate for a service's own TLS, made once; no program is asked to trust it.
+/// Its P-256 key names its curve, which MariaDB's TLS library needs (D-071).
+pub fn self_signed(name: &str, cert: &Path, key: &Path) -> io::Result<()> {
+    if cert.is_file() && key.is_file() {
+        return Ok(());
+    }
+    let pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(err)?;
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, name);
+    params.distinguished_name = dn;
+    let now = OffsetDateTime::now_utc();
+    params.not_before = now - Duration::days(1);
+    // As long as the data it belongs to: nothing renews it.
+    params.not_after = now + Duration::days(36_500);
+    params.serial_number = Some(serial());
+    let made = params.self_signed(&pair).map_err(err)?;
+    write_secret(key, &pair.serialize_pem())?;
+    fs::write(cert, made.pem())
+}
+
 /// Create the CA once, constrained to `tld`. Returns true if it was created now.
 /// A CA made for another TLD, or before constraints existed, is replaced.
 pub fn ensure_ca(paths: &Paths, tld: &str) -> io::Result<bool> {

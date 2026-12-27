@@ -1,7 +1,8 @@
-//! Databases (D-061, Phase 14): Devid installs MySQL, PostgreSQL and MongoDB from devid-binaries'
-//! `db-latest` release (D-058) and runs one server per engine under the supervisor, on 127.0.0.1.
-//! Binaries live in `db/<engine>-<series>`; data lives in `data/<engine>-<series>`, which nothing in
-//! Devid deletes without being asked. The settings are D1's (docs/roadmap/phase-14.md).
+//! Databases (D-061, Phase 14): Devid installs MySQL, MariaDB (D-071, Phase 20), PostgreSQL and
+//! MongoDB from devid-binaries' `db-latest` release (D-058) and runs one server per engine under the
+//! supervisor, on 127.0.0.1. Binaries live in `db/<engine>-<series>`; data lives in
+//! `data/<engine>-<series>`, which nothing in Devid deletes without being asked. The settings are D1's
+//! (docs/roadmap/phase-14.md), and K1's for MariaDB (docs/roadmap/phase-20.md).
 
 use crate::{
     paths::Paths,
@@ -22,17 +23,18 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Engine {
     Mysql,
+    Mariadb,
     Postgresql,
     Mongodb,
 }
 
-pub const ENGINES: [Engine; 3] = [Engine::Mysql, Engine::Postgresql, Engine::Mongodb];
+pub const ENGINES: [Engine; 4] = [Engine::Mysql, Engine::Mariadb, Engine::Postgresql, Engine::Mongodb];
 
 /// A database gets this long to stop cleanly before SIGKILL; D1's idle servers stopped within 1.5 s.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The longest unix socket path: macOS's sun_path holds 104 bytes with the final NUL. MySQL refuses
-/// to start with a longer one (D1); PostgreSQL and MongoDB then run without a socket.
+/// The longest unix socket path: macOS's sun_path holds 104 bytes with the final NUL. MySQL and
+/// MariaDB refuse to start with a longer one (D1); PostgreSQL and MongoDB then run without a socket.
 pub const SOCKET_MAX: usize = 103;
 
 /// pg_hba.conf for Devid's PostgreSQL (D-061, D1): the socket in `run/` (only the user can open it)
@@ -46,6 +48,17 @@ host    all          all        ::1/128        scram-sha-256\n\
 local   replication  all                       trust\n\
 host    replication  all        127.0.0.1/32   scram-sha-256\n";
 
+/// MariaDB's own SQL in the archive's `share/`, in the order in which `mariadb-install-db` runs it
+/// (devid-binaries' `mariadb_files.py` keeps the same list).
+const MARIADB_SETUP: [&str; 6] = [
+    "mariadb_system_tables",
+    "mariadb_performance_tables",
+    "mariadb_system_tables_data",
+    "fill_help_tables",
+    "maria_add_gis_sp_bootstrap",
+    "mariadb_sys_schema",
+];
+
 fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
@@ -54,6 +67,7 @@ impl Engine {
     pub fn name(self) -> &'static str {
         match self {
             Engine::Mysql => "mysql",
+            Engine::Mariadb => "mariadb",
             Engine::Postgresql => "postgresql",
             Engine::Mongodb => "mongodb",
         }
@@ -62,6 +76,7 @@ impl Engine {
     pub fn label(self) -> &'static str {
         match self {
             Engine::Mysql => "MySQL",
+            Engine::Mariadb => "MariaDB",
             Engine::Postgresql => "PostgreSQL",
             Engine::Mongodb => "MongoDB",
         }
@@ -70,6 +85,7 @@ impl Engine {
     pub fn parse(name: &str) -> Option<Engine> {
         match name.to_ascii_lowercase().as_str() {
             "mysql" => Some(Engine::Mysql),
+            "mariadb" | "maria" => Some(Engine::Mariadb),
             "postgresql" | "postgres" | "pgsql" | "pg" => Some(Engine::Postgresql),
             "mongodb" | "mongo" => Some(Engine::Mongodb),
             _ => None,
@@ -79,7 +95,7 @@ impl Engine {
     /// The port the engine's docs and Laravel's `.env` use.
     pub fn usual_port(self) -> u16 {
         match self {
-            Engine::Mysql => 3306,
+            Engine::Mysql | Engine::Mariadb => 3306,
             Engine::Postgresql => 5432,
             Engine::Mongodb => 27017,
         }
@@ -89,6 +105,7 @@ impl Engine {
     pub fn default_series(self) -> &'static str {
         match self {
             Engine::Mysql => "8.4",
+            Engine::Mariadb => "11.8",
             Engine::Postgresql => "18",
             Engine::Mongodb => "8.0",
         }
@@ -97,6 +114,7 @@ impl Engine {
     fn server(self) -> &'static str {
         match self {
             Engine::Mysql => "mysqld",
+            Engine::Mariadb => "mariadbd",
             Engine::Postgresql => "postgres",
             Engine::Mongodb => "mongod",
         }
@@ -107,6 +125,7 @@ impl Engine {
     fn comm(self) -> &'static str {
         match self {
             Engine::Mysql => "/db/mysql-",
+            Engine::Mariadb => "/db/mariadb-",
             Engine::Postgresql => "/db/postgresql-",
             Engine::Mongodb => "/db/mongodb-",
         }
@@ -115,6 +134,14 @@ impl Engine {
     /// The supervisor's name, also what `devid stop|start` take.
     pub fn service(self) -> &'static str {
         self.name()
+    }
+
+    /// The client and the administration tool of MySQL and of MariaDB, which take the same options.
+    fn mysql_tools(self) -> (&'static str, &'static str) {
+        match self {
+            Engine::Mariadb => ("mariadb", "mariadb-admin"),
+            _ => ("mysql", "mysqladmin"),
+        }
     }
 }
 
@@ -147,6 +174,30 @@ pub fn data(paths: &Paths, engine: Engine, series: &str) -> PathBuf {
 
 pub fn log(paths: &Paths, engine: Engine) -> PathBuf {
     paths.log_dir().join(format!("{}.log", engine.name()))
+}
+
+/// MariaDB's folder for temporary files, one per series. A MariaDB that starts, or sets up its data,
+/// deletes every `#sql*` file in that folder, another server's temporary tables included (K1).
+fn mariadb_tmp(paths: &Paths, series: &str) -> PathBuf {
+    paths.run_dir().join(format!("{}-tmp", key(Engine::Mariadb, series)))
+}
+
+/// MariaDB's certificate and its key, next to the data. Without one it makes an RSA key at every
+/// start, which took 3 to 14 s on an M1 (K1).
+fn mariadb_cert(paths: &Paths, series: &str) -> (PathBuf, PathBuf) {
+    let d = data(paths, Engine::Mariadb, series);
+    (d.join("devid-cert.pem"), d.join("devid-key.pem"))
+}
+
+/// What a server needs to find the libraries in its archive on Linux: MongoDB's OpenSSL 3 (D-058)
+/// and MariaDB's `libcrypt.so.1`, which Arch lacks (D-071).
+fn library_path(paths: &Paths, engine: Engine, series: &str) -> Vec<(String, OsString)> {
+    match engine {
+        Engine::Mongodb | Engine::Mariadb if cfg!(target_os = "linux") => {
+            vec![("LD_LIBRARY_PATH".into(), dir(paths, engine, series).join("lib").into())]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// mongosh, which MongoDB needs for Devid's own accounts; installed with MongoDB.
@@ -189,11 +240,12 @@ pub fn installed_series(paths: &Paths, engine: Engine) -> Vec<String> {
     out
 }
 
-/// Where the server's unix socket goes: one MySQL runs at a time, PostgreSQL and MongoDB name theirs
-/// after the port.
+/// Where the server's unix socket goes: one MySQL and one MariaDB run at a time, PostgreSQL and
+/// MongoDB name theirs after the port.
 pub fn socket(paths: &Paths, engine: Engine, port: u16) -> PathBuf {
     paths.run_dir().join(match engine {
         Engine::Mysql => "mysql.sock".to_string(),
+        Engine::Mariadb => "mariadb.sock".to_string(),
         Engine::Postgresql => format!(".s.PGSQL.{port}"),
         Engine::Mongodb => format!("mongodb-{port}.sock"),
     })
@@ -205,13 +257,15 @@ pub fn socket_fits(path: &Path) -> bool {
     cfg!(unix) && path.as_os_str().len() <= SOCKET_MAX
 }
 
-/// Why a server cannot start here: MySQL needs its socket, and refuses a path over `SOCKET_MAX`.
+/// Why a server cannot start here: MySQL and MariaDB need their socket, and refuse a path over
+/// `SOCKET_MAX`.
 pub fn check_socket(paths: &Paths, engine: Engine, port: u16) -> Result<(), String> {
     let sock = socket(paths, engine, port);
-    // MySQL on Windows needs no socket: its `--socket` names a pipe, which stays off.
-    if cfg!(unix) && engine == Engine::Mysql && !socket_fits(&sock) {
+    // On Windows neither needs a socket: their `--socket` names a pipe, which stays off.
+    if cfg!(unix) && matches!(engine, Engine::Mysql | Engine::Mariadb) && !socket_fits(&sock) {
         return Err(format!(
-            "MySQL's socket path {} is longer than {SOCKET_MAX} bytes, which MySQL refuses; use a shorter DEVID_HOME",
+            "{0}'s socket path {1} is longer than {SOCKET_MAX} bytes, which {0} refuses; use a shorter DEVID_HOME",
+            engine.label(),
             sock.display()
         ));
     }
@@ -256,20 +310,25 @@ fn put_in_place(from: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the data folder is set up: MySQL's system schema, PostgreSQL's PG_VERSION, or MongoDB's
-/// folder.
+/// Whether the data folder is set up: MySQL's system schema, MariaDB's and its certificate,
+/// PostgreSQL's PG_VERSION, or MongoDB's folder.
 pub fn initialized(paths: &Paths, engine: Engine, series: &str) -> bool {
     let d = data(paths, engine, series);
     match engine {
         Engine::Mysql => d.join("mysql").is_dir(),
+        Engine::Mariadb => {
+            let (cert, key) = mariadb_cert(paths, series);
+            d.join("mysql").is_dir() && cert.is_file() && key.is_file()
+        }
         Engine::Postgresql => d.join("PG_VERSION").is_file(),
         Engine::Mongodb => d.is_dir(),
     }
 }
 
-/// Set up the data folder once (D1): MySQL without a root password; PostgreSQL with `trust` and
-/// Devid's own pg_hba.conf, since initdb refuses a password method for TCP unless the superuser has
-/// a password; an empty folder for MongoDB, whose accounts come at its first start (`bootstrap`).
+/// Set up the data folder once (D1): MySQL and MariaDB without a root password; PostgreSQL with
+/// `trust` and Devid's own pg_hba.conf, since initdb refuses a password method for TCP unless the
+/// superuser has a password; an empty folder for MongoDB, whose accounts come at its first start
+/// (`bootstrap`).
 pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
     if initialized(paths, engine, series) {
         return Ok(());
@@ -287,6 +346,7 @@ pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
                 .arg(format!("--log-error={}", log(paths, engine).display())),
             "mysqld --initialize-insecure",
         ),
+        Engine::Mariadb => init_mariadb(paths, series),
         Engine::Postgresql => run(
             Command::new(bin(paths, engine, series, "initdb")).arg("-D").arg(&d).args([
                 "-U",
@@ -310,6 +370,48 @@ pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
         return Err(e);
     }
     crate::sys::set_mode(&d, 0o700)
+}
+
+/// MariaDB's data (D-071): `mariadbd --bootstrap` with the archive's own SQL, which is what
+/// `mariadb-install-db` does. Devid runs it itself, since that script fails on a path with a space and
+/// its Windows program always makes a `test` database. Then Devid's certificate, on its own if only
+/// that is missing.
+fn init_mariadb(paths: &Paths, series: &str) -> io::Result<()> {
+    let d = data(paths, Engine::Mariadb, series);
+    if !d.join("mysql").is_dir() {
+        let root = dir(paths, Engine::Mariadb, series);
+        let mut files = Vec::new();
+        for name in MARIADB_SETUP {
+            let file = root.join("share").join(format!("{name}.sql"));
+            files.push(fs::read_to_string(&file).map_err(|e| err(format!("{}: {e}", file.display())))?);
+        }
+        let tmp = mariadb_tmp(paths, series);
+        fs::create_dir_all(&d)?;
+        fs::create_dir_all(&tmp)?;
+        let mut cmd = Command::new(bin(paths, Engine::Mariadb, series, "mariadbd"));
+        cmd.arg("--no-defaults")
+            .arg(format!("--basedir={}", root.display()))
+            .arg(format!("--datadir={}", d.display()))
+            .arg(format!("--tmpdir={}", tmp.display()))
+            // As mariadb-install-db passes them.
+            .args(["--bootstrap", "--enforce-storage-engine=", "--max-allowed-packet=8M", "--net-buffer-length=16K"])
+            .envs(library_path(paths, Engine::Mariadb, series));
+        feed(&mut cmd, &mariadb_setup_sql(&files), "mariadbd --bootstrap")?;
+    }
+    let (cert, key) = mariadb_cert(paths, series);
+    crate::ca::self_signed("Devid MariaDB", &cert, &key)
+}
+
+/// What `mariadbd --bootstrap` reads, one statement per line: `files` run in a new `mysql` database,
+/// with a `root` that needs no password (the default signs it in through the socket only), and
+/// without the lines that make a `root` for the computer's own name.
+fn mariadb_setup_sql(files: &[String]) -> String {
+    let mut sql = String::from("CREATE DATABASE mysql;\nUSE mysql;\nSET @auth_root_socket=NULL;\n");
+    for line in files.iter().flat_map(|f| f.lines()).filter(|l| !l.contains("@current_hostname")) {
+        sql.push_str(line);
+        sql.push('\n');
+    }
+    sql
 }
 
 fn run(cmd: &mut Command, what: &str) -> io::Result<()> {
@@ -343,6 +445,8 @@ fn tail(text: &str, n: usize) -> &str {
 /// How the supervisor runs a server (D1's settings), on 127.0.0.1 only:
 /// - MySQL without its X Protocol (DBngin's MySQL holds 33060 on every interface), binary log or
 ///   performance schema, which halves its idle memory;
+/// - MariaDB the same way (it has no X Protocol), with a certificate and a folder for temporary files
+///   of its own (K1);
 /// - PostgreSQL with 32 MB of shared buffers and 50 connections;
 /// - MongoDB with access control, a 0.25 GB cache, no diagnostic data, and on Linux its bundled
 ///   OpenSSL 3 (D-058).
@@ -352,7 +456,6 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
     let sockets = socket_fits(&sock);
     let run_dir = paths.run_dir();
     let log = log(paths, engine);
-    let mut env: Vec<(String, OsString)> = Vec::new();
     let (args, pid_file, stop_signal): (Vec<OsString>, PathBuf, crate::sys::Signal) = match engine {
         Engine::Mysql => {
             let pid = run_dir.join("mysql.pid");
@@ -366,6 +469,26 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
                 "--mysqlx=OFF".into(),
                 "--skip-log-bin".into(),
                 "--performance-schema=OFF".into(),
+                format!("--log-error={}", log.display()).into(),
+                format!("--pid-file={}", pid.display()).into(),
+            ];
+            (args, pid, crate::sys::SIGTERM)
+        }
+        Engine::Mariadb => {
+            let pid = run_dir.join("mariadb.pid");
+            let (cert, key) = mariadb_cert(paths, series);
+            let args = vec![
+                "--no-defaults".into(),
+                format!("--basedir={}", dir(paths, engine, series).display()).into(),
+                format!("--datadir={}", d.display()).into(),
+                format!("--tmpdir={}", mariadb_tmp(paths, series).display()).into(),
+                format!("--port={port}").into(),
+                "--bind-address=127.0.0.1".into(),
+                format!("--socket={}", sock.display()).into(),
+                "--skip-log-bin".into(),
+                "--performance-schema=OFF".into(),
+                format!("--ssl-cert={}", cert.display()).into(),
+                format!("--ssl-key={}", key.display()).into(),
                 format!("--log-error={}", log.display()).into(),
                 format!("--pid-file={}", pid.display()).into(),
             ];
@@ -421,16 +544,13 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
                 "--pidfilepath".into(),
                 pid.clone().into(),
             ]);
-            if cfg!(target_os = "linux") {
-                env.push(("LD_LIBRARY_PATH".into(), dir(paths, engine, series).join("lib").into()));
-            }
             (args, pid, crate::sys::SIGTERM)
         }
     };
     Spec {
         program: bin(paths, engine, series, engine.server()),
         args,
-        env,
+        env: library_path(paths, engine, series),
         pid_file,
         write_pid: false,
         comm: engine.comm(),
@@ -451,10 +571,20 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         ready_file: sockets.then_some(sock),
         // PostgreSQL listens on both while it still starts up, and turns connections away.
         ready_in_pid_file: engine == Engine::Postgresql,
+        ready_greeting: engine == Engine::Mariadb,
         // PostgreSQL refuses an administrator's token on Windows; pg_ctl starts it with a
         // restricted one, and so does the supervisor (D-066).
         restricted: engine == Engine::Postgresql,
         console: engine != Engine::Mongodb,
+    }
+}
+
+/// Make what a server needs besides its data before it starts: MariaDB's folder for temporary files,
+/// in `run/`, which may have been emptied since the last start.
+pub fn prepare(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
+    match engine {
+        Engine::Mariadb => fs::create_dir_all(mariadb_tmp(paths, series)),
+        _ => Ok(()),
     }
 }
 
@@ -542,7 +672,7 @@ pub fn password() -> String {
     out
 }
 
-/// Each engine's main account: MySQL's `root`, PostgreSQL's `postgres`, MongoDB's `root`.
+/// Each engine's main account: `root`, or PostgreSQL's `postgres`.
 pub fn main_account(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgresql => "postgres",
@@ -577,8 +707,8 @@ pub fn check_password(password: &str) -> Result<(), String> {
     }
 }
 
-/// Devid's own way into a server it just started for the first time (D-061): MySQL gets the account
-/// `devid`, MongoDB the administrator `devid` (through MongoDB's localhost exception, D1) and the
+/// Devid's own way into a server it just started for the first time (D-061): MySQL and MariaDB get the
+/// account `devid`, MongoDB the administrator `devid` (through MongoDB's localhost exception, D1) and the
 /// main account `root`, all with generated passwords kept in `accounts.toml`. PostgreSQL needs
 /// none: its socket and `postgres` from this computer are trusted. Does nothing once done.
 pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::Result<()> {
@@ -588,10 +718,11 @@ pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::
     }
     let mut accounts = Accounts { devid: password(), users: BTreeMap::new() };
     match engine {
-        Engine::Mysql => {
-            let mut cmd = Command::new(bin(paths, Engine::Mysql, series, "mysql"));
+        Engine::Mysql | Engine::Mariadb => {
+            let (client, _) = engine.mysql_tools();
+            let mut cmd = Command::new(bin(paths, engine, series, client));
             cmd.args(["--no-defaults", "-uroot", "--batch"]);
-            cmd.args(mysql_target(paths, port));
+            cmd.args(mysql_target(paths, engine, port));
             feed(
                 &mut cmd,
                 &format!(
@@ -599,7 +730,7 @@ pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::
                      GRANT ALL ON *.* TO 'devid'@'localhost' WITH GRANT OPTION;\n",
                     accounts.devid
                 ),
-                "mysql",
+                client,
             )?;
         }
         Engine::Mongodb => {
@@ -621,11 +752,11 @@ pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::
     write_accounts(&file, &accounts)
 }
 
-/// How a MySQL client reaches Devid's server: the socket when it fits and is there, else 127.0.0.1
-/// and the port. The host is always given, so a `host` in the user's option files cannot send the
-/// client elsewhere.
-pub fn mysql_target(paths: &Paths, port: u16) -> Vec<String> {
-    let sock = socket(paths, Engine::Mysql, port);
+/// How a client of MySQL or MariaDB reaches Devid's server: the socket when it fits and is there, else
+/// 127.0.0.1 and the port. The host is always given, so a `host` in the user's option files cannot
+/// send the client elsewhere.
+pub fn mysql_target(paths: &Paths, engine: Engine, port: u16) -> Vec<String> {
+    let sock = socket(paths, engine, port);
     match socket_fits(&sock) && sock.exists() {
         true => vec!["--host=localhost".into(), format!("--socket={}", sock.display())],
         false => vec!["--host=127.0.0.1".into(), format!("--port={port}")],
@@ -689,14 +820,16 @@ fn feed(cmd: &mut Command, input: &str, what: &str) -> io::Result<String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| err(format!("{what}: {e}")))?;
-    child.stdin.take().expect("stdin is piped").write_all(input.as_bytes())?;
+    // A program that gives up before it has read everything says why itself.
+    let written = child.stdin.take().expect("stdin is piped").write_all(input.as_bytes());
     let out = child.wait_with_output()?;
     if out.status.success() {
+        written?;
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let text = String::from_utf8_lossy(&out.stderr);
     let text = if text.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { text };
-    Err(err(format!("{what} failed ({}): {}", out.status, tail(text.trim(), 600))))
+    Err(err(failure(what, &out.status.to_string(), out.status.code(), text.trim())))
 }
 
 /// Devid's own way into a running server (D-061), for accounts and databases.
@@ -729,11 +862,11 @@ impl<'a> Admin<'a> {
         write_accounts(&accounts_file(self.paths, self.engine, self.series), accounts)
     }
 
-    /// SQL as Devid's own MySQL account, or as `postgres` through PostgreSQL's socket (or from
+    /// SQL as Devid's own account on MySQL or MariaDB, or as `postgres` through PostgreSQL's socket (or from
     /// 127.0.0.1, which is trusted for it), in `database`; what it printed.
     fn sql(&self, database: &str, sql: &str) -> io::Result<String> {
         match self.engine {
-            Engine::Mysql => self.mysql("mysql", &["--batch", "-N"], sql),
+            Engine::Mysql | Engine::Mariadb => self.mysql(self.engine.mysql_tools().0, &["--batch", "-N"], sql),
             Engine::Postgresql => {
                 let host = pg_host(self.paths, self.port);
                 let mut cmd = Command::new(bin(self.paths, Engine::Postgresql, self.series, "psql"));
@@ -746,8 +879,8 @@ impl<'a> Admin<'a> {
         }
     }
 
-    /// MySQL's `program` (mysql, mysqladmin) as Devid's own account, with `args` after where to
-    /// reach the server, and `input`; what it printed. The password goes in through an option file
+    /// A `program` of MySQL or MariaDB (mysql, mariadb-admin) as Devid's own account, with `args` after
+    /// where to reach the server, and `input`; what it printed. The password goes in through an option file
     /// only the user can read, never the command line.
     fn mysql(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let password = self.accounts()?.devid;
@@ -757,8 +890,10 @@ impl<'a> Admin<'a> {
         let written = write!(file, "[client]\nuser=devid\npassword={password}\n");
         drop(file);
         let out = written.and_then(|()| {
-            let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, program));
-            cmd.arg(format!("--defaults-file={}", cnf.display())).args(mysql_target(self.paths, self.port)).args(args);
+            let mut cmd = Command::new(bin(self.paths, self.engine, self.series, program));
+            cmd.arg(format!("--defaults-file={}", cnf.display()))
+                .args(mysql_target(self.paths, self.engine, self.port))
+                .args(args);
             feed(&mut cmd, input, program)
         });
         let _ = fs::remove_file(&cnf);
@@ -767,29 +902,34 @@ impl<'a> Admin<'a> {
 
     /// Ask the server started as `pid` to stop cleanly without starting a process, which may fail
     /// while Windows ends the session (on the VM, 2026-12-18): MySQL's event `mysqld<pid>_shutdown`
-    /// (the pid is its monitor's, the process Devid starts) and PostgreSQL's signal pipe, which gets
-    /// SIGINT (2), a fast shutdown, as `pg_ctl stop -m fast` sends it. MongoDB has neither.
+    /// (the pid is its monitor's, the process Devid starts), MariaDB's `MySQLShutdown<pid>` (K1), and
+    /// PostgreSQL's signal pipe, which gets SIGINT (2), a fast shutdown, as `pg_ctl stop -m fast` sends
+    /// it. MongoDB has neither.
     pub fn signal_shutdown(engine: Engine, pid: u32) -> io::Result<()> {
         match engine {
             Engine::Mysql => crate::sys::set_named_event(&format!("mysqld{pid}_shutdown")),
+            Engine::Mariadb => crate::sys::set_named_event(&format!("MySQLShutdown{pid}")),
             Engine::Postgresql => crate::sys::call_pipe(&format!(r"\\.\pipe\pgsignal_{pid}"), 2),
             Engine::Mongodb => Err(io::Error::new(io::ErrorKind::Unsupported, "MongoDB stops through mongosh")),
         }
     }
 
-    /// Ask the server to stop cleanly, where no signal can (Windows, D-066): `mysqladmin shutdown`
-    /// as Devid's account, `pg_ctl stop` in fast mode, or MongoDB's `shutdown` command as its
-    /// administrator. Before Devid's account exists, MySQL's `root` has no password and MongoDB's
+    /// Ask the server to stop cleanly, where no signal can (Windows, D-066): `mysqladmin shutdown` or
+    /// `mariadb-admin shutdown` as Devid's account, `pg_ctl stop` in fast mode, or MongoDB's `shutdown`
+    /// command as its administrator. Before Devid's account exists, `root` has no password and MongoDB's
     /// localhost exception lets this computer in. MongoDB closes the connection as it stops, so
     /// mongosh may report a failure that is none.
     pub fn shutdown(&self) -> io::Result<()> {
         let devid = read_accounts(self.paths, self.engine, self.series).map(|a| a.devid).filter(|d| !d.is_empty());
+        let (_, admin) = self.engine.mysql_tools();
         match (self.engine, devid) {
-            (Engine::Mysql, Some(_)) => self.mysql("mysqladmin", &["shutdown"], "").map(drop),
-            (Engine::Mysql, None) => {
-                let mut cmd = Command::new(bin(self.paths, Engine::Mysql, self.series, "mysqladmin"));
-                cmd.args(["--no-defaults", "-uroot"]).args(mysql_target(self.paths, self.port)).arg("shutdown");
-                feed(&mut cmd, "", "mysqladmin").map(drop)
+            (Engine::Mysql | Engine::Mariadb, Some(_)) => self.mysql(admin, &["shutdown"], "").map(drop),
+            (Engine::Mysql | Engine::Mariadb, None) => {
+                let mut cmd = Command::new(bin(self.paths, self.engine, self.series, admin));
+                cmd.args(["--no-defaults", "-uroot"])
+                    .args(mysql_target(self.paths, self.engine, self.port))
+                    .arg("shutdown");
+                feed(&mut cmd, "", admin).map(drop)
             }
             (Engine::Postgresql, _) => {
                 let mut cmd = Command::new(bin(self.paths, Engine::Postgresql, self.series, "pg_ctl"));
@@ -822,6 +962,11 @@ impl<'a> Admin<'a> {
                 "",
                 "SELECT User FROM mysql.user WHERE User NOT IN ('devid', '') AND User NOT LIKE 'mysql.%' ORDER BY User;",
             )?,
+            // MariaDB's roles are in the same table.
+            Engine::Mariadb => self.sql(
+                "",
+                "SELECT User FROM mysql.user WHERE User NOT IN ('devid', 'mariadb.sys', '') AND is_role = 'N' ORDER BY User;",
+            )?,
             Engine::Postgresql => self.sql("postgres", "SELECT rolname FROM pg_roles WHERE rolcanlogin ORDER BY 1;")?,
             Engine::Mongodb => self.js(
                 "db.getSiblingDB('admin').system.users.find({user: {$ne: 'devid'}}, {user: 1}).toArray()\
@@ -849,7 +994,7 @@ impl<'a> Admin<'a> {
         }
         let mut accounts = self.accounts()?;
         match self.engine {
-            Engine::Mysql => {
+            Engine::Mysql | Engine::Mariadb => {
                 let mut sql = format!("CREATE USER '{name}'@'%' IDENTIFIED BY '{password}';\n");
                 if let Some(db) = database {
                     sql =
@@ -889,11 +1034,11 @@ impl<'a> Admin<'a> {
         self.save(&accounts)
     }
 
-    /// Give an account a new password; the main one included on MySQL and MongoDB.
+    /// Give an account a new password; the main one included, except on PostgreSQL.
     pub fn set_password(&self, name: &str, password: &str) -> io::Result<()> {
         let mut accounts = self.accounts()?;
         match self.engine {
-            Engine::Mysql => {
+            Engine::Mysql | Engine::Mariadb => {
                 let users: Vec<String> = self
                     .mysql_hosts(name)?
                     .iter()
@@ -926,7 +1071,7 @@ impl<'a> Admin<'a> {
     pub fn remove_user(&self, name: &str) -> io::Result<()> {
         let mut accounts = self.accounts()?;
         match self.engine {
-            Engine::Mysql => {
+            Engine::Mysql | Engine::Mariadb => {
                 let users: Vec<String> =
                     self.mysql_hosts(name)?.iter().map(|host| format!("'{name}'@'{}'", mysql_str(host))).collect();
                 self.sql("", &format!("DROP USER {};\n", users.join(", ")))?;
@@ -953,20 +1098,28 @@ impl<'a> Admin<'a> {
     ///   and drop its tenants' databases and still cannot touch anyone else's. A wildcard in a
     ///   database grant is deprecated since MySQL 8.2 and works while `partial_revokes` is off,
     ///   as it is by default.
+    /// - **MariaDB:** the same grant. Its `REVOKE` has no `IF EXISTS` and fails when the grant is not
+    ///   there, so only the hosts that have it lose it (K1).
     /// - **PostgreSQL:** `CREATEDB`; the account owns the databases it makes.
     /// - **MongoDB:** not offered.
     pub fn allow_create(&self, name: &str, on: bool) -> io::Result<()> {
         match self.engine {
-            Engine::Mysql => {
+            Engine::Mysql | Engine::Mariadb => {
                 let prefix = mysql_prefix(name);
-                let sql: String = self
-                    .mysql_hosts(name)?
+                let (hosts, revoke) = match (on, self.engine) {
+                    (false, Engine::Mariadb) => (self.mariadb_grant_hosts(name)?, "REVOKE"),
+                    _ => (self.mysql_hosts(name)?, "REVOKE IF EXISTS"),
+                };
+                let sql: String = hosts
                     .iter()
                     .map(|host| match on {
                         true => format!("GRANT ALL ON `{prefix}`.* TO '{name}'@'{}';\n", mysql_str(host)),
-                        false => format!("REVOKE IF EXISTS ALL ON `{prefix}`.* FROM '{name}'@'{}';\n", mysql_str(host)),
+                        false => format!("{revoke} ALL ON `{prefix}`.* FROM '{name}'@'{}';\n", mysql_str(host)),
                     })
                     .collect();
+                if sql.is_empty() {
+                    return Ok(());
+                }
                 self.sql("", &sql).map(|_| ())
             }
             Engine::Postgresql => {
@@ -980,7 +1133,7 @@ impl<'a> Admin<'a> {
     /// Whether an account may make databases the way `allow_create` lets it.
     pub fn can_create(&self, name: &str) -> io::Result<bool> {
         let out = match self.engine {
-            Engine::Mysql => self.sql(
+            Engine::Mysql | Engine::Mariadb => self.sql(
                 "",
                 &format!(
                     "SELECT COUNT(*) FROM mysql.db WHERE User = '{name}' AND Db = '{}' AND Create_priv = 'Y';\n",
@@ -998,20 +1151,34 @@ impl<'a> Admin<'a> {
     /// A database without an account of its own; MongoDB makes one when an app first writes to it.
     pub fn create_database(&self, name: &str) -> io::Result<()> {
         match self.engine {
-            Engine::Mysql => self.sql("", &format!("CREATE DATABASE `{name}`;\n")).map(|_| ()),
+            Engine::Mysql | Engine::Mariadb => self.sql("", &format!("CREATE DATABASE `{name}`;\n")).map(|_| ()),
             Engine::Postgresql => self.sql("postgres", &format!("CREATE DATABASE {name};\n")).map(|_| ()),
             Engine::Mongodb => Ok(()),
         }
     }
 
-    /// The hosts a MySQL account has: `%` for the ones Devid makes, `localhost` for `root`.
+    /// The hosts an account of MySQL or MariaDB has: `%` for the ones Devid makes, `localhost` for
+    /// `root`, which MariaDB also has for `127.0.0.1` and `::1`.
     fn mysql_hosts(&self, name: &str) -> io::Result<Vec<String>> {
-        let out = self.sql("", &format!("SELECT Host FROM mysql.user WHERE User = '{name}';\n"))?;
-        let hosts: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        // A MariaDB role is in the same table, without a host.
+        let roles = if self.engine == Engine::Mariadb { " AND is_role = 'N'" } else { "" };
+        let hosts = self.hosts(&format!("SELECT Host FROM mysql.user WHERE User = '{name}'{roles};\n"))?;
         match hosts.is_empty() {
-            true => Err(err(format!("MySQL has no account {name:?}"))),
+            true => Err(err(format!("{} has no account {name:?}", self.engine.label()))),
             false => Ok(hosts),
         }
+    }
+
+    /// The hosts for which a MariaDB account has the grant of `allow_create`.
+    fn mariadb_grant_hosts(&self, name: &str) -> io::Result<Vec<String>> {
+        self.hosts(&format!(
+            "SELECT Host FROM mysql.db WHERE User = '{name}' AND Db = '{}';\n",
+            mysql_str(&mysql_prefix(name))
+        ))
+    }
+
+    fn hosts(&self, sql: &str) -> io::Result<Vec<String>> {
+        Ok(self.sql("", sql)?.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
     }
 
     /// Give a new PostgreSQL account its database: a new one, or `db` if it is there already.
@@ -1045,7 +1212,7 @@ impl<'a> Admin<'a> {
 const NO_MONGO_CREATE: &str =
     "MongoDB accounts cannot be given that: the packages that make a database per tenant use MySQL or PostgreSQL";
 
-/// D-065: the databases a MySQL account may make, as a grant's database pattern: `<name>_` and
+/// D-065: the databases an account of MySQL or MariaDB may make, as a grant's database pattern: `<name>_` and
 /// anything after it. `_` is a wildcard in such patterns, so the name's own are escaped.
 pub fn mysql_prefix(name: &str) -> String {
     format!("{}\\_%", name.replace('_', "\\_"))
@@ -1077,7 +1244,7 @@ pub fn env_lines(engine: Engine, port: u16, user: &str, password: &str, database
         }
         _ => {
             let mut lines = vec![
-                format!("DB_CONNECTION={}", if engine == Engine::Mysql { "mysql" } else { "pgsql" }),
+                format!("DB_CONNECTION={}", if engine == Engine::Postgresql { "pgsql" } else { engine.name() }),
                 "DB_HOST=127.0.0.1".into(),
                 format!("DB_PORT={port}"),
             ];
@@ -1106,13 +1273,15 @@ fn uri_escape(text: &str) -> String {
 
 /// The clients Devid puts in `~/.devid/bin` once an engine is installed (D-053), each set to reach
 /// Devid's own server unless told otherwise.
-pub const CLIENTS: [&str; 6] = ["mysql", "mysqldump", "psql", "pg_dump", "pg_restore", "mongosh"];
+pub const CLIENTS: [&str; 8] =
+    ["mysql", "mysqldump", "mariadb", "mariadb-dump", "psql", "pg_dump", "pg_restore", "mongosh"];
 
 pub fn clients(engine: Engine) -> &'static [&'static str] {
     match engine {
         Engine::Mysql => &CLIENTS[0..2],
-        Engine::Postgresql => &CLIENTS[2..5],
-        Engine::Mongodb => &CLIENTS[5..],
+        Engine::Mariadb => &CLIENTS[2..4],
+        Engine::Postgresql => &CLIENTS[4..7],
+        Engine::Mongodb => &CLIENTS[7..],
     }
 }
 
@@ -1153,12 +1322,13 @@ mod tests {
     #[test]
     fn engines_parse_and_have_their_usual_ports() {
         assert_eq!(Engine::parse("MySQL"), Some(Engine::Mysql));
+        assert_eq!(Engine::parse("MariaDB"), Some(Engine::Mariadb));
         assert_eq!(Engine::parse("postgres"), Some(Engine::Postgresql));
         assert_eq!(Engine::parse("pg"), Some(Engine::Postgresql));
         assert_eq!(Engine::parse("mongo"), Some(Engine::Mongodb));
         assert_eq!(Engine::parse("redis"), None);
         let ports: Vec<u16> = ENGINES.iter().map(|e| e.usual_port()).collect();
-        assert_eq!(ports, [3306, 5432, 27017]);
+        assert_eq!(ports, [3306, 3306, 5432, 27017]);
     }
 
     /// D1's settings, and the paths: binaries in db/, data in data/, logs in log/. Paths are compared
@@ -1189,6 +1359,31 @@ mod tests {
         assert_eq!(mysql.log.as_deref().map(slash).as_deref(), Some("/h/.devid/log/mysql.log"));
         assert_eq!(mysql.ready_file.is_some(), cfg!(unix), "its socket shows it is Devid's, where there is one");
 
+        // MariaDB: the same, without MySQL's X Protocol, and with a certificate and a folder for
+        // temporary files of its own (D-071).
+        let maria = spec(&p, Engine::Mariadb, "11.8", 3308);
+        assert_eq!(slash(&maria.program), format!("/h/.devid/db/mariadb-11.8/bin/{}", exe("mariadbd")));
+        let a: Vec<String> = args(&maria).iter().map(|x| x.replace('\\', "/")).collect();
+        for flag in [
+            "--port=3308",
+            "--bind-address=127.0.0.1",
+            "--skip-log-bin",
+            "--performance-schema=OFF",
+            "--datadir=/h/.devid/data/mariadb-11.8",
+            "--socket=/h/.devid/run/mariadb.sock",
+            "--tmpdir=/h/.devid/run/mariadb-11.8-tmp",
+            "--ssl-cert=/h/.devid/data/mariadb-11.8/devid-cert.pem",
+            "--ssl-key=/h/.devid/data/mariadb-11.8/devid-key.pem",
+        ] {
+            assert!(a.iter().any(|x| x == flag), "{flag} in {a:?}");
+        }
+        assert_eq!(a[0], "--no-defaults");
+        assert!(!a.iter().any(|x| x.starts_with("--mysqlx")), "MariaDB refuses an option it does not know: {a:?}");
+        assert_eq!((maria.stop_signal, maria.ready_port), (crate::sys::SIGTERM, Some(3308)));
+        assert!(maria.ready_greeting && !mysql.ready_greeting, "only MariaDB is ready at its greeting");
+        let libs = maria.env.iter().find(|(k, _)| k == "LD_LIBRARY_PATH");
+        assert_eq!(libs.is_some(), cfg!(target_os = "linux"), "only Linux needs the bundled libcrypt.so.1 (D-071)");
+
         let pg = spec(&p, Engine::Postgresql, "18", 5433);
         let a = args(&pg).join(" ").replace('\\', "/");
         assert!(a.contains("-D /h/.devid/data/postgresql-18 -p 5433 -c listen_addresses=127.0.0.1"), "{a}");
@@ -1215,14 +1410,53 @@ mod tests {
         assert_eq!(libs.is_some(), cfg!(target_os = "linux"), "only Linux needs the bundled OpenSSL 3 (D-058)");
     }
 
-    /// MySQL refuses a socket path over 103 bytes (D1); PostgreSQL and MongoDB run without one.
-    /// Windows uses none, so nothing is refused there.
+    /// The archive's SQL, one statement per line as `--bootstrap` reads it, without the lines that
+    /// name this computer.
+    #[test]
+    fn mariadbs_setup_sql_makes_root_without_a_password() {
+        let files =
+            ["CREATE TABLE a;\n-- no newline at the end".to_string(), "SELECT 1 INTO @current_hostname;\nB;\n".into()];
+        assert_eq!(
+            mariadb_setup_sql(&files),
+            "CREATE DATABASE mysql;\nUSE mysql;\nSET @auth_root_socket=NULL;\nCREATE TABLE a;\n-- no newline at the end\nB;\n"
+        );
+    }
+
+    /// A first start that was cut off between the data and the certificate makes only the
+    /// certificate the next time.
+    #[test]
+    fn mariadb_is_set_up_once_its_certificate_is_there() {
+        let home = std::env::temp_dir().join(format!("devid-db-maria-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let p = Paths { home: home.clone() };
+        let d = data(&p, Engine::Mariadb, "11.8");
+        fs::create_dir_all(d.join("mysql")).unwrap();
+        assert!(!initialized(&p, Engine::Mariadb, "11.8"));
+        init(&p, Engine::Mariadb, "11.8").unwrap();
+        assert!(initialized(&p, Engine::Mariadb, "11.8"));
+        let (cert, key) = mariadb_cert(&p, "11.8");
+        let made = fs::read_to_string(&key).unwrap();
+        assert!(made.contains("PRIVATE KEY") && fs::read_to_string(cert).unwrap().contains("BEGIN CERTIFICATE"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&key).unwrap().permissions()) & 0o777, 0o600);
+        init(&p, Engine::Mariadb, "11.8").unwrap();
+        assert_eq!(fs::read_to_string(&key).unwrap(), made, "made once");
+        prepare(&p, Engine::Mariadb, "11.8").unwrap();
+        assert!(mariadb_tmp(&p, "11.8").is_dir());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// MySQL and MariaDB refuse a socket path over 103 bytes (D1); PostgreSQL and MongoDB run without
+    /// one. Windows uses none, so nothing is refused there.
     #[test]
     fn a_long_home_turns_sockets_off_or_stops_mysql() {
         let long = format!("/{}", "x".repeat(100));
         let p = paths(&long);
         match cfg!(unix) {
-            true => assert!(check_socket(&p, Engine::Mysql, 3306).unwrap_err().contains("shorter DEVID_HOME")),
+            true => {
+                assert!(check_socket(&p, Engine::Mysql, 3306).unwrap_err().contains("shorter DEVID_HOME"));
+                assert!(check_socket(&p, Engine::Mariadb, 3306).unwrap_err().starts_with("MariaDB's socket path"));
+            }
             false => assert!(check_socket(&p, Engine::Mysql, 3306).is_ok()),
         }
         assert!(check_socket(&p, Engine::Postgresql, 5432).is_ok());
@@ -1240,6 +1474,7 @@ mod tests {
         assert_eq!(pick_port(Engine::Postgresql, &[], dbngin), Some(5433));
         assert_eq!(pick_port(Engine::Mongodb, &[], dbngin), Some(27017));
         assert_eq!(pick_port(Engine::Mysql, &[3307], dbngin), Some(3308), "a port Devid uses is skipped");
+        assert_eq!(pick_port(Engine::Mariadb, &[3306], |_| false), Some(3307), "next to Devid's own MySQL");
         assert_eq!(pick_port(Engine::Mysql, &[], |_| true), None);
     }
 
@@ -1332,6 +1567,7 @@ mod tests {
                 "DB_PASSWORD=pw"
             ]
         );
+        assert_eq!(env_lines(Engine::Mariadb, 3308, "shop", "pw", None)[0], "DB_CONNECTION=mariadb");
         assert_eq!(
             env_lines(Engine::Postgresql, 5433, "postgres", "", None),
             ["DB_CONNECTION=pgsql", "DB_HOST=127.0.0.1", "DB_PORT=5433", "DB_USERNAME=postgres", "DB_PASSWORD="]
@@ -1350,8 +1586,11 @@ mod tests {
     #[test]
     fn each_engine_brings_its_clients() {
         assert_eq!(clients(Engine::Mysql), ["mysql", "mysqldump"]);
+        assert_eq!(clients(Engine::Mariadb), ["mariadb", "mariadb-dump"]);
         assert_eq!(clients(Engine::Postgresql), ["psql", "pg_dump", "pg_restore"]);
+        assert_eq!(clients(Engine::Mongodb), ["mongosh"]);
         assert_eq!(client_engine("mongosh"), Some(Engine::Mongodb));
+        assert_eq!(client_engine("mysqldump"), Some(Engine::Mysql), "MariaDB never takes MySQL's names");
         assert_eq!(client_engine("php"), None);
         let p = paths("/h/.devid");
         // `mongosh.exe` on Windows, which joins with `\`.
