@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". K5, the guide, 0.27.0-rc.1 and the release, is under way, see "K5". No released Devid has MariaDB yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". K5, the guide, 0.27.0-rc.1 and the release, is under way: rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS, see "K5" and "rc.1 results". 0.27.0 is the first release with MariaDB.
 
 ## Why
 
@@ -285,6 +285,28 @@ The guide's commands from MySQL to MariaDB ran on the owner's M1 on 2026-12-27, 
 **Not covered by these machines:** macOS 12 to 14, Intel Macs by hand, and Windows 11 itself, since the VPS is Windows Server 2025. The guide says that MariaDB has only been tried on macOS 15 and newer.
 
 **Then 0.27.0:** its version pull request with the README and CONTRIBUTING, the release, the guide, and the closing docs.
+
+### rc.1 results (2026-12-27)
+
+0.27.0-rc.1 was published at 14:39 UTC (run 52121783320): 11 files that match `checksums.txt`, and `devid-latest` and GitHub's Latest still on 0.26.0.
+
+| | Owner's M1 | Ubuntu 24.04 VM | Windows Server 2025 VPS |
+|---|---|---|---|
+| Update to rc.1 | from 0.26.0, 5 s, a site away for 0.5 s | from 0.26.0, 6 s, a site away for 0.9 s | from 0.25.1, 75 s (below) |
+| Sites, settings, accounts and databases from before | same | same | same |
+| Ports | MariaDB 3309, Devid's MySQL 3307, DBngin's on 3306, 3308 and 5432 with the same process IDs | 3307 and 3306 | 3307 and 3306 |
+| A MySQL dump into MariaDB, `mariadb-dump` and back | passed | passed | passed |
+| WordPress on MariaDB over HTTPS | passed | passed | passed, with WP-CLI put there by hand (below) |
+| MariaDB after a restart | of the daemon: back after a clean stop | of the daemon and of the VM: the same | of Windows: the same, stopped in 1.7 s |
+| Memory, MariaDB and MySQL | 98 MB and 232 MB (footprint) | 111 MB and 205 MB (Pss) | 478 MB and 406 MB private, 120 MB and 221 MB in the working set |
+
+On the M1, `devid mcp`'s database tools work with `mariadb`: 13 tools that only read, 23 with `--allow-changes`.
+
+1. **`devid new wordpress` failed on Windows,** before WordPress or MariaDB came into it: Devid could not read WP-CLI's newest release. It asked curl for the redirect with `-o /dev/null -w`. Windows' own curl 8.8.0 exits 43 on `-w` for github.com, and `/dev/null` is no path there (exit 23). 0.25 and 0.26 have the same code. 0.27.0 reads the headers instead, and `windows-e2e.ps1`, which only made a Laravel project, now makes a WordPress site on MariaDB too.
+2. **The VPS's 75 s** went to its old MySQL. 0.25.1 asked it to stop, it logged "Normal shutdown" and never finished, so Devid ended it after 60 s; its data was intact. It had started at boot, while the VPS's clock ran 15 hours ahead before it was set back, which is the likely cause. Under rc.1 it stopped in 2.2 s.
+3. **WordPress's first files took 6 minutes on the VPS,** with little work for PHP or the disk, probably Defender's first look at thousands of files.
+
+**Not checked with rc.1:** the app's Databases page by hand on any of the three (step 5), and MariaDB after a restart of the M1.
 
 ## Milestones
 
