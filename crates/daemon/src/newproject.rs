@@ -70,7 +70,7 @@ pub const TEMPLATES: [Template; 15] = [
         dbs: DBS,
         node: None,
     },
-    Template { key: "wordpress", label: "WordPress", kits: &[], dbs: &["mysql"], node: None },
+    Template { key: "wordpress", label: "WordPress", kits: &[], dbs: &["mysql", "mariadb"], node: None },
     Template { key: "symfony", label: "Symfony", kits: &["", "skeleton"], dbs: DBS, node: None },
     Template { key: "codeigniter", label: "CodeIgniter 4", kits: &[], dbs: &[], node: None },
     Template { key: "static", label: "Static HTML", kits: &[], dbs: &[], node: None },
@@ -122,7 +122,7 @@ pub const TEMPLATES: [Template; 15] = [
     },
 ];
 
-const DBS: &[&str] = &["sqlite", "mysql", "pgsql"];
+const DBS: &[&str] = &["sqlite", "mysql", "mariadb", "pgsql"];
 
 pub fn find(key: &str) -> Result<&'static Template, String> {
     TEMPLATES.iter().find(|t| t.key == key).ok_or_else(|| {
@@ -261,6 +261,7 @@ pub fn choose(t: &Template, kit: Option<&str>, db: Option<&str>) -> Result<(Stri
     Ok(match db {
         _ if skeleton => (kit, None, false),
         Some("mysql") => (kit, Some(Engine::Mysql), false),
+        Some("mariadb") => (kit, Some(Engine::Mariadb), false),
         Some("pgsql") => (kit, Some(Engine::Postgresql), false),
         Some("sqlite") => (kit, None, true),
         _ => (kit, None, false),
@@ -688,9 +689,9 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
             r.composer(&parent, &args)?;
             host.step("Setting .env: URL, database, Mail");
             let mut pairs = vec![pair("APP_URL", &o.url)];
-            if let Some((engine, port, password)) = &account {
+            if let Some(a) = &account {
                 let name = db_name(&o.name);
-                for line in crate::db::env_lines(*engine, *port, &name, password, Some(&name)) {
+                for line in crate::db::env_lines(a.engine, a.port, &name, &a.password, Some(&name)) {
                     if let Some((k, v)) = line.split_once('=') {
                         pairs.push(pair(k, v));
                     }
@@ -720,7 +721,7 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
                 r.composer(&o.dir, &["require", "webapp"])?;
                 host.step("Setting .env.local: database, Mail");
                 let url = match &account {
-                    Some((engine, port, password)) => symfony_db_url(*engine, *port, &db_name(&o.name), password),
+                    Some(a) => symfony_db_url(a, &db_name(&o.name)),
                     None => "sqlite:///%kernel.project_dir%/var/data_%kernel.environment%.db".into(),
                 };
                 let mut pairs = vec![pair("DATABASE_URL", &format!("\"{url}\""))];
@@ -888,16 +889,24 @@ app.listen(port, '127.0.0.1', () => {
 });
 "#;
 
+/// The account a project got, and the server it is on.
+pub struct Account {
+    pub engine: Engine,
+    pub series: String,
+    pub port: u16,
+    pub password: String,
+}
+
 /// The template's database account, made before any tool runs, so a missing server or a taken
-/// name stops the job before it downloads anything. Returns (engine, port, password).
-fn account(o: &Options, host: &dyn Host, made: &mut Made) -> Result<Option<(Engine, u16, String)>, String> {
+/// name stops the job before it downloads anything.
+fn account(o: &Options, host: &dyn Host, made: &mut Made) -> Result<Option<Account>, String> {
     let Some(engine) = o.db else { return Ok(None) };
     host.step("Making the database account");
-    let (_, port) = host.database(engine)?;
+    let (series, port) = host.database(engine)?;
     let name = db_name(&o.name);
     let password = host.add_account(engine, &name)?;
     made.account = Some((engine, name, password.clone()));
-    Ok(Some((engine, port, password)))
+    Ok(Some(Account { engine, series, port, password }))
 }
 
 /// The `.env` lines that send an app's mail to Mail, while Mail is on (D-049).
@@ -918,24 +927,27 @@ fn pair(key: &str, value: &str) -> (String, String) {
 }
 
 /// Doctrine's URL for a Devid account. Generated passwords are letters and digits; a chosen one
-/// may hold characters a URL must escape.
-pub fn symfony_db_url(engine: Engine, port: u16, name: &str, password: &str) -> String {
-    let password: String = password
+/// may hold characters a URL must escape. Doctrine takes MariaDB for MySQL unless `serverVersion`
+/// names it, with a version of three parts.
+pub fn symfony_db_url(a: &Account, name: &str) -> String {
+    let (series, port) = (&a.series, a.port);
+    let password: String = a
+        .password
         .bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
         })
         .collect();
-    match engine {
-        Engine::Postgresql => {
-            format!("postgresql://{name}:{password}@127.0.0.1:{port}/{name}?serverVersion=18&charset=utf8")
-        }
-        _ => format!("mysql://{name}:{password}@127.0.0.1:{port}/{name}?serverVersion=8.4&charset=utf8mb4"),
-    }
+    let (scheme, version, charset) = match a.engine {
+        Engine::Postgresql => ("postgresql", series.clone(), "utf8"),
+        Engine::Mariadb => ("mysql", format!("{series}.0-MariaDB"), "utf8mb4"),
+        _ => ("mysql", series.clone(), "utf8mb4"),
+    };
+    format!("{scheme}://{name}:{password}@127.0.0.1:{port}/{name}?serverVersion={version}&charset={charset}")
 }
 
-/// WordPress through WP-CLI, on a MySQL account of Devid's (N1's findings: the zip, a checksum
+/// WordPress through WP-CLI, on a MySQL or MariaDB account of Devid's (N1's findings: the zip, a checksum
 /// check, and `siteurl` checked after the install).
 fn wordpress(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Result<(), String> {
     host.step("Getting WP-CLI");
@@ -945,8 +957,8 @@ fn wordpress(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Resul
     {
         r.note(&format!("downloaded WP-CLI {version}, its SHA-512 checked"));
     }
-    let Some((_, port, password)) = account(o, host, made)? else {
-        return Err("WordPress needs MySQL".into());
+    let Some(Account { port, password, .. }) = account(o, host, made)? else {
+        return Err("WordPress needs a database".into());
     };
     host.step("Downloading WordPress");
     // `wp core download`'s own archive is a .tar.gz, which WP-CLI 2.12 unpacks with names cut at
@@ -1124,6 +1136,7 @@ mod tests {
             ("react".into(), Some(Engine::Mysql), false)
         );
         assert_eq!(choose(laravel, None, Some("pgsql")).unwrap().1, Some(Engine::Postgresql));
+        assert_eq!(choose(laravel, None, Some("mariadb")).unwrap(), (String::new(), Some(Engine::Mariadb), false));
         assert!(choose(laravel, Some("angular"), None).unwrap_err().contains("react, vue, svelte, livewire"));
         assert!(choose(laravel, None, Some("mongodb")).is_err());
         let symfony = find("symfony").unwrap();
@@ -1132,7 +1145,8 @@ mod tests {
         assert!(choose(symfony, Some("skeleton"), Some("mysql")).is_err());
         let wordpress = find("wordpress").unwrap();
         assert_eq!(choose(wordpress, None, None).unwrap().1, Some(Engine::Mysql));
-        assert!(choose(wordpress, None, Some("pgsql")).is_err());
+        assert_eq!(choose(wordpress, None, Some("mariadb")).unwrap().1, Some(Engine::Mariadb));
+        assert!(choose(wordpress, None, Some("pgsql")).unwrap_err().contains("--db mysql, mariadb, not pgsql"));
         assert!(choose(find("php").unwrap(), None, Some("mysql")).is_err());
         assert!(choose(find("static").unwrap(), Some("react"), None).is_err());
         assert!(find("next").unwrap().node.is_some());
@@ -1298,12 +1312,20 @@ mod tests {
         assert_eq!(hide_secret("--dbpass=abc"), "--dbpass=…");
         assert_eq!(hide_secret("--admin_password=abc"), "--admin_password=…");
         assert_eq!(hide_secret("--dbname=shop"), "--dbname=shop");
+        let url = |engine, series: &str, port, password: &str| {
+            symfony_db_url(&Account { engine, series: series.into(), port, password: password.into() }, "shop")
+        };
         assert_eq!(
-            symfony_db_url(Engine::Mysql, 3307, "shop", "a@b%c"),
+            url(Engine::Mysql, "8.4", 3307, "a@b%c"),
             "mysql://shop:a%40b%25c@127.0.0.1:3307/shop?serverVersion=8.4&charset=utf8mb4"
         );
-        assert!(
-            symfony_db_url(Engine::Postgresql, 5433, "shop", "x").starts_with("postgresql://shop:x@127.0.0.1:5433/")
+        assert_eq!(
+            url(Engine::Mariadb, "11.8", 3308, "x"),
+            "mysql://shop:x@127.0.0.1:3308/shop?serverVersion=11.8.0-MariaDB&charset=utf8mb4"
+        );
+        assert_eq!(
+            url(Engine::Postgresql, "18", 5433, "x"),
+            "postgresql://shop:x@127.0.0.1:5433/shop?serverVersion=18&charset=utf8"
         );
     }
 
@@ -1313,7 +1335,7 @@ mod tests {
         let get = |k: &str| v.as_array().unwrap().iter().find(|t| t["template"] == k).unwrap().clone();
         assert!(get("laravel")["limits"][0].as_str().unwrap().contains("22.18+"));
         assert_eq!(get("php")["limits"], json!([]));
-        assert_eq!(get("wordpress")["dbs"], json!(["mysql"]));
+        assert_eq!(get("wordpress")["dbs"], json!(["mysql", "mariadb"]), "the first is the default");
         let none = templates_json(false, None);
         assert!(none.as_array().unwrap()[0]["limits"][0].as_str().unwrap().contains("no PHP"));
         assert_eq!(none.as_array().unwrap().iter().find(|t| t["template"] == "static").unwrap()["limits"], json!([]));

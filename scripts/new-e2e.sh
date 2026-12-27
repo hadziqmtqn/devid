@@ -7,7 +7,7 @@
 # create tool whose options change shows within a week. No sudo; the system is left alone.
 #   scripts/new-e2e.sh <path to devid> [project ...]
 # The projects are the names in CASES; given names, only those run.
-# SPARE_PORTS=1 keeps MySQL, PostgreSQL and the dev servers off their usual ports (3306, 5432, 3000,
+# SPARE_PORTS=1 keeps the databases and the dev servers off their usual ports (3306, 5432, 3000,
 # 4321, 5173), for a computer whose own servers use them. It moves each dev server with `devid app
 # set`, which also makes the daemon listen for on-demand visits, so only a run without it shows
 # that `devid new` alone does. NEW_E2E_LOGS=<dir> keeps the logs there.
@@ -34,6 +34,9 @@ CASES=(
   "wp-subdomain|wordpress --multisite subdomain|200|wp-content|network subdomain"
   "laravel-mysql|laravel --db mysql|200|Laravel|env DB_CONNECTION=mysql"
   "symfony-mysql|symfony --db mysql|404|Welcome to Symfony|sql"
+  "laravel-mariadb|laravel --db mariadb|200|Laravel|env DB_CONNECTION=mariadb"
+  "symfony-mariadb|symfony --db mariadb|404|Welcome to Symfony|sql MariaDB"
+  "wp-mariadb|wordpress --db mariadb|200|wp-content|wp MariaDB"
   "laravel-pgsql|laravel --db pgsql|200|Laravel|env DB_CONNECTION=pgsql"
   "symfony-pgsql|symfony --db pgsql|404|Welcome to Symfony|sql"
   "kit-react|laravel --kit react|200|Laravel|build"
@@ -90,8 +93,9 @@ visit() {
   done
 }
 
-# The checks after a page: build (a kit's built assets), env <line> (in .env), sql (Symfony reaches
-# its database), wp (WordPress's URL and login page), network <kind> (a WordPress network, D-065: a
+# The checks after a page: build (a kit's built assets), env <line> (in .env), sql [text] (Symfony
+# reaches its database, whose version has the text), wp [text] (WordPress's URL and login page, and
+# the text in its database's version), network <kind> (a WordPress network, D-065: a
 # second site, its page and its admin, which sends the visitor to its login page), node (stop the
 # dev server again).
 more() {
@@ -100,9 +104,15 @@ more() {
     "") ;;
     build) [ -f "$dir/public/build/manifest.json" ] || { echo "no public/build/manifest.json"; return 1; } ;;
     env\ *) grep -qx -- "${check#env }" "$dir/.env" || { echo ".env has no ${check#env }"; return 1; } ;;
-    sql) (cd "$dir" && "$BIN/php" bin/console dbal:run-sql 'SELECT 1' >/dev/null) || { echo "dbal:run-sql failed"; return 1; } ;;
-    wp)
-      local url
+    sql | sql\ *)
+      local version text="${check#sql}"
+      version="$(cd "$dir" && "$BIN/php" bin/console dbal:run-sql 'SELECT VERSION()')" || { echo "dbal:run-sql failed"; return 1; }
+      [[ "$version" == *"${text# }"* ]] || { echo "the database is $version"; return 1; }
+      ;;
+    wp | wp\ *)
+      local url version text="${check#wp}"
+      version="$(cd "$dir" && "$BIN/wp" eval 'echo $GLOBALS["wpdb"]->db_server_info();')" || { echo "wp eval failed"; return 1; }
+      [[ "$version" == *"${text# }"* ]] || { echo "the database is $version"; return 1; }
       url="$(cd "$dir" && "$BIN/wp" option get siteurl)" || { echo "wp option get siteurl failed"; return 1; }
       [ "$url" = "https://$name.test:$HTTPS" ] || { echo "siteurl is $url"; return 1; }
       visit "$name" 200 user_login /wp-login.php || { echo "wp-login.php: $VISIT"; return 1; }
@@ -130,7 +140,7 @@ dns_port = 15353
 update_check_minutes = 0
 EOF
 if [ -n "${SPARE_PORTS:-}" ]; then
-  printf '\n[databases.mysql]\nport = 13306\n\n[databases.postgresql]\nport = 15432\n' >>"$DEVID_HOME/config.toml"
+  printf '\n[databases.%s]\nport = %s\n' mysql 13306 mariadb 13307 postgresql 15432 >>"$DEVID_HOME/config.toml"
 fi
 
 # The tools run as on a user's computer: some skip their prompts, or more, when they see CI.

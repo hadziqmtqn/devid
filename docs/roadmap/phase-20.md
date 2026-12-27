@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, was built on 2026-12-27 and checked on the owner's M1; its Linux and Windows end-to-end tests run in CI, see "K3 results". K4 comes next. No released Devid has MariaDB yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". No released Devid has MariaDB yet.
 
 ## Why
 
@@ -85,7 +85,7 @@ The owner allows a second sidebar if four tabs crowd the page. Both were drawn o
 
 - **Four tabs for this phase,** without the port in windows up to 900 px wide, where the Logs and Mail pages change their layout too. The server's card below the tabs shows the port anyway.
 - **The second sidebar is the alternative,** if the owner prefers it on seeing K4's page, or when more engines come. Its server card then needs a layout for narrow windows.
-- **K4 measures the tabs again** in the real app on Linux and Windows, whose fonts are not macOS's.
+- **K4 measured the tabs again** with stand-ins for the fonts of Linux and Windows ("K4 results"). The real app on those two systems is left to K5's rc.
 
 ### Costs
 
@@ -232,7 +232,36 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 
 **Checked:**
 - **On the owner's M1:** all tests, `scripts/db-e2e.sh` with the four released engines, and by hand a killed daemon, 12.3 next to 11.8's data and back, a dump, and a password for `root`. DBngin's servers were not touched.
-- **For Linux and Windows** only clippy ran here. Their end-to-end tests now include MariaDB (`db-e2e.sh` on Ubuntu and Arch, `windows-e2e.ps1`) and run in CI once the branch is pushed. **Until they pass, K3 is not done.**
+- **In CI** (devid#257, 2026-12-27): every check passed. `db-e2e.sh` ran MariaDB 11.8.10 on Ubuntu, Arch and macOS, and `windows-e2e.ps1` did on Windows. Before the push, only clippy had run here for Linux and Windows.
+
+## K4 results (2026-12-27)
+
+**MariaDB is in the app, `devid new` and `devid mcp`.** What is left of K4 is the owner's own try of the fourth tab.
+
+1. **The Databases page** has four tabs: MySQL, MariaDB, PostgreSQL, MongoDB. Up to a window width of 900 px they leave out the ports, which the server's card shows anyway.
+2. **The New project sheet** offers MariaDB for Laravel, Symfony and WordPress. WordPress had no database field before, since it had only MySQL.
+3. **`devid new --db mariadb`** works for the same three. The defaults stay: SQLite for Laravel and Symfony, MySQL for WordPress. The TUI's wizard has the same choices.
+4. **Symfony's `DATABASE_URL`** names the server: `serverVersion=11.8.0-MariaDB`. Without that, Doctrine takes MariaDB for MySQL. The version is now the series of the account's own server for every engine; before, it was always 8.4 or 18, also on MySQL 9.7 or PostgreSQL 17.
+5. **`devid mcp`:** the five database tools and `new_project` take `mariadb`. A test keeps the tools' list of engines the same as the daemon's.
+6. **The weekly template check** (`new-e2e.sh`, `new-templates.yml`) makes Laravel, Symfony and WordPress on MariaDB, and asks each project which server it is on, so MySQL in MariaDB's place fails it.
+
+**The four tabs, measured** in macOS's WebKit with the real page, every server shown as running, and three fonts. The app's font list ends in `sans-serif`, which is Arial on Windows; Verdana is about as wide as DejaVu Sans on Linux.
+
+| Window | Room for the tabs | macOS's font | Arial | Verdana |
+|---|---|---|---|---|
+| 760 px, the smallest, without ports | 512 px | 326 | 322 | 338 |
+| 900 px, the last without ports | 652 px | 326 | 322 | 338 |
+| 901 px, the first with ports | 653 px | 497, or 518 with five-digit ports | 493, or 512 | 509, or 529 |
+| 1080 px, the default | 672 px | 497, or 518 | 493, or 512 | 509, or 529 |
+
+So the tabs have room to spare at every size, and nothing here asks for the second sidebar.
+
+**Checked on the owner's M1,** in throwaway homes, with the released MariaDB 11.8.10:
+- **`new-e2e.sh`:** all six projects were made and answered: Laravel, Symfony and WordPress on MariaDB, Symfony on MySQL and PostgreSQL, and WordPress on MySQL.
+- **The app's page** in a hidden WebKit window with a real daemon: the first start with its download, an account, off and on, the arrow keys, light and dark, 760 × 520, and a Laravel project made from the sheet on MariaDB. No errors on the page.
+- **`devid mcp`,** as a client would use it: start, a database, an account, its `.env` lines, and a WordPress project on MariaDB.
+- **All tests** of the daemon, the CLI and the app, and clippy, also for Linux and Windows (the daemon and the CLI).
+- **Not checked:** the buttons in the app's own window, since these tests may not press them, and the app on Linux and Windows.
 
 ## Milestones
 

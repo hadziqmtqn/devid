@@ -1673,4 +1673,9 @@ See ARCHITECTURE, "PHP runtime".
 - **K3 (2026-12-27)** put MariaDB in the daemon, the CLI and the TUI, and changed two details of K1:
   - **Ready means the server's greeting,** the first bytes it sends on a connection, not a sign-in. On the owner's M1 a SIGTERM at the open port hung 40 of 40 starts of each series, and right after the greeting none of 40. A stop that comes earlier waits for the greeting.
   - **`mariadb-upgrade` is not run:** MariaDB itself says that a new version in the same series does not need it, and Devid never opens one series' data with another.
-- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. The builds are published (K2), and the daemon, the CLI and the TUI use them (K3), in no release yet.
+  - Its end-to-end tests pass on macOS, Ubuntu, Arch and Windows (devid#257).
+- **K4 (2026-12-27)** put it in the app, `devid new` and `devid mcp`:
+  - **The app keeps four tabs,** without the ports in windows up to 900 px wide. Measured again, they need 338 px of the smallest window's 512. The owner has yet to see them.
+  - **WordPress has a choice of database now,** MySQL (the default) or MariaDB. D-063 gave it MySQL only.
+  - **Symfony's `serverVersion`** is the series of the account's own server, with `-MariaDB` for MariaDB, since Doctrine takes it for MySQL otherwise.
+- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. The builds are published (K2), and the daemon, the CLI, the TUI (K3), the app, `devid new` and `devid mcp` (K4) use them, in no release yet.

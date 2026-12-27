@@ -87,6 +87,8 @@ fn new_projects_from_the_php_templates() {
         "codeigniter",
         "static",
         "--kit react, vue, svelte, livewire",
+        "--db sqlite, mysql, mariadb, pgsql",
+        "--db mysql, mariadb",
         "next",
         "express",
     ] {
@@ -97,7 +99,8 @@ fn new_projects_from_the_php_templates() {
     assert!(fails(&home, &["new", "php", "1blog"]).contains("not a project name"));
     assert!(fails(&home, &["new", "rails", "blog"]).contains("no template"));
     assert!(fails(&home, &["new", "next", "blog", "--php", "8.5"]).contains("uses no PHP"));
-    assert!(fails(&home, &["new", "laravel", "blog", "--db", "mongodb"]).contains("sqlite, mysql, pgsql"));
+    assert!(fails(&home, &["new", "laravel", "blog", "--db", "mongodb"]).contains("sqlite, mysql, mariadb, pgsql"));
+    assert!(fails(&home, &["new", "wordpress", "blog", "--db", "sqlite"]).contains("--db mysql, mariadb, not sqlite"));
     assert!(fails(&home, &["new", "symfony", "blog", "--kit", "skeleton", "--db", "mysql"]).contains("skeleton"));
     assert!(fails(&home, &["new", "laravel", "blog", "--php", "8.4"]).contains("PHP 8.4 is not installed"));
     // D-065: networks are WordPress's; clap refuses other kinds before the daemon sees them.

@@ -7,8 +7,9 @@ use std::{io::ErrorKind, path::Path, process::Command};
 #[test]
 fn the_page_follows_the_daemon() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/page.mjs");
-    let engines = devid_daemon::db::ENGINES.map(|e| e.name());
-    let out = match Command::new("node").arg(script).args(engines).output() {
+    let engines = devid_daemon::db::ENGINES.map(|e| e.name()).join(",");
+    let templates = devid_daemon::newproject::templates_json(true, None).to_string();
+    let out = match Command::new("node").arg(script).args([engines, templates]).output() {
         Ok(out) => out,
         Err(e) if e.kind() == ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
             return eprintln!("skipped: no node on PATH");
