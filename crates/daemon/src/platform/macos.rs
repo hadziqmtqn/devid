@@ -30,6 +30,8 @@ pub const REDIRECT: Option<&str> = Some("pf");
 /// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
 pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
 pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
+/// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
+pub const OTHER_PHP: &str = " (Devid's bin must come before Homebrew)";
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
 pub const REDIRECT_FIX: &str = "another app switched pf off on loopback (often OrbStack, Docker, UTM, Parallels \
      Desktop or Internet Sharing); run `devid helper install`";

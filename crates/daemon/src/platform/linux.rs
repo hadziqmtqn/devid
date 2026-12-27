@@ -44,6 +44,8 @@ pub const REDIRECT: Option<&str> = Some("nftables");
 /// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
 pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
 pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
+/// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
+pub const OTHER_PHP: &str = " (Devid's bin must come before any other folder with a php, such as /usr/bin)";
 pub const REDIRECT_FIX: &str =
     "the nftables redirect is not loaded (a firewall tool may have flushed the ruleset); run `devid helper install`";
 pub const SERVICE: &str = "systemd user unit devid.service";

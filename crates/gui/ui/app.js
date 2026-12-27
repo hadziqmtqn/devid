@@ -3158,22 +3158,28 @@ function renderChrome() {
     : [btn('Start all', startAll, 'primary')]));
 }
 
+/** What the page shows from the status, whatever its own data: the error, or the notes at its top. */
+const statusText = () => S.status ? [versionBanner(), portsBanner()].map((b) => b?.textContent || '').join('\n') : 'error ' + S.error;
+let shownStatus = null; // statusText() when the page was last drawn
+
 function renderPage() {
+  const status = statusText();
   // A page that can update in place does: the inbox keeps its open email's frame.
-  if (S.status && S.data[S.page] && PAGES[S.page].patch?.(S.data[S.page])) return;
+  if (S.status && S.data[S.page] && status === shownStatus && PAGES[S.page].patch?.(S.data[S.page])) return;
   if (menuOpen || tipOpen || (!$('overlay').hidden && !S.ext)) { S.dirty = true; return; }
   // Typing in a field: redraw once it loses focus, so a poll never undoes what is typed.
   if (document.activeElement?.matches('#page input.dv-input')) { S.dirty = true; return; }
   S.dirty = false;
   const page = $('page');
   page.parentElement.classList.toggle('is-panes', !!S.status && (S.page === 'logs' || (S.page === 'mail' && inboxShown() && !!S.data.mail?.list)));
+  const data = S.data[S.page];
+  if (S.status && !data) return;
+  shownStatus = status;
   if (!S.status) {
     page.replaceChildren(h('div.dv-banner', { role: 'status' }, h('span.dv-dot.bad'),
       text(h('span.dv-strong', {}, 'Devid is not running'), S.error || '')));
     return;
   }
-  const data = S.data[S.page];
-  if (!data) return;
   const scroll = page.parentElement.scrollTop;
   const kept = ['lg-list', 'logbox', 'mx-items'].map((id) => [id, $(id)?.scrollTop]);
   page.replaceChildren(...[versionBanner(), portsBanner(), PAGES[S.page].render(data)].flat().filter(Boolean));
@@ -3183,12 +3189,18 @@ function renderPage() {
   if (box && (S.log.follow || S.logPanel)) box.scrollTop = box.scrollHeight;
 }
 
+/** Whether version `a` came before `b`: 0.26.0-rc.1, 0.26.0-rc.2, 0.26.0, 0.26.1. */
+function older(a, b) {
+  const parts = (v) => { const [release, rc] = v.split('-rc.'); return [...release.split('.'), rc || Infinity].map(Number); };
+  const x = parts(a), y = parts(b), i = x.findIndex((n, k) => n !== y[k]);
+  return i >= 0 && x[i] < y[i];
+}
+
 /** G4: the app and the daemon come from the same release; say what to do when they differ. */
 function versionBanner() {
   const app = window.DEVID_APP_VERSION;
   const daemon = S.status?.version;
   if (!app || !daemon || app === daemon) return null;
-  const older = (a, b) => a.split('.').map(Number).reduce((r, n, i) => r || n - (Number(b.split('.')[i]) || 0), 0) < 0;
   const [title, sub] = older(app, daemon)
     ? ['Devid ' + daemon + ' is installed', 'This window is still ' + app + '. Close it' + (OS.icon ? ', and the ' + OS.icon + ' restarts as the new version.' : ' and open Devid again.')]
     : ['The Devid daemon is ' + daemon, 'This app is ' + app + '. Update the daemon with devid self-update in ' + OS.term + '.'];
@@ -3231,7 +3243,7 @@ async function refresh(force = false) {
     try {
       const data = await PAGES[key].load();
       const json = JSON.stringify(data);
-      if (key !== S.page || (!force && json === S.keys[key])) return;
+      if (key !== S.page || (!force && json === S.keys[key] && statusText() === shownStatus)) return;
       S.keys[key] = json;
       S.data[key] = data;
       renderChrome(); // the title may come from the data (a site's detail)
