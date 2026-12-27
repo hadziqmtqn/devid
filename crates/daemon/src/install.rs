@@ -612,14 +612,21 @@ pub fn ensure_wp_cli(paths: &Paths) -> io::Result<Option<String>> {
 }
 
 /// The tag that a GitHub `releases/latest` page redirects to, read without following it.
+/// Only the headers (`-I`): Windows' own curl 8.8.0 fails with `-w`, and `/dev/null` is no file there.
 fn latest_tag(page: &str) -> io::Result<String> {
-    let out = Command::new(sys::curl())
-        .args(["-fsS", "--proto", "=https", "-o", "/dev/null", "-w", "%{redirect_url}", page])
-        .output()?;
-    match release_tag(&String::from_utf8_lossy(&out.stdout)) {
+    let out = Command::new(sys::curl()).args(["-fsSI", "--proto", "=https", page]).output()?;
+    match location(&String::from_utf8_lossy(&out.stdout)).and_then(release_tag) {
         Some(tag) if out.status.success() => Ok(tag),
         _ => Err(err(format!("could not read the newest release from {page}"))),
     }
+}
+
+/// Where a response's headers redirect to. HTTP/2 names are in lower case, HTTP/1.1's are not.
+fn location(headers: &str) -> Option<&str> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("location").then(|| value.trim())
+    })
 }
 
 /// `v2.12.0` from `https://github.com/<owner>/<repo>/releases/tag/v2.12.0`: a `v`, then only
@@ -658,6 +665,17 @@ mod tests {
         assert_eq!(tag("https://github.com/wp-cli/wp-cli/releases/tag/2.12.0"), None, "WP-CLI's tags start with v");
         assert_eq!(tag("https://github.com/wp-cli/wp-cli/releases/tag/v"), None);
         assert_eq!(tag("https://github.com/wp-cli/wp-cli/releases/tag/v2.12.0/../../x"), None, "only a version");
+    }
+
+    #[test]
+    fn a_redirect_is_read_from_the_headers() {
+        let to = "https://github.com/wp-cli/wp-cli/releases/tag/v3.0.1";
+        assert_eq!(
+            location(&format!("HTTP/2 302 \r\ndate: Sun, 27 Dec 2026 15:00:00 GMT\r\nlocation: {to}\r\n\r\n")),
+            Some(to)
+        );
+        assert_eq!(location(&format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\n\r\n")), Some(to));
+        assert_eq!(location("HTTP/2 200 \r\ncontent-location: /x\r\n\r\n"), None, "no redirect");
     }
 
     /// The shims are hard links to the installed devid: `php`, or `php.exe` on Windows (D-066),

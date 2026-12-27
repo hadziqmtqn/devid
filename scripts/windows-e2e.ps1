@@ -11,9 +11,10 @@
 # upstream until a runtime release carries Windows builds. Mailpit, MySQL, MariaDB and PostgreSQL
 # come from Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches all three
 # servers, also PostgreSQL, which runs with a restricted token since it refuses an administrator's
-# (the runner's daemon is one), and `devid new laravel` makes a project with Composer. Last, sign-out: the messages
-# Windows sends then reach the daemon's hidden window, which answers only once everything,
-# the databases included, has stopped.
+# (the runner's daemon is one), `devid new laravel` makes a project with Composer, and
+# `devid new wordpress` one with WP-CLI on MariaDB. Last, sign-out: the messages Windows sends then
+# reach the daemon's hidden window, which answers only once everything, the databases included, has
+# stopped.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -263,6 +264,16 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
         Fail "hello.test's welcome page"
     }
     Write-Host 'ok: devid new made a Laravel project with Composer, and nginx serves it'
+
+    Step 'devid new wordpress, on MariaDB'
+    # Devid downloads WP-CLI itself here, with Windows' own curl.
+    $wordpress = Join-Path $work 'sites\wp'
+    Devid new wordpress wp --db mariadb --path $wordpress | Where-Object { $_ -notmatch 'sign in' } | Write-Host
+    if (-not (Test-Path (Join-Path $env:DEVID_HOME 'wp-cli\wp-cli.phar'))) { Fail 'WP-CLI is not there' }
+    WaitFor 'wp.test' { (TryPage 'wp.test' '/' 'https') -match 'wp-content' } 60
+    $port = ((Status).databases | Where-Object engine -eq 'mariadb').port
+    if ((Get-Content (Join-Path $wordpress 'wp-config.php') -Raw) -notmatch "127\.0\.0\.1:$port") { Fail "wp-config.php does not name MariaDB's port $port" }
+    Write-Host 'ok: devid new downloaded WP-CLI and made a WordPress site on MariaDB'
 
     Step 'the elevated step: the NRPT rule, the CA and the shutdown service'
     Devid helper install | Write-Host
