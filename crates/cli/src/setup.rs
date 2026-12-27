@@ -500,11 +500,7 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
     check(
         ours("php"),
         &format!("php on PATH is Devid's shim (now: {})", on_path("php").unwrap_or_else(|| "none".into())),
-        &if cfg!(windows) {
-            format!("{path_fix}; Windows puts the system's Path before yours, so take another PHP's folder out of it")
-        } else {
-            format!("{path_fix} (Devid's bin must come before Homebrew)")
-        },
+        &format!("{path_fix}{}", platform::OTHER_PHP),
     );
     check(platform::service_loaded(), &format!("{} runs", platform::SERVICE), "run `devid setup`");
 

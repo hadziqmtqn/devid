@@ -27,3 +27,4 @@
 | 2026-12-25 | [Phase 19 X4: the release build of the app for Linux](2026-12-25-linux-release.md) |
 | 2026-12-25 | [Fix: a card's rows keep its rounded corners](2026-12-25-card-corners.md) |
 | 2026-12-27 | [Phase 19 X5: 0.26.0, the first release with the desktop app on Linux](2026-12-27-linux-0.26.0.md) |
+| 2026-12-27 | [Fix: the window follows a daemon that restarts, and knows an rc from its release](2026-12-27-page-after-restart.md) |

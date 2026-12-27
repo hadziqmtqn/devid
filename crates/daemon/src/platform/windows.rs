@@ -47,6 +47,8 @@ pub const REDIRECT: Option<&str> = None;
 /// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
 pub const NODE_FROM: &str = "node on your PATH";
 pub const NODE_NEWER: &str = "https://nodejs.org has a newer one";
+/// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
+pub const OTHER_PHP: &str = "; Windows puts the system's Path before yours, so take another PHP's folder out of it";
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
 /// redirect to lose: another program holds the port, and `devid doctor` names it (`os_checks`).
 pub const REDIRECT_FIX: &str = "another program holds port 80 or 443; `devid doctor` names it";
