@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2's scripts are ready and tested, see "K2 results"; publishing them waits for the owner's word. Nothing is published, and Devid's code has nothing of it yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3 comes next. Devid's code has nothing of MariaDB yet.
 
 ## Why
 
@@ -184,7 +184,7 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 
 ## K2 results (2026-12-27)
 
-**The scripts are ready, and every archive passes on every platform. Nothing is published.** They are on the branch `mariadb-builds` of `devid-binaries` (f37100a, no pull request yet). Merging it into `main` changes `db/versions.json`, which starts a real database release, so it waits for the owner's word.
+**MariaDB is in Devid's database release on every platform.** devid-binaries#34 was merged on 2026-12-27 (main 5b89f5b) with the owner's word, and `db-latest` moved from db-2026.12.19-21 to db-2026.12.27-27. No released Devid offers it.
 
 1. **The builds:**
    - **macOS** (`scripts/build-mariadb.sh`, with `scripts/build-gnutls.sh` for the clients' GnuTLS): both series, on both runners, in 7 to 15 minutes on Apple silicon and 30 to 38 on Intel. The archives are 32 and 33 MB on Apple silicon and 35 and 36 MB on Intel, about 102 MB unpacked. The build stops if a file links anything outside `/usr/lib` and `/System`, or is for another macOS than 12.0. The 11.8 build for Apple silicon also passed its smoke test on the owner's M1.
@@ -199,9 +199,14 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 6. **An older Devid with the new manifest:** Devid 0.21.0, the first with databases, and 0.26.0 passed `scripts/db-e2e.sh` with the dry run's manifest and archives, on Apple silicon and Linux (run 52033210732). 0.26.0 on Windows installed and started all three engines (run 52033470585). Each lists the same series as before, does not offer MariaDB, and answers `devid db start mariadb` with "unknown database". The test is `spike/mariadb/old-devid.sh` on the branch `spike/mariadb`.
 7. **`psql` on Linux** (devid-binaries#32): the smoke test opens `psql` on a terminal with `xterm-256color` and fails on "dumb terminal"; all five PostgreSQL series pass it.
 
-**Before publishing:**
+**The release, db-2026.12.27-27:**
+- **It has what the pull request tested, built again from the same commits:** 52 archives and the sources, each with the SHA-256 that the manifest and `checksums.txt` give. The other engines have the versions they had.
+- **It took two attempts.** In the first, the job of MariaDB 11.8 for Intel Macs passed its tests and then could not upload its archive (`ENOTFOUND`, a network failure of the runner), so nothing was published. Re-running that job alone was enough.
+- **Tried from the release on the owner's M1:** both MariaDB archives pass the smoke test, and Devid 0.26.0, in a home of its own, lists the same engines as before and refuses `devid db start mariadb`.
+
+**Settled for it:**
 - **The `psql` fix reaches only new installs.** `devid update` compares versions, and PostgreSQL's stay the same, so an installed one keeps the old `psql` until PostgreSQL's next version.
-- **The macOS archives are GPL-2.0 programs that Devid builds itself.** Their `BUILDINFO` names every source with its URL and SHA-256. Attaching the source archives to the release as well (about 230 MB for each series) is the plainest way to meet the license's rule that the source is offered from the same place. The owner decides.
+- **A release carries the sources of what we compile under the GPL and the LGPL,** about 480 MB, so the source is offered from the same place as the programs: MariaDB, what is linked into its macOS programs, and the LGPL libraries bundled on Linux (`db.py sources`). MySQL's source is not attached: its archives are Oracle's builds, mirrored since D-058.
 - **Done 2026-12-27: a release needs the Windows builds too.** Until then a failed one was left out and the release went out without it (`WINDOWS_REQUIRED = False` in `scripts/db.py`, and the same rule in the workflow). That was right until a Devid release read the Windows archives, and 0.25.0 does. `db.py` now refuses a release that lacks any archive, which was tried with each of the dry run's 52 archives left out in turn, and the workflow's release job runs only when every job passed. After a failure by chance, re-running the failed jobs is enough.
 
 ## Milestones

@@ -1667,4 +1667,7 @@ See ARCHITECTURE, "PHP runtime".
 - **K2's scripts (2026-12-27)** build or mirror both series for every platform, and all of them pass. They settled two details:
   - **`libcrypt.so.1` for Arch** is in the archive's `lib/`, and the daemon starts `mariadbd` with `LD_LIBRARY_PATH` there, as for MongoDB. The program is not patched.
   - **One list of files** (`mariadb_files.py`) decides what every platform's archive has.
-- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. Nothing is published yet.
+- **Published on 2026-12-27** as db-2026.12.27-27 (devid-binaries#34). Since then a database release also:
+  - **needs every archive, Windows included.** Before, a failed Windows build was left out;
+  - **carries the sources** of what we compile under the GPL and the LGPL.
+- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. The builds are published (K2), and Devid does not use them yet.
