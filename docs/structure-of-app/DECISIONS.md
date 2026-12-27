@@ -1663,4 +1663,7 @@ See ARCHITECTURE, "PHP runtime".
   - **A certificate made at setup,** since MariaDB otherwise makes an RSA key at every start, which took 3 to 14 s on the owner's M1 instead of 0.1 s.
   - **Ready means a first sign-in,** not an open port: a SIGTERM before that can hang the server.
   - **The Linux programs are stripped:** 40 MB instead of 394.
+- **K2's scripts (2026-12-27)** build or mirror both series for every platform, and all of them pass. They settled two details:
+  - **`libcrypt.so.1` for Arch** is in the archive's `lib/`, and the daemon starts `mariadbd` with `LD_LIBRARY_PATH` there, as for MongoDB. The program is not patched.
+  - **One list of files** (`mariadb_files.py`) decides what every platform's archive has.
 - **Status:** accepted on 2026-12-26; confirmed by K1 the same day. Nothing is published yet.

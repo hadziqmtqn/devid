@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2 comes next. Nothing is published, and Devid's code has nothing of it yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2's scripts are ready and tested, see "K2 results"; publishing them waits for the owner's word. Nothing is published, and Devid's code has nothing of it yet.
 
 ## Why
 
@@ -181,6 +181,28 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 **What this changes in the proposal:** the setup runs `mariadbd --bootstrap` and makes a certificate, the server gets a temporary folder of its own and counts as ready only after a first sign-in, the Linux files are stripped, and the macOS build carries GnuTLS for the client programs. The rest stands.
 
 **Not tried in K1:** macOS 12 to 14, a stop while Windows ends the session, and Windows 11. K2's checks and K5's rc cover them where Devid has the machines.
+
+## K2 results (2026-12-27)
+
+**The scripts are ready, and every archive passes on every platform. Nothing is published.** They are on the branch `mariadb-builds` of `devid-binaries` (5829bb0, no pull request yet). Merging it into `main` changes `db/versions.json`, which starts a real database release, so it waits for the owner's word.
+
+1. **The builds:**
+   - **macOS** (`scripts/build-mariadb.sh`, with `scripts/build-gnutls.sh` for the clients' GnuTLS): both series, on both runners, in 7 to 15 minutes on Apple silicon and 30 to 38 on Intel. The archives are 32 and 33 MB on Apple silicon and 35 and 36 MB on Intel, about 102 MB unpacked. The build stops if a file links anything outside `/usr/lib` and `/System`, or is for another macOS than 12.0. The 11.8 build for Apple silicon also passed its smoke test on the owner's M1.
+   - **Linux** (`scripts/mirror-mariadb.sh`): 37 MB for 11.8 and 38 MB for 12.3, 125 MB unpacked.
+   - **Windows** (`scripts/windows-db.py mariadb <series>`): 16 MB for both, 60 MB unpacked.
+   - **One list of files for every platform,** `scripts/mariadb_files.py`. It fails when MariaDB drops a file that Devid needs, and names what it leaves out. The archives have no `mysql*` names, no `mariadb-install-db` and no `my_print_defaults`.
+2. **`libcrypt.so.1` for Arch** is libxcrypt 4.5.2, built for glibc 2.17 by `scripts/db-linux-libs.sh` into the archive's `lib/`. K1 left open how the server finds it: **the daemon starts `mariadbd` with `LD_LIBRARY_PATH=<archive>/lib`,** as it does for MongoDB, and also when it sets the data up with `--bootstrap`. Adding a runpath with `patchelf` was turned down, since a program changed that way once crashed in PostgreSQL's build.
+3. **Pinned sources:** PCRE2 and fmt come from `db/versions.json` with a SHA-256. A source that MariaDB's CMake files name and that is not pinned cannot be downloaded, so the build stops there.
+4. **The smoke test** sets MariaDB up as K3 will: `--bootstrap` with the SQL in `share/`, a folder with a space, a P-256 certificate, a temporary folder of its own, and ready at the first sign-in. It then checks the accounts, that there is no `test` database, a password sign-in through TLS, a dump, `mariadb-upgrade` and a clean stop.
+   - `--bootstrap` reads one statement per line. Two on one line are a syntax error, which K3 must keep in mind.
+5. **All of `db-release.yml`:** a dry run on 2026-12-27 (run 52026425305) built every engine for every platform in 62 minutes, most of it waiting for macOS runners. All of it passed, and the 13 Linux archives passed again in Arch, Debian 12 and Ubuntu 22.04. Its manifest has both MariaDB series for all four platforms. The other engines keep the versions that `db-latest` has now, so nobody is offered an update for them.
+6. **An older Devid with the new manifest:** Devid 0.21.0, the first with databases, and 0.26.0 passed `scripts/db-e2e.sh` with the dry run's manifest and archives, on Apple silicon and Linux (run 52033210732). 0.26.0 on Windows installed and started all three engines (run 52033470585). Each lists the same series as before, does not offer MariaDB, and answers `devid db start mariadb` with "unknown database". The test is `spike/mariadb/old-devid.sh` on the branch `spike/mariadb`.
+7. **`psql` on Linux** (devid-binaries#32): the smoke test opens `psql` on a terminal with `xterm-256color` and fails on "dumb terminal"; all five PostgreSQL series pass it.
+
+**Before publishing:**
+- **The `psql` fix reaches only new installs.** `devid update` compares versions, and PostgreSQL's stay the same, so an installed one keeps the old `psql` until PostgreSQL's next version.
+- **The macOS archives are GPL-2.0 programs that Devid builds itself.** Their `BUILDINFO` names every source with its URL and SHA-256. Attaching the source archives to the release as well (about 230 MB for each series) is the plainest way to meet the license's rule that the source is offered from the same place. The owner decides.
+- **A failed Windows build does not hold a release back** (`WINDOWS_REQUIRED = False` in `scripts/db.py`, and the same rule in the workflow). That was right until a Devid release read the Windows archives, and 0.25.0 does. A release without MySQL for Windows would leave those users without it, so the rule should be turned around first.
 
 ## Milestones
 
