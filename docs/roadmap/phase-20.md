@@ -184,7 +184,7 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 
 ## K2 results (2026-12-27)
 
-**The scripts are ready, and every archive passes on every platform. Nothing is published.** They are on the branch `mariadb-builds` of `devid-binaries` (5829bb0, no pull request yet). Merging it into `main` changes `db/versions.json`, which starts a real database release, so it waits for the owner's word.
+**The scripts are ready, and every archive passes on every platform. Nothing is published.** They are on the branch `mariadb-builds` of `devid-binaries` (f37100a, no pull request yet). Merging it into `main` changes `db/versions.json`, which starts a real database release, so it waits for the owner's word.
 
 1. **The builds:**
    - **macOS** (`scripts/build-mariadb.sh`, with `scripts/build-gnutls.sh` for the clients' GnuTLS): both series, on both runners, in 7 to 15 minutes on Apple silicon and 30 to 38 on Intel. The archives are 32 and 33 MB on Apple silicon and 35 and 36 MB on Intel, about 102 MB unpacked. The build stops if a file links anything outside `/usr/lib` and `/System`, or is for another macOS than 12.0. The 11.8 build for Apple silicon also passed its smoke test on the owner's M1.
@@ -202,7 +202,7 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 **Before publishing:**
 - **The `psql` fix reaches only new installs.** `devid update` compares versions, and PostgreSQL's stay the same, so an installed one keeps the old `psql` until PostgreSQL's next version.
 - **The macOS archives are GPL-2.0 programs that Devid builds itself.** Their `BUILDINFO` names every source with its URL and SHA-256. Attaching the source archives to the release as well (about 230 MB for each series) is the plainest way to meet the license's rule that the source is offered from the same place. The owner decides.
-- **A failed Windows build does not hold a release back** (`WINDOWS_REQUIRED = False` in `scripts/db.py`, and the same rule in the workflow). That was right until a Devid release read the Windows archives, and 0.25.0 does. A release without MySQL for Windows would leave those users without it, so the rule should be turned around first.
+- **Done 2026-12-27: a release needs the Windows builds too.** Until then a failed one was left out and the release went out without it (`WINDOWS_REQUIRED = False` in `scripts/db.py`, and the same rule in the workflow). That was right until a Devid release read the Windows archives, and 0.25.0 does. `db.py` now refuses a release that lacks any archive, which was tried with each of the dry run's 52 archives left out in turn, and the workflow's release job runs only when every job passed. After a failure by chance, re-running the failed jobs is enough.
 
 ## Milestones
 
