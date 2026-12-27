@@ -1,6 +1,7 @@
 //! Local ports for sites (D-037, Phase 8 A3): whether a port is taken, by whom, and a free one.
 
 use std::{
+    io::Read,
     net::{SocketAddr, TcpStream},
     time::Duration,
 };
@@ -13,6 +14,15 @@ pub fn in_use(port: u16) -> bool {
         let addr: SocketAddr = format!("{ip}:{port}").parse().expect("a valid loopback address");
         TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
     })
+}
+
+/// Whether the server on `port` speaks first within a second, as MySQL and MariaDB do once they serve
+/// connections. An open port alone does not say that: the system accepts connections for a server
+/// that has not come to them yet.
+pub fn greets(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut conn) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return false };
+    conn.set_read_timeout(Some(Duration::from_secs(1))).is_ok() && conn.read_exact(&mut [0]).is_ok()
 }
 
 /// "php (pid 38571)" for the program listening on `port`, from lsof; None if lsof cannot tell.
@@ -63,7 +73,23 @@ pub fn first_free(taken: impl Fn(u16) -> bool) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::{io::Write, net::TcpListener};
+
+    #[test]
+    fn a_server_greets_only_once_it_serves_its_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(in_use(port) && !greets(port), "an open port that nobody serves yet");
+        let server = std::thread::spawn(move || {
+            // in_use's connection and the one that gave up are still in the queue.
+            for conn in listener.incoming().take(3) {
+                let _ = conn.unwrap().write_all(b"S");
+            }
+        });
+        assert!(greets(port));
+        server.join().unwrap();
+        assert!(!greets(port), "nothing listens any more");
+    }
 
     #[test]
     fn a_wildcard_listener_counts_as_in_use() {

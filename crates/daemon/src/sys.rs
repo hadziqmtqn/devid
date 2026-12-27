@@ -64,7 +64,7 @@ pub fn signal(pid: i32, sig: Signal) {
 }
 
 /// Windows: sets the named event `name` in this session, as a database's own stop asks (MySQL's
-/// `mysqld<pid>_shutdown`), without starting a process. Elsewhere it is not supported.
+/// `mysqld<pid>_shutdown`, MariaDB's `MySQLShutdown<pid>`), without starting a process. Elsewhere it is not supported.
 pub fn set_named_event(name: &str) -> io::Result<()> {
     #[cfg(windows)]
     return win32::set_named_event(name);

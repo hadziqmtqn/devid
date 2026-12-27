@@ -510,6 +510,8 @@ mod tests {
         st["databases"] = json!([
             {"engine": "mysql", "label": "MySQL", "series": "8.4", "version": "8.4.13", "enabled": true,
              "state": "running", "port": 3307, "socket": "/Users/me/.devid/run/mysql.sock", "installed": ["8.4"]},
+            {"engine": "mariadb", "label": "MariaDB", "series": "11.8", "version": "11.8.10", "enabled": true,
+             "state": "running", "port": 3308, "installed": ["11.8"]},
             {"engine": "postgresql", "label": "PostgreSQL", "series": null, "enabled": false, "state": "off",
              "port": null, "installed": []},
             {"engine": "mongodb", "label": "MongoDB", "series": "8.0", "enabled": true, "state": "failed",
@@ -531,10 +533,13 @@ mod tests {
         ] {
             assert!(text.contains(want), "{want:?} in\n{text}");
         }
-        a.row = 2;
+        a.row = 3;
         assert!(render(&a).0.contains("Problem:      port 27017 is in use by mongod"));
-        a.row = 1;
+        a.row = 2;
         assert!(render(&a).0.contains("PostgreSQL is off. Enter starts it"));
+        a.row = 1;
+        let text = render(&a).0;
+        assert!(text.contains("11.8 (11.8.10)") && text.contains("127.0.0.1:3308"), "{text}");
 
         a.open_accounts(&json!({"engine": "mysql", "series": "8.4", "users": [
             {"name": "root", "database": null, "main": true, "password": "none"},

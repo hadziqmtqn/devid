@@ -309,11 +309,12 @@ pub enum Request {
         password: Option<String>,
         #[serde(default)]
         no_database: bool,
-        /// D-065: the account may also make databases (MySQL: named `<name>_…`; PostgreSQL: any).
+        /// D-065: the account may also make databases (MySQL and MariaDB: named `<name>_…`;
+        /// PostgreSQL: any).
         #[serde(default)]
         create_databases: bool,
     },
-    /// D-065: let an account make databases (`on`), or stop it; MySQL and PostgreSQL only.
+    /// D-065: let an account make databases (`on`), or stop it; not on MongoDB.
     DbUserCreateDatabases {
         engine: String,
         name: String,

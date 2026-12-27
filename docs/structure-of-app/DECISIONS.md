@@ -1670,4 +1670,7 @@ See ARCHITECTURE, "PHP runtime".
 - **Published on 2026-12-27** as db-2026.12.27-27 (devid-binaries#34). Since then a database release also:
   - **needs every archive, Windows included.** Before, a failed Windows build was left out;
   - **carries the sources** of what we compile under the GPL and the LGPL.
-- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. The builds are published (K2), and Devid does not use them yet.
+- **K3 (2026-12-27)** put MariaDB in the daemon, the CLI and the TUI, and changed two details of K1:
+  - **Ready means the server's greeting,** the first bytes it sends on a connection, not a sign-in. On the owner's M1 a SIGTERM at the open port hung 40 of 40 starts of each series, and right after the greeting none of 40. A stop that comes earlier waits for the greeting.
+  - **`mariadb-upgrade` is not run:** MariaDB itself says that a new version in the same series does not need it, and Devid never opens one series' data with another.
+- **Status:** accepted on 2026-12-26; confirmed by K1 the same day. The builds are published (K2), and the daemon, the CLI and the TUI use them (K3), in no release yet.

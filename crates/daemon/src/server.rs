@@ -258,6 +258,7 @@ impl State {
                 && db::installed(&self.paths, engine, &d.series)
                 && db::initialized(&self.paths, engine, &d.series)
             {
+                db::prepare(&self.paths, engine, &d.series).map_err(|e| format!("{}: {e}", engine.label()))?;
                 wanted.insert(engine.service().into(), db::spec(&self.paths, engine, &d.series, d.port));
             }
         }
@@ -1093,7 +1094,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             }
             let name = name.unwrap_or_else(|| db::main_account(engine).to_string());
             let env = db_env(state, engine, &d.series, d.port, &name)?;
-            // "" for the main account of MySQL and PostgreSQL, which needs none from this computer.
+            // "" for a main account that needs none from this computer (all but MongoDB's).
             let password = db::read_accounts(&state.paths, engine, &d.series)
                 .and_then(|a| a.users.get(&name).map(|u| u.password.clone()))
                 .unwrap_or_default();
@@ -2182,7 +2183,8 @@ fn databases(config: &Config) -> Vec<(Engine, crate::config::Database)> {
 }
 
 fn parse_engine(name: &str) -> Result<Engine, String> {
-    Engine::parse(name).ok_or_else(|| format!("unknown database {name:?}; Devid runs mysql, postgresql and mongodb"))
+    Engine::parse(name)
+        .ok_or_else(|| format!("unknown database {name:?}; Devid runs mysql, mariadb, postgresql and mongodb"))
 }
 
 /// The series Devid runs for `engine`, else the engine's default one.
@@ -2580,8 +2582,8 @@ fn chosen_password(password: Option<String>) -> Result<String, String> {
     }
 }
 
-/// The `.env` lines of `name`'s account, from the passwords Devid set (D-061). The main account of
-/// MySQL and PostgreSQL has none unless Devid gave it one.
+/// The `.env` lines of `name`'s account, from the passwords Devid set (D-061). The main account has
+/// none unless Devid gave it one, except on MongoDB.
 fn db_env(state: &State, engine: Engine, series: &str, port: u16, name: &str) -> Result<Vec<String>, String> {
     let accounts = db::read_accounts(&state.paths, engine, series).unwrap_or_default();
     match accounts.users.get(name) {

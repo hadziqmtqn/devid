@@ -69,6 +69,11 @@ pub struct Spec {
     /// service also counts as starting until `pid_file` names the child and says `ready` on its
     /// eighth line, which is what `pg_ctl -w` waits for.
     pub ready_in_pid_file: bool,
+    /// MariaDB listens on its port before it serves connections, and a stop signal in between can
+    /// leave it running for good: it then waits for a thread that has ended already (Phase 20, K1).
+    /// With this set, the service counts as starting until `ready_port` greets a connection
+    /// (`ports::greets`), and a stop asks it only from then on.
+    pub ready_greeting: bool,
     /// Windows: start it with a restricted token, as pg_ctl starts PostgreSQL, which refuses to run
     /// with an administrator's token (`sys::start_restricted`). A daemon started from an elevated
     /// terminal, or with UAC off as on CI's runner, has one. Unix starts every service alike.
@@ -333,7 +338,7 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) ->
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if slot.stop.load(Ordering::SeqCst) {
+        if slot.stop.load(Ordering::SeqCst) && !spec.ready_greeting {
             break;
         }
         // The port last: each connection costs PostgreSQL a backend, which on Windows is a new
@@ -341,9 +346,10 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) ->
         // port every 100 ms left about 70 of them waiting at once (2026-12-18).
         if spec.ready_file.as_ref().is_none_or(|f| f.exists())
             && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
-            && spec
-                .ready_port
-                .is_none_or(|port| spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port))
+            && spec.ready_port.is_none_or(|port| match spec.ready_greeting {
+                true => crate::ports::greets(port),
+                false => spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port),
+            })
         {
             slot.ready.store(true, Ordering::SeqCst);
             crate::timing::took(&format!("{name} ready"), spawned);
@@ -499,6 +505,13 @@ fn kill_orphan(spec: &Spec) {
     };
     // A reused pid may name the daemon itself, whose program Windows' PHP pool shares (`php::spec`).
     if pid > 0 && pid != std::process::id() as i32 && sys::alive(pid) && runs_program(pid, spec) {
+        if let Some(port) = spec.ready_port.filter(|_| spec.ready_greeting) {
+            // It may still be starting. Not for long, though: it may also be on an earlier port.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sys::alive(pid) && !crate::ports::greets(port) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
         ask_to_stop(spec, pid);
         let deadline = Instant::now() + spec.stop_timeout;
         while sys::alive(pid) && Instant::now() < deadline {
@@ -529,6 +542,7 @@ fn stop_slots(slots: Vec<Arc<Slot>>) {
 /// requests, but php-fpm drops signals that arrive while it is still starting up, so repeat it
 /// every second and fall back to SIGKILL after the spec's stop timeout. A stop command on Windows
 /// repeats every 5 s, in case the service could not take it yet (a database still starting up).
+/// MariaDB is asked only once it is ready (`Spec::ready_greeting`).
 fn stop_slot(slot: &Slot) {
     let timeout = slot.spec.stop_timeout;
     let every = Duration::from_secs(if sys::SIGNALS { 1 } else { 5 });
@@ -543,7 +557,9 @@ fn stop_slot(slot: &Slot) {
             if start.elapsed() >= timeout {
                 eprintln!("devid: pid {pid} ignored its stop signal for {timeout:?}; killing it");
                 sys::signal(pid, sys::SIGKILL);
-            } else if last_quit.is_none_or(|t| t.elapsed() >= every) {
+            } else if last_quit.is_none_or(|t| t.elapsed() >= every)
+                && (!slot.spec.ready_greeting || slot.ready.load(Ordering::SeqCst))
+            {
                 ask_to_stop(&slot.spec, pid);
                 last_quit = Some(Instant::now());
             }
@@ -586,6 +602,7 @@ mod tests {
             ready_redirect: None,
             ready_file: None,
             ready_in_pid_file: false,
+            ready_greeting: false,
             restricted: false,
             console: false,
         }
@@ -801,6 +818,52 @@ mod tests {
         wait_until("running", || matches!(sup.state()["pg"], ProcState::Running(_)));
         sup.stop_all();
         drop(listener);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// MariaDB listens on its port before it serves connections. It counts as starting until it
+    /// greets one, and a stop that comes earlier waits for that before it asks.
+    #[cfg(unix)]
+    #[test]
+    fn a_mariadb_server_is_ready_and_can_be_stopped_only_once_it_greets() {
+        let dir = temp_dir("mariadb");
+        let run = |name: &str, stop_early: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let asked = dir.join(name);
+            let up = dir.join(format!("{name}-up"));
+            let (told, ready) = (asked.display(), up.display());
+            let mut spec =
+                service(&format!("trap ': > \"{told}\"; exit 0' TERM; : > \"{ready}\"; while :; do sleep 0.05; done"));
+            spec.ready_port = Some(listener.local_addr().unwrap().port());
+            spec.ready_greeting = true;
+            let sup = Arc::new(Supervisor::new());
+            sup.reconcile(&BTreeMap::from([("mariadb".to_string(), spec)]));
+            wait_until("its trap", || up.exists());
+            thread::sleep(Duration::from_millis(300));
+            assert_eq!(sup.state()["mariadb"], ProcState::Starting, "the port answers, but nobody serves it");
+            let stopper = stop_early.then(|| {
+                let sup = Arc::clone(&sup);
+                thread::spawn(move || sup.stop_all())
+            });
+            thread::sleep(Duration::from_millis(300));
+            assert!(!asked.exists(), "asked to stop before it could");
+            // Now it serves: every connection gets a greeting.
+            thread::spawn(move || {
+                for conn in listener.incoming() {
+                    let _ = io::Write::write_all(&mut conn.unwrap(), b"S");
+                }
+            });
+            match stopper {
+                Some(stopper) => stopper.join().unwrap(),
+                None => {
+                    wait_until("running", || matches!(sup.state()["mariadb"], ProcState::Running(_)));
+                    sup.stop_all();
+                }
+            }
+            assert!(asked.exists(), "it stopped on its stop signal");
+        };
+        run("late", false);
+        run("early", true);
         fs::remove_dir_all(&dir).unwrap();
     }
 

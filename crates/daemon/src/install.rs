@@ -542,7 +542,7 @@ pub fn install_binary(paths: &Paths) -> io::Result<()> {
     Ok(())
 }
 
-/// Put an engine's clients (`mysql`, `psql`, `mongosh`…) in `~/.devid/bin` as shims, or take them
+/// Put an engine's clients (`mysql`, `mariadb`, `psql`, `mongosh`…) in `~/.devid/bin` as shims, or take them
 /// out (D-053, D-061). Only installed engines have them, since they come before DBngin's or
 /// Homebrew's clients on PATH. Without an installed devid (a test daemon) nothing is linked.
 pub fn link_clients(paths: &Paths, engine: crate::db::Engine, on: bool) {

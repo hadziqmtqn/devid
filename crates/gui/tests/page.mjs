@@ -103,3 +103,7 @@ assert(!await redraws());
 // Versions in the order they were released.
 const versions = ['0.9.1', '0.10.0', '0.26.0-rc.1', '0.26.0-rc.2', '0.26.0-rc.10', '0.26.0', '0.26.1', '0.27.0-rc.1', '1.0.0'];
 versions.forEach((a, i) => versions.forEach((b, j) => assert.equal(run(`older('${a}', '${b}')`), i < j, a + ' < ' + b)));
+
+// Every database engine the daemon runs (page.rs names them), since its page reads both tables.
+for (const engine of process.argv.slice(2))
+  assert(run(`DB_ENGINES['${engine}']?.label && DB_CLIENT['${engine}']`), engine + ' has no entry in app.js');

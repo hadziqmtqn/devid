@@ -180,9 +180,9 @@ jobs:
           retention-days: 7
 
   db-e2e:
-    # Phase 14 (D-061): the daemon installs MySQL, PostgreSQL and MongoDB from devid-binaries'
-    # db-latest, runs them and gives Devid its own way in, with the real builds; no sudo. Arch runs
-    # the same script in its VM, in arch-e2e (D5).
+    # Phase 14 (D-061): the daemon installs MySQL, MariaDB (D-071), PostgreSQL and MongoDB from
+    # devid-binaries' db-latest, runs them and gives Devid its own way in, with the real builds; no
+    # sudo. Arch runs the same script in its VM, in arch-e2e (D5).
     strategy:
       fail-fast: false
       matrix:
@@ -305,7 +305,7 @@ jobs:
         run: scripts/arch-vm.sh e2e target/x86_64-unknown-linux-musl/release/devid
       - name: The desktop app's install and uninstall on Arch, without WebKitGTK
         run: scripts/arch-vm.sh app-e2e target/x86_64-unknown-linux-musl/release/devid
-      - name: MySQL, PostgreSQL and MongoDB on Arch
+      - name: MySQL, MariaDB, PostgreSQL and MongoDB on Arch
         run: scripts/arch-vm.sh db-e2e target/x86_64-unknown-linux-musl/release/devid
       - uses: actions/upload-artifact@v7
         if: failure()

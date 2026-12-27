@@ -479,6 +479,7 @@ pub async fn open_db_client(engine: String, app: String) -> Result<String, Strin
     }
     let client = match eng {
         Engine::Mysql => "mysql",
+        Engine::Mariadb => "mariadb",
         Engine::Postgresql => "psql",
         Engine::Mongodb => "mongosh",
     };

@@ -8,10 +8,10 @@
 # no UAC prompt), curl.exe reaches a site by name with Schannel's checks, the CRL included, and
 # `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
 # its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
-# upstream until a runtime release carries Windows builds. Mailpit, MySQL and PostgreSQL come from
-# Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches MySQL and
-# PostgreSQL, which runs with a restricted token since it refuses an administrator's (the runner's
-# daemon is one), and `devid new laravel` makes a project with Composer. Last, sign-out: the messages
+# upstream until a runtime release carries Windows builds. Mailpit, MySQL, MariaDB and PostgreSQL
+# come from Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches all three
+# servers, also PostgreSQL, which runs with a restricted token since it refuses an administrator's
+# (the runner's daemon is one), and `devid new laravel` makes a project with Composer. Last, sign-out: the messages
 # Windows sends then reach the daemon's hidden window, which answers only once everything,
 # the databases included, has stopped.
 #
@@ -217,28 +217,38 @@ echo extension_loaded('imagick') ? 'imagick' : 'no imagick', ', ', getenv('LDAPT
     Devid mail test | Write-Host
     Write-Host "ok: Mailpit from the release runs, and PHP's mail() lands in it"
 
-    Step 'MySQL and PostgreSQL from the database release'
+    Step 'MySQL, MariaDB and PostgreSQL from the database release'
     Set-Content (Join-Path $public 'db.php') @'
 <?php
 $e = parse_ini_file(__DIR__ . "/{$_GET['e']}.env", false, INI_SCANNER_RAW);
-$pdo = new PDO("{$e['DB_CONNECTION']}:host={$e['DB_HOST']};port={$e['DB_PORT']};dbname=e2e", $e['DB_USERNAME'], $e['DB_PASSWORD']);
+// Laravel's name for MariaDB; PDO reaches it with MySQL's driver.
+$driver = $e['DB_CONNECTION'] === 'mariadb' ? 'mysql' : $e['DB_CONNECTION'];
+$pdo = new PDO("$driver:host={$e['DB_HOST']};port={$e['DB_PORT']};dbname=e2e", $e['DB_USERNAME'], $e['DB_PASSWORD']);
 $pdo->exec('CREATE TABLE IF NOT EXISTS t (n int)');
 $pdo->exec('INSERT INTO t VALUES (42)');
 echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn();
 '@
     # The runner's daemon is an administrator's (UAC is off), whose token PostgreSQL refuses: the
     # supervisor starts it with a restricted one, as pg_ctl does.
-    foreach ($engine in 'mysql', 'postgresql') {
+    foreach ($engine in 'mysql', 'mariadb', 'postgresql') {
         Devid db start $engine | Write-Host
         WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 300
         Devid db create $engine e2e | Write-Host
-        $driver = if ($engine -eq 'mysql') { 'mysql' } else { 'pgsql' }
+        $driver = if ($engine -eq 'postgresql') { 'pgsql' } else { $engine }
         # Only its KEY=value lines: it also says how to use them.
         Devid db env $engine | Where-Object { $_ -match '^[A-Z_]+=' } | Set-Content (Join-Path $public "$driver.env")
         $page = Page 'blog.test' "/db.php?e=$driver"
         if ($page -ne "$driver 42") { Fail "PHP through PDO to ${engine}: $page" }
     }
-    Write-Host "ok: MySQL and PostgreSQL from the release run, PostgreSQL under an administrator's daemon, and PHP reaches both through PDO"
+    # MySQL and MariaDB side by side: whichever starts second takes the next free port.
+    $ports = @((Status).databases | Where-Object engine -in 'mysql', 'mariadb' | ForEach-Object port)
+    if ($ports.Count -ne 2 -or $ports[0] -eq $ports[1]) { Fail "MySQL's and MariaDB's ports: $ports" }
+    # Its named event stops it cleanly: 60 s would be the supervisor's kill.
+    $time = Measure-Command { Devid stop mariadb | Write-Host; WaitFor 'mariadbd to stop' { (Count 'mariadbd') -eq 0 } 70 }
+    if ($time.TotalSeconds -gt 30) { Fail "MariaDB took $($time.TotalSeconds) s to stop" }
+    Devid start mariadb | Write-Host
+    WaitFor 'mariadb running again' { ((Status).databases | Where-Object engine -eq 'mariadb').state -eq 'running' } 120
+    Write-Host "ok: MySQL, MariaDB and PostgreSQL from the release run, PostgreSQL under an administrator's daemon, and PHP reaches all three through PDO"
 
     Step 'devid new laravel'
     # `devid setup` downloads Composer (windows-setup-e2e.ps1 runs it); this test home has no setup.
@@ -378,8 +388,8 @@ setTimeout(() => require('http').createServer((q, s) => s.end('node slow')).list
     Step 'the daemon stops, and everything with it'
     Devid daemon stop | Write-Host
     if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
-    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') + (Count 'mailpit') + (Count 'mysqld') + (Count 'postgres') -eq 0 } 30
-    Write-Host 'ok: no php-cgi, nginx, Caddy, Mailpit, MySQL or PostgreSQL left'
+    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres') -eq 0 } 30
+    Write-Host 'ok: no php-cgi, nginx, Caddy, Mailpit, MySQL, MariaDB or PostgreSQL left'
 
     Step 'sign-out stops the daemon before Windows ends it'
     $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
@@ -387,14 +397,14 @@ setTimeout(() => require('http').createServer((q, s) => s.end('node slow')).list
     WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
     WaitFor 'Caddy running' { (Status).server_status -eq 'running' }
     # The databases that were on start again with the daemon; at sign-out they flush and stop.
-    foreach ($engine in 'mysql', 'postgresql') {
+    foreach ($engine in 'mysql', 'mariadb', 'postgresql') {
         WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 120
     }
     WaitFor 'its window' { [SessionEnd]::Find($daemon.Id) -ne [IntPtr]::Zero }
     $window = [SessionEnd]::Find($daemon.Id)
     if ([SessionEnd]::Send($window) -lt 0) { Fail 'the daemon refused the sign-out' }
     # WM_ENDSESSION has returned, so Windows would end the daemon now: the stop must be done.
-    $left = (Count 'php-cgi') + (Count 'caddy') + (Count 'mailpit') + (Count 'mysqld') + (Count 'postgres')
+    $left = (Count 'php-cgi') + (Count 'caddy') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres')
     if ($left -ne 0) { Fail "$left php-cgi, Caddy, Mailpit or database processes still running when WM_ENDSESSION returned" }
     if (-not $daemon.WaitForExit(10000)) { Fail 'the daemon did not exit after the sign-out' }
     if (-not (Select-String -Quiet -Path (Join-Path $work 'daemon2.err') -Pattern 'received signal 15; stopping')) {

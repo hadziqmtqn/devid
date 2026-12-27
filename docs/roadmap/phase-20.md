@@ -2,7 +2,7 @@
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
 > Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3 comes next. Devid's code has nothing of MariaDB yet.
+> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, was built on 2026-12-27 and checked on the owner's M1; its Linux and Windows end-to-end tests run in CI, see "K3 results". K4 comes next. No released Devid has MariaDB yet.
 
 ## Why
 
@@ -52,7 +52,7 @@ Read in the source of 11.8.10, and confirmed by K1 on running servers of both se
 | Clean stop on Windows | `mysqladmin shutdown`, and the event `mysqld<pid>_shutdown` while Windows ends the session | `mariadb-admin shutdown`, and the event `MySQLShutdown<pid>` |
 | Temporary files | its own names | a starting server deletes every `#sql*` file in its temporary folder, another server's too, so Devid gives it a folder of its own (K1) |
 | Certificate | made once, at the first start | made at every start, which takes seconds, unless the server is given one, so Devid makes one at setup (K1) |
-| Ready | when the port answers | a SIGTERM before the first sign-in can hang the server, so Devid signs in first (K1) |
+| Ready | when the port answers | a SIGTERM before the server serves connections can hang it, so Devid waits for its greeting (K1, K3) |
 
 ## Proposal (D-071)
 
@@ -155,7 +155,7 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
    - **A temporary folder of its own (`--tmpdir`).** A MariaDB server that starts deletes every `#sql*` file in its temporary folder, whoever made it. In the test a second server deleted the files of the first one's temporary table while a client was using it, on every system; without the second server the files stayed. Without its own folder, Devid's MariaDB could do that to another MariaDB on the computer, such as one of DBngin's.
    - **Accounts:** adding, a new password, removing, and "may create databases" work with MySQL's statements, except `REVOKE IF EXISTS`. `REVOKE ALL` fails with 1141 when the grant is not there, so Devid asks `mysql.db` first, with the query it already has. The wrong and the old password are refused.
    - **The account list** leaves out `mariadb.sys`.
-   - **A stop right after the start can hang.** MariaDB's port answers before the server has finished starting. A SIGTERM sent at that moment left 35 of 180 servers running, on Linux and macOS and in both series, until a SIGKILL: the main thread waits in `init_slave()` for the `slave_deadlock_handler` thread to say that it runs, but after the signal that thread says so and ends at once, and the main thread can miss it (the source of both versions, `sql/slave.cc`). After a client had signed in, it was 0 of 180. Devid takes an open port for "ready" and gives a database 60 s to stop, so K3 waits for a first sign-in before it calls MariaDB ready or stops it. Windows stops the server without a signal, so it was not tested there.
+   - **A stop right after the start can hang.** MariaDB's port answers before the server has finished starting. A SIGTERM sent at that moment left 35 of 180 servers running, on Linux and macOS and in both series, until a SIGKILL: the main thread waits in `init_slave()` for the `slave_deadlock_handler` thread to say that it runs, but after the signal that thread says so and ends at once, and the main thread can miss it (the source of both versions, `sql/slave.cc`). After a client had signed in, it was 0 of 180. Devid takes an open port for "ready" and gives a database 60 s to stop, so K3 waits for a first sign-in before it calls MariaDB ready or stops it (K3 found that the server's greeting is enough, see "K3 results"). Windows stops the server without a signal, so it was not tested there.
    - **Performance schema** is off by default, so the option changes nothing.
    - **PHP and Laravel:** Devid's PHP 8.5 connects over TCP and the socket. A new Laravel 13 migrates with `DB_CONNECTION=mariadb` and with `mysql`, and `artisan schema:dump` works with `mariadb-dump` in the path.
    - **After a SIGKILL** the server recovered and had all its rows, in 0.2 s on Linux, 0.3 to 0.4 s on Apple silicon, 1 to 3 s on Intel and about 5 s on the busy Windows runner.
@@ -208,6 +208,31 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 - **The `psql` fix reaches only new installs.** `devid update` compares versions, and PostgreSQL's stay the same, so an installed one keeps the old `psql` until PostgreSQL's next version.
 - **A release carries the sources of what we compile under the GPL and the LGPL,** about 480 MB, so the source is offered from the same place as the programs: MariaDB, what is linked into its macOS programs, and the LGPL libraries bundled on Linux (`db.py sources`). MySQL's source is not attached: its archives are Oracle's builds, mirrored since D-058.
 - **Done 2026-12-27: a release needs the Windows builds too.** Until then a failed one was left out and the release went out without it (`WINDOWS_REQUIRED = False` in `scripts/db.py`, and the same rule in the workflow). That was right until a Devid release read the Windows archives, and 0.25.0 does. `db.py` now refuses a release that lacks any archive, which was tried with each of the dry run's 52 archives left out in turn, and the workflow's release job runs only when every job passed. After a failure by chance, re-running the failed jobs is enough.
+
+## K3 results (2026-12-27)
+
+**MariaDB runs in the daemon, the CLI and the TUI as MySQL does:** `devid db start|stop|use|user|env mariadb`, `devid update`, the doctor, uninstall and the TUI's Databases page. The engines are listed as MySQL, MariaDB, PostgreSQL, MongoDB. No code was needed for updates, the doctor or uninstall, which work per engine.
+
+1. **Ready is the server's greeting, not a sign-in.** A MySQL or MariaDB server speaks first on a new connection, and MariaDB does so only once it serves connections. Tried on the owner's M1 with both released series, a SIGTERM sent 40 times each:
+
+   | SIGTERM sent | 11.8.10 | 12.3.4 |
+   |---|---|---|
+   | as soon as the port opens | 40 of 40 hung | 40 of 40 hung |
+   | right after the greeting | 0 of 40 | 0 of 40 |
+
+   - So the check needs no account and no client program (`Spec.ready_greeting`, `ports::greets`). A start takes about 0.1 s until then.
+   - **A stop that comes earlier waits** for the greeting before it sends the signal, and so does a new daemon that finds a server left by one that was killed (for 5 s at most, since that server may be on another port).
+2. **Setup** is K1's: `mariadbd --bootstrap` with the archive's six SQL files, then a P-256 certificate, `devid-cert.pem` and `devid-key.pem`, in the data folder. If only the certificate is missing, only that is made. The first `devid db start mariadb` took 7.4 s on the M1, download included.
+3. **The temporary folder** is `~/.devid/run/mariadb-<series>-tmp`, made again before every start.
+4. **`mariadb-upgrade` is not run.** Between two versions of the same series MariaDB itself says that there is no need, forcing it takes about 25 s, and Devid never opens one series' data with another.
+5. **Accounts:** the list leaves out `devid`, `mariadb.sys` and roles. "May create databases" is taken back only on the hosts where `mysql.db` has the grant.
+6. **Next to MySQL:** each has its own port, socket, data and accounts. On the M1, next to DBngin's MySQL on 3306, whichever started first took 3307. RAM at idle (macOS's footprint): 94 MB for MariaDB 11.8, 209 MB for MySQL 8.4.
+7. **On the client's warning:** over TCP without a password, MariaDB's clients print "option --ssl-verify-server-cert is disabled, because of an insecure passwordless login". Devid's `mariadb` command uses the socket on macOS and Linux and prints nothing. Windows has no socket, so `root` gets the warning there; it is harmless, and K5's guide should say so.
+8. **The app** got only what keeps its Databases page working with a fourth engine: a name, a color and a client for it. How the tab looks, `devid new` and `devid mcp` are K4's.
+
+**Checked:**
+- **On the owner's M1:** all tests, `scripts/db-e2e.sh` with the four released engines, and by hand a killed daemon, 12.3 next to 11.8's data and back, a dump, and a password for `root`. DBngin's servers were not touched.
+- **For Linux and Windows** only clippy ran here. Their end-to-end tests now include MariaDB (`db-e2e.sh` on Ubuntu and Arch, `windows-e2e.ps1`) and run in CI once the branch is pushed. **Until they pass, K3 is not done.**
 
 ## Milestones
 

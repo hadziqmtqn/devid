@@ -8,7 +8,7 @@
 //!
 //! Windows has no signals, so a server's own stop command reaches the running stand-in:
 //! - `nginx -s quit` and `-s reload` through a file in the Devid home;
-//! - `mysqladmin shutdown`, `pg_ctl stop` and mongosh's `shutdownServer` as a `shutdown` line on the
+//! - `mysqladmin shutdown`, `mariadb-admin shutdown`, `pg_ctl stop` and mongosh's `shutdownServer` as a `shutdown` line on the
 //!   server's port.
 //!
 //! It uses std only, so rustc builds it without cargo.
@@ -41,13 +41,16 @@ fn main() {
         "mailpit" => mailpit(&setting("version"), &args),
         "cloudflared" => cloudflared(&setting("mode"), &args),
         "mysqld" => mysqld(&args),
+        "mariadbd" => mariadbd(&args),
         "postgres" => postgres(&args),
         "mongod" => mongod(&args),
         "initdb" => initdb(&args),
         "mysql" => client("mysql", "root", &args),
+        "mariadb" => client("mariadb", "root", &args),
         "psql" => client("psql", "postgres", &args),
         "mongosh" => client("mongosh", "root", &args),
-        "mysqladmin" => mysqladmin(&args),
+        "mysqladmin" => mysqladmin("mysqladmin", &args),
+        "mariadb-admin" => mysqladmin("mariadb-admin", &args),
         "pg_ctl" => pg_ctl(&args),
         "devid" => devid(&setting("version"), &args),
         other => {
@@ -417,8 +420,8 @@ fn log_call(name: &str, args: &[String]) {
     append(&home().join("db-calls.log"), &format!("{name} {}\n", args.join(" ")));
 }
 
-/// Listens on `port` like a database, makes its socket and pid file, and stops when a connection
-/// sends `shutdown`. With a `state`, the pid file is PostgreSQL's postmaster.pid: the port on its
+/// Listens on `port` like a database, makes its socket and pid file, greets each connection as MySQL
+/// and MariaDB do, and stops when one sends `shutdown`. With a `state`, the pid file is PostgreSQL's postmaster.pid: the port on its
 /// fourth line, which `pg_ctl stop` reads, and the state on its eighth.
 fn serve(port: &str, sock: Option<PathBuf>, pid_file: Option<PathBuf>, state: Option<&str>) -> ! {
     let port: u16 = port.parse().expect("a port");
@@ -438,7 +441,8 @@ fn serve(port: &str, sock: Option<PathBuf>, pid_file: Option<PathBuf>, state: Op
         fs::write(sock, "").expect("socket");
     }
     for conn in listener.incoming() {
-        let Ok(conn) = conn else { continue };
+        let Ok(mut conn) = conn else { continue };
+        let _ = conn.write_all(b"S");
         let sock = sock.clone();
         thread::spawn(move || {
             let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
@@ -459,6 +463,9 @@ fn shutdown(port: &str) {
     let port: u16 = port.trim().parse().expect("a port");
     let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("the server");
     conn.write_all(b"shutdown\n").expect("shutdown");
+    // Until the server ends: closing with its greeting unread could reset the connection before it
+    // reads the line.
+    let _ = conn.read_to_end(&mut Vec::new());
 }
 
 fn mysqld(args: &[String]) {
@@ -471,6 +478,25 @@ fn mysqld(args: &[String]) {
     let sock = value(args, "--socket").map(PathBuf::from);
     let pid_file = value(args, "--pid-file").map(PathBuf::from);
     serve(value(args, "--port").expect("--port"), sock, pid_file, None)
+}
+
+/// `--bootstrap` reads SQL from stdin, into data and temporary folders that must be there; a start
+/// also needs its certificate (D-071).
+fn mariadbd(args: &[String]) {
+    log_call("mariadbd", args);
+    let path = |name: &str| PathBuf::from(value(args, name).unwrap_or_else(|| panic!("{name}")));
+    let data = path("--datadir");
+    assert!(data.is_dir() && path("--tmpdir").is_dir(), "the data and temporary folders");
+    if args.iter().any(|a| a == "--bootstrap") {
+        let mut sql = String::new();
+        std::io::stdin().read_to_string(&mut sql).expect("stdin");
+        append(&home().join("db-calls.log"), &sql);
+        fs::create_dir(data.join("mysql")).expect("the mysql database");
+        exit(0)
+    }
+    assert!(path("--ssl-cert").is_file() && path("--ssl-key").is_file(), "the certificate and its key");
+    let sock = value(args, "--socket").map(PathBuf::from);
+    serve(value(args, "--port").expect("--port"), sock, Some(path("--pid-file")), None)
 }
 
 fn postgres(args: &[String]) {
@@ -496,8 +522,8 @@ fn initdb(args: &[String]) {
     fs::write(data.join("PG_VERSION"), "18\n").expect("PG_VERSION");
 }
 
-fn mysqladmin(args: &[String]) {
-    log_call("mysqladmin", args);
+fn mysqladmin(name: &str, args: &[String]) {
+    log_call(name, args);
     if args.iter().any(|a| a == "shutdown") {
         shutdown(value(args, "--port").expect("--port"));
     }
@@ -520,7 +546,7 @@ fn name_after(line: &str, prefix: &str, end: char) -> Option<String> {
     rest[name.len()..].starts_with(end).then_some(name)
 }
 
-/// A client (mysql, psql, mongosh): logs its call and its script (stdin, or mongosh's `--file`), and
+/// A client (mysql, mariadb, psql, mongosh): logs its call and its script (stdin, or mongosh's `--file`), and
 /// keeps the accounts a server would have in `<DEVID_HOME>/db-users-<name>`, starting with `main`,
 /// so that listing, new passwords and removals see the accounts made before (D3).
 fn client(name: &str, main: &str, args: &[String]) {
@@ -539,6 +565,13 @@ fn client(name: &str, main: &str, args: &[String]) {
     if !users_file.exists() {
         fs::write(&users_file, format!("{main}\n")).expect("users");
     }
+    // There while an account may make databases of its own (D-065).
+    let prefix_grant = home().join(format!("db-prefix-{name}"));
+    if script.contains("REVOKE") {
+        let _ = fs::remove_file(&prefix_grant);
+    } else if script.contains(r"\_%`.* TO") {
+        fs::write(&prefix_grant, "").expect("the grant");
+    }
     let mut users: Vec<String> = fs::read_to_string(&users_file).expect("users").lines().map(String::from).collect();
     if ["User NOT IN", "FROM pg_roles", "system.users.find("].iter().any(|q| script.contains(q)) {
         for user in &users {
@@ -548,7 +581,15 @@ fn client(name: &str, main: &str, args: &[String]) {
         let rest = &script[at + "User = '".len()..];
         let wanted = &rest[..rest.find('\'').unwrap_or(rest.len())];
         if users.iter().any(|u| u == wanted) {
-            println!("{}", if wanted == "root" { "localhost" } else { "%" });
+            match (wanted, name) {
+                ("root", "mariadb") => println!("localhost\n127.0.0.1\n::1"),
+                ("root", _) => println!("localhost"),
+                _ => println!("%"),
+            }
+        }
+    } else if script.contains("SELECT Host FROM mysql.db") {
+        if prefix_grant.exists() {
+            println!("%");
         }
     } else if script.contains("WHERE datallowconn") {
         println!("postgres");
