@@ -20,7 +20,7 @@ In `crates/gui/ui/app.css`, the first and the last child of a card take its corn
 
 Ten cards with the app's classes and its real `app.css`, in macOS's WebKit, before and after, light and dark: all corners are round, and the red row is filled to its left edge.
 
-Not checked: the built app itself, on any system.
+In the built app: seen on the Ubuntu, Arch and CachyOS VMs, where the corner is square in 0.26.0-rc.1 and round in 0.26.0 (2026-12-27). Not looked at there on macOS and Windows.
 
 ## Left as it is
 

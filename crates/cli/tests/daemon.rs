@@ -32,9 +32,16 @@ fn the_doctor_names_a_stopped_daemon() {
     std::fs::write(home.join("config.toml"), "tld = \"devidnone\"\n").unwrap();
     let doctor = String::from_utf8_lossy(&devid(&home, &["doctor"]).stdout).into_owned();
     assert!(doctor.contains("PROBLEM  daemon answers"), "{doctor}");
-    let at = doctor.find("PROBLEM  *.devidnone resolves").expect(&doctor);
-    let fix = doctor[at..].lines().nth(1).unwrap_or_default();
-    assert!(fix.contains("start the daemon first"), "{doctor}");
+    let fix = |problem: &str| {
+        let at = doctor.find(problem).expect(&doctor);
+        doctor[at..].lines().nth(1).unwrap_or_default()
+    };
+    assert!(fix("PROBLEM  *.devidnone resolves").contains("start the daemon first"), "{doctor}");
+    // This home's shim is on no terminal's PATH. Homebrew is where another PHP comes from on macOS only.
+    let php = fix("PROBLEM  php on PATH is Devid's shim");
+    assert_eq!(php.contains("Homebrew"), cfg!(target_os = "macos"), "{doctor}");
+    assert_eq!(php.contains("such as /usr/bin"), cfg!(target_os = "linux"), "{doctor}");
+    assert_eq!(php.contains("the system's Path"), cfg!(windows), "{doctor}");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
