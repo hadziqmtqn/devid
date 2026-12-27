@@ -178,7 +178,8 @@ enum Command {
         /// Pin the site to a PHP version (default: the default PHP)
         #[arg(long)]
         php: Option<String>,
-        /// Laravel and Symfony: sqlite (default), mysql or pgsql, through a Devid account
+        /// Laravel and Symfony: sqlite (default), mysql, mariadb or pgsql; WordPress: mysql (default) or
+        /// mariadb. All but sqlite through a Devid account
         #[arg(long)]
         db: Option<String>,
         /// Laravel: react, vue, svelte or livewire (a starter kit, needs Node.js); Symfony: skeleton
@@ -1741,10 +1742,8 @@ fn print_templates(list: &serde_json::Value) {
         if !words(&t["kits"]).is_empty() {
             extra.push(format!("--kit {}", words(&t["kits"])));
         }
-        if t["dbs"].as_array().is_some_and(|d| d.len() > 1) {
+        if !words(&t["dbs"]).is_empty() {
             extra.push(format!("--db {}", words(&t["dbs"])));
-        } else if !words(&t["dbs"]).is_empty() {
-            extra.push(format!("a {} database", words(&t["dbs"]).replace("mysql", "MySQL")));
         }
         println!("  {:<12} {:<14} {}", s(&t["template"]), s(&t["label"]), extra.join(" · "));
         for limit in t["limits"].as_array().into_iter().flatten() {

@@ -797,9 +797,9 @@ fn draw_new(frame: &mut Frame, app: &App, v: &NewView) {
         (_, "wordpress") if v.network == 2 => {
             " Each site at <site>.<name>.test; `wp site create --slug=<site>` adds one"
         }
-        (_, "wordpress") => " A MySQL account from Devid; the admin password is shown once",
+        (_, "wordpress") => " A database account from Devid; the admin password is shown once",
         (_, "laravel") if !v.kit().is_empty() => " A starter kit needs Node.js 22.18+, 24.11+ or 26+",
-        (_, "laravel" | "symfony") => " MySQL and PostgreSQL get a Devid account named after the project",
+        (_, "laravel" | "symfony") => " MySQL, MariaDB and PostgreSQL get a Devid account named after the project",
         _ => " The project opens as soon as it is made",
     };
     lines.push(hint(about.into()));

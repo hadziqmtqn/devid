@@ -84,9 +84,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "databases",
         title: "Devid's databases",
-        description: "Devid's own MySQL, PostgreSQL and MongoDB servers (not DBngin's or any other \
-            database server on this computer): for each, whether it runs, its series and version, \
-            and its port on 127.0.0.1.",
+        description: "Devid's own MySQL, MariaDB, PostgreSQL and MongoDB servers (not DBngin's or \
+            any other database server on this computer): for each, whether it runs, its series and \
+            version, and its port on 127.0.0.1.",
         input: no_input,
     },
     Tool {
@@ -205,9 +205,9 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
         tool: Tool {
             name: "db_start",
             title: "Start a database server",
-            description: "Start Devid's own MySQL, PostgreSQL or MongoDB server (never DBngin's) \
-                and keep it running. The first start downloads the server, which can take a few \
-                minutes.",
+            description: "Start Devid's own MySQL, MariaDB, PostgreSQL or MongoDB server (never \
+                DBngin's) and keep it running. The first start downloads the server, which can take \
+                a few minutes.",
             input: db_start_input,
         },
         destructive: false,
@@ -272,7 +272,7 @@ const MAX_BODY_BYTES: usize = 32 * 1024;
 const DEFAULT_MAIL: u64 = 20;
 /// The most messages one answer lists: 100 real ones came to 48 KB, and the answer carries it twice.
 const MAX_MAIL: u64 = 50;
-const ENGINES: [&str; 3] = ["mysql", "postgresql", "mongodb"];
+const ENGINES: [&str; 4] = ["mysql", "mariadb", "postgresql", "mongodb"];
 
 fn no_input() -> Value {
     json!({"type": "object", "properties": {}})
@@ -391,7 +391,7 @@ fn new_project_input() -> Value {
         "name": {"type": "string", "description": "The project's name, which is also its site's: <name>.test"},
         "path": {"type": "string", "description": "Its folder (default: <Devid's first parked folder>/<name>)"},
         "php": {"type": "string", "description": "Pin it to a PHP version"},
-        "db": {"type": "string", "description": "Its database, where the template offers one: sqlite, mysql or pgsql"},
+        "db": {"type": "string", "description": "Its database, where the template offers one: sqlite, mysql, mariadb or pgsql"},
         "kit": {"type": "string", "description": "A starter kit, where the template offers them"},
         "multisite": {"type": "string", "enum": ["subdomain", "subdir"], "description": "WordPress only: a Multisite network"},
     }, "required": ["template", "name"]})
@@ -622,12 +622,12 @@ fn head(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-/// The `engine` argument, which must name one of Devid's three servers.
+/// The `engine` argument, which must name one of Devid's servers.
 fn engine_arg(args: &Map<String, Value>) -> Result<String, String> {
-    let engine = string_arg(args, "engine")?.ok_or("engine is needed: mysql, postgresql or mongodb")?;
+    let engine = string_arg(args, "engine")?.ok_or("engine is needed: mysql, mariadb, postgresql or mongodb")?;
     match ENGINES.contains(&engine.as_str()) {
         true => Ok(engine),
-        false => Err(format!("engine must be mysql, postgresql or mongodb, not {engine}")),
+        false => Err(format!("engine must be mysql, mariadb, postgresql or mongodb, not {engine}")),
     }
 }
 
@@ -786,6 +786,7 @@ mod tests {
         let env = call(&ctx("/"), "db_env", &args(json!({"engine": "mysql", "account": "blog"}))).unwrap();
         assert_eq!((env["engine"].as_str(), env["name"].as_str()), (Some("mysql"), Some("blog")));
         assert!(env.get("ok").is_none());
+        assert_eq!(ENGINES, devid_daemon::db::ENGINES.map(|e| e.name()), "every server the daemon runs");
         assert_eq!(call(&ctx("/"), "db_env", &args(json!({"engine": "mongodb"}))).unwrap()["name"], Value::Null);
         assert!(call(&ctx("/"), "db_env", &args(json!({"engine": "redis"}))).unwrap_err().contains("not redis"));
         assert!(call(&ctx("/"), "db_accounts", &Map::new()).unwrap_err().contains("engine is needed"));

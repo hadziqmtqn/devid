@@ -104,6 +104,23 @@ assert(!await redraws());
 const versions = ['0.9.1', '0.10.0', '0.26.0-rc.1', '0.26.0-rc.2', '0.26.0-rc.10', '0.26.0', '0.26.1', '0.27.0-rc.1', '1.0.0'];
 versions.forEach((a, i) => versions.forEach((b, j) => assert.equal(run(`older('${a}', '${b}')`), i < j, a + ' < ' + b)));
 
-// Every database engine the daemon runs (page.rs names them), since its page reads both tables.
-for (const engine of process.argv.slice(2))
+// Every database engine the daemon runs has its entries, and every database a template offers is on
+// one of those engines (page.rs passes both, as the daemon has them).
+const engines = process.argv[2].split(','), templates = JSON.parse(process.argv[3]);
+for (const engine of engines)
   assert(run(`DB_ENGINES['${engine}']?.label && DB_CLIENT['${engine}']`), engine + ' has no entry in app.js');
+for (const { template, dbs } of templates) {
+  page.np = { tpl: template, kit: '', templates };
+  for (const db of dbs) {
+    page.np.db = db;
+    const engine = run('npEngine(np)');
+    assert(db === 'sqlite' ? engine === null : engines.includes(engine), template + ' on ' + db + ' is on ' + engine);
+  }
+}
+
+// The Databases page: a tab per engine, with the port of a server that runs.
+status = { ...status, databases: engines.map((engine, i) => ({ engine, state: i < 2 ? 'running' : 'off', port: 3306 + i, installed: [] })) };
+page.fresh = status;
+const [tabs] = run(`S.status = fresh; dbRender({ list: fresh.databases, eng: 'mariadb' })`);
+assert.deepEqual(tabs.kids.map((t) => t.textContent), ['MySQL:3306', 'MariaDB:3307', 'PostgreSQL', 'MongoDB']);
+assert.deepEqual(tabs.kids.filter((t) => t.attrs['aria-selected'] === 'true').map((t) => t.textContent), ['MariaDB:3307']);

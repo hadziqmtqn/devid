@@ -409,7 +409,7 @@ const PAGES = {
   server: { title: 'Web Server', sub: () => 'Status, engine choice and configuration.', load: () => daemon({ cmd: 'server_list' }), render: serverPage },
   mail: { title: 'Mail', heading: () => (S.mailSettings && S.status?.mail?.state === 'running' ? 'Mail settings' : 'Mail'), sub: mailSub,
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
-  databases: { title: 'Databases', sub: () => 'MySQL, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
+  databases: { title: 'Databases', sub: () => 'MySQL, MariaDB, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
   logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + SEP + 'log.', load: loadLogs, render: logsPage },
   agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage },
   settings: { title: 'Settings', sub: () => 'Preferences for Devid on ' + OS.here + '.', load: async () => ({}), render: settingsPage },
@@ -526,12 +526,14 @@ const npDbName = (name) => name.replace(/-/g, '_');
 const npTemplate = (np) => np.templates?.find((t) => t.template === np.tpl);
 const npWebApp = (np) => np.tpl !== 'symfony' || np.kit !== 'skeleton';
 
-/** The engine a choice makes an account on, as `newproject::choose` does: WordPress always MySQL. */
+/** What a template's database choices run on, as `newproject::choose` takes them; SQLite needs no server. */
+const NP_DB = { mysql: 'mysql', mariadb: 'mariadb', pgsql: 'postgresql' };
+
+/** The engine a choice makes an account on. */
 function npEngine(np) {
   const t = npTemplate(np);
   if (!t || !t.dbs.length || !npWebApp(np)) return null;
-  const db = np.db || t.dbs[0];
-  return db === 'mysql' ? 'mysql' : db === 'pgsql' ? 'postgresql' : null;
+  return NP_DB[np.db || t.dbs[0]] || null;
 }
 
 /** `newproject::check_name`, plus what the page knows: the sites, and the accounts of a database
@@ -604,7 +606,7 @@ async function newProject() {
   if (S.np !== np) return;
   npDraw();
   // The accounts of each database that runs, so a taken name shows before Create.
-  for (const eng of ['mysql', 'postgresql']) {
+  for (const eng of Object.values(NP_DB)) {
     if ((S.status?.databases || []).find((d) => d.engine === eng)?.state !== 'running') continue;
     try { np.users[eng] = ((await daemon({ cmd: 'db_user_list', engine: eng })).users || []).map((u) => u.name); } catch { /* checked by the job */ }
   }
@@ -727,8 +729,10 @@ function npForm(np) {
     npSelect(kind, np.kit, [{ value: '', label: np.tpl === 'symfony' ? 'Web app' : 'None' }].concat(t.kits.map((k) =>
       ({ value: k, label: capital(k), disabled: !!kitLimit, title: kitLimit || null }))),
     (v) => { np.kit = v; if (v === 'skeleton') np.db = ''; npDraw(); })) : null,
-    t.dbs.length > 1 && npWebApp(np) ? opt('Database', 'SQLite needs no server. MySQL or PostgreSQL: Devid makes an account and a database named after the project, writes them to ' + (np.tpl === 'symfony' ? '.env.local' : '.env') + (np.tpl === 'laravel' ? ' and migrates' : '') + '. A database that is off starts first.',
-      npSelect('Database', np.db || t.dbs[0], t.dbs.map((d) => ({ value: d, label: { sqlite: 'SQLite', mysql: 'MySQL', pgsql: 'PostgreSQL' }[d] || d })),
+    t.dbs.length > 1 && npWebApp(np) ? opt('Database', (t.dbs.includes('sqlite') ? 'SQLite needs no server. For the others, Devid' : 'Devid')
+      + ' makes an account and a database named after the project, writes them to ' + (np.tpl === 'symfony' ? '.env.local' : np.tpl === 'wordpress' ? 'wp-config.php' : '.env')
+      + (np.tpl === 'laravel' ? ' and migrates' : '') + '. A database that is off starts first.',
+      npSelect('Database', np.db || t.dbs[0], t.dbs.map((d) => ({ value: d, label: d === 'sqlite' ? 'SQLite' : dbLabel(NP_DB[d]) || d })),
         (v) => { np.db = v; npDraw(); })) : null,
     np.tpl === 'wordpress' ? opt('Sites', 'One site, or a network of sites with one install. In subfolders: name.test/shop. On subdomains: shop.name.test, which Devid serves with the site’s certificate.',
       npSelect('Sites', np.multisite, [{ value: '', label: 'One site' }, { value: 'subdir', label: 'In subfolders' },
@@ -1501,7 +1505,7 @@ function mailOff(m) {
           : 'Downloads Mailpit (about 11 MB, MIT license) from Devid\'s releases.')]);
 }
 
-// ---------- Databases (Phase 14, D-061): MySQL, PostgreSQL and MongoDB, with accounts ----------
+// ---------- Databases (Phase 14, D-061; MariaDB: D-071), with accounts ----------
 // As on the canvas page "Fase 14: databases": one tab per engine, its server, its accounts, the port
 // and the series, and where its data is. Explanations sit behind (?) (D-055).
 
@@ -1622,7 +1626,7 @@ function dbRender(data) {
     h('button', { type: 'button', role: 'tab', id: 'db-tab-' + x.engine, 'aria-selected': String(x.engine === eng), 'aria-controls': 'db-panel',
       tabindex: x.engine === eng ? '0' : '-1', onclick: () => pickDb(x.engine), onkeydown: dbTabKey },
     h('span.db-dot' + (x.state === 'running' ? '.on' : ''), { 'aria-hidden': 'true' }), dbLabel(x.engine),
-    x.state === 'running' ? h('span.dv-sub.dv-mono', {}, ':' + x.port) : null)));
+    x.state === 'running' ? h('span.db-tabport.dv-sub.dv-mono', {}, ':' + x.port) : null)));
   // The download's progress comes from startDb's own polling, so it is read here, not from the page's data.
   const dl = S.db.dl?.engine === eng ? S.db.dl : null;
   const first = !d.installed?.length && !d.enabled;

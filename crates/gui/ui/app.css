@@ -421,6 +421,8 @@ p.dv-note { margin: 10px 4px 0; }
 .db-tabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--text); font-size: 12.5px; }
 .db-tabs button[aria-selected="true"] { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.14); font-weight: 600; }
 @media (prefers-color-scheme: dark) { .db-tabs button[aria-selected="true"] { background: rgba(255,255,255,.18); } }
+/* Four tabs with their ports do not fit the smallest window; the server's card shows the port too. */
+@media (max-width: 900px) { .db-tabport { display: none; } }
 .db-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--switch-off); }
 .db-dot.on { background: var(--switch-on); }
 .db-tile { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 8px; color: #fff; }
