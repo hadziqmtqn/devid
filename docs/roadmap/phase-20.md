@@ -1,8 +1,8 @@
 # Phase 20 Plan: MariaDB
 
 > Scope: MariaDB as Devid's fourth database engine, next to MySQL, PostgreSQL and MongoDB, on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app, `devid new` and `devid mcp` (D-071)
-> Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2)
-> Status: accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day and waits for the owner to try the fourth tab, see "K4 results". K5, the guide, 0.27.0-rc.1 and the release, is under way: rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS, see "K5" and "rc.1 results". 0.27.0 is the first release with MariaDB.
+> Verified against: 2026-12-26 (Devid 0.26.0, main ee597b7; devid-binaries main 6453bc9; MariaDB's download API; the source of MariaDB 11.8.10; Homebrew's formula for 13.1.2), and 2026-12-27 (the released 0.27.0, main 861e6ba, on the owner's M1, an Ubuntu VM and the Windows VPS)
+> Status: done 2026-12-27, released as 0.27.0 on macOS, Linux and Windows at once; the owner's own word on the app's fourth tab is still open. Accepted 2026-12-26 (D-071), with the owner's answers in "Owner's answers". K1, the spike, is done: go, see "K1 results". K2, the builds, is done: `db-latest` has MariaDB since 2026-12-27, see "K2 results". K3, the daemon, the CLI and the TUI, is done: built on 2026-12-27, and its end-to-end tests pass on macOS, Ubuntu, Arch and Windows, see "K3 results". K4, the app, `devid new` and `devid mcp`, was built the same day, see "K4 results". K5, the guide, the rc and the release, is done: rc.1 and then 0.27.0 passed on the owner's M1, an Ubuntu VM and the Windows VPS, see "rc.1 results" and "0.27.0 results".
 
 ## Why
 
@@ -236,7 +236,7 @@ In `devid-binaries`, on a branch, on GitHub's runners, publishing nothing. Nothi
 
 ## K4 results (2026-12-27)
 
-**MariaDB is in the app, `devid new` and `devid mcp`.** What is left of K4 is the owner's own try of the fourth tab.
+**MariaDB is in the app, `devid new` and `devid mcp`.** What is left of K4 is the owner's own word on the fourth tab.
 
 1. **The Databases page** has four tabs: MySQL, MariaDB, PostgreSQL, MongoDB. Up to a window width of 900 px they leave out the ports, which the server's card shows anyway.
 2. **The New project sheet** offers MariaDB for Laravel, Symfony and WordPress. WordPress had no database field before, since it had only MySQL.
@@ -307,6 +307,27 @@ On the M1, `devid mcp`'s database tools work with `mariadb`: 13 tools that only 
 3. **WordPress's first files took 6 minutes on the VPS,** with little work for PHP or the disk, probably Defender's first look at thousands of files.
 
 **Not checked with rc.1:** the app's Databases page by hand on any of the three (step 5), and MariaDB after a restart of the M1.
+
+### 0.27.0 results (2026-12-27)
+
+0.27.0 was published at 15:44 UTC (run 52130253699, main 861e6ba). It is GitHub's Latest, `devid-latest` has it, and the files in both match their checksums. The guide (devid-site#31) went live with it.
+
+| | Owner's M1 | Ubuntu 24.04 VM | Windows Server 2025 VPS |
+|---|---|---|---|
+| From rc.1 to 0.27.0 | already updated when the check began, it seems with the app's own button (below) | `devid self-update`, 7 s, a site away for 1.3 s | `devid self-update`, 19 s |
+| Databases that ran before it | none ran | MySQL and MariaDB came back with their rows | all four came back within 2 s; MariaDB's and MySQL's rows were looked at |
+| Sites, settings and accounts from before | same, except one setting changed before the update (below) | same | same |
+| `devid doctor` | all good | all good | all good |
+
+1. **The M1's update was not measured.** The new daemon started at 23:09:10 (WIB) and the app opened again on its Settings page 3 s later, which is what the app's own update does. The binary is the released one, by its checksum. MariaDB started under it, and DBngin's servers and cloudflared kept their process IDs. The one difference in `config.toml` is a site that is no longer started on demand; that changed a minute before the update.
+2. **`devid new wordpress --db mariadb` works on the VPS** without help: Devid fetched WP-CLI itself, and the site answered over HTTPS. It took 347 s, about as long as with rc.1, and PHP had used 3 s of processor time near the end. So the wait is still the first write of some 4,000 files, probably under Defender's scan.
+3. **The app on Linux,** the released build on the Ubuntu VM, on an off-screen display: four tabs, with ports at 1080 × 680 and without them at 780 × 520, and room to spare in both. An account added on the MariaDB tab got its password and `.env` lines, and the server had it. This is the first look at the real page on Linux.
+4. **Uninstall, on the VM:**
+   - `devid uninstall --purge` kept `~/.devid/data`. After a new install with `install.sh`, both servers had their rows and accounts, and Devid still knew the passwords.
+   - **The ports can change then,** since `--purge` deletes the settings and the server started first takes 3306. Here MariaDB and MySQL swapped theirs, so a project's `.env` has to be looked at after that.
+   - `--purge --delete-databases` left the VM as in the first record, apart from the empty `~/.pki/nssdb` that Phase 12 already found, and files that the desktop itself writes.
+
+**Not checked:** Open in Terminal on the MariaDB tab, the app's page by hand on the M1 and on Windows, MariaDB after a restart of the M1, and CachyOS. Arch runs MariaDB in CI on every pull request.
 
 ## Milestones
 

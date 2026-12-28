@@ -19,7 +19,7 @@ The phase table in `PROJECT_CONTEXT.md` says what is done and what is next; each
 - PHP 8.3, 8.4, 8.5 and 8.6 (see D-009 and D-062), started on demand: static builds with php-fpm (`pm = ondemand`), or on Windows the PHP project's NTS builds with php-cgi in a pool the daemon runs (D-066).
 - One global web server: nginx by default, Caddy or Apache as alternatives (D-015); Apache on macOS only.
 - What differs per operating system stays behind `crates/daemon/src/platform/`, `crates/daemon/src/sys/` and `crates/gui/src/os/` (D-019), so check a change on the other systems too: paths, separators, wording.
-- Databases: Devid runs its own MySQL, PostgreSQL and MongoDB (D-061) next to DBngin's, which the owner still uses; never start, stop or touch DBngin's servers.
+- Databases: Devid runs its own MySQL, MariaDB, PostgreSQL and MongoDB (D-061, D-071) next to DBngin's, which the owner still uses; never start, stop or touch DBngin's servers.
 
 ## Working rules
 
