@@ -944,13 +944,15 @@ pub fn nearest(major: u32) -> &'static str {
 ///
 /// With `own` as the default, the user's copies come before Devid's in 2 and 3; with a series of
 /// Devid's, only an exact version that Devid does not have comes from the user's. Without any
-/// Node.js of Devid's nothing changes from before Phase 21: nvm's, by `.nvmrc` or its default.
+/// Node.js of Devid's it is nvm's, by `.nvmrc` or its default, as before Phase 21; the default also
+/// where nvm lacks what `.nvmrc` asks for, since the login shell's PATH often has no `node` at all.
 pub fn choose(paths: &Paths, node: &config::Node, site: Option<&str>, dir: &Path, look: &Look) -> Choice {
     let mine = installed(paths);
     let set = site.and_then(|s| node.sites.get(s).cloned());
     let devids = |m: &(String, Version)| Picked::devids(paths, m);
     if mine.is_empty() && set.is_none() {
-        let bin = if WINDOWS { None } else { nvm_bin(&look.nvm_dir(), dir) };
+        let nvm = look.nvm_dir();
+        let bin = if WINDOWS { None } else { nvm_bin(&nvm, dir).or_else(|| nvm_default(&nvm)) };
         let node = bin.and_then(|bin| Some(Picked { version: version_in(&bin)?, bin, series: None, by: "nvm" }));
         return Choice { node, ..Choice::default() };
     }
@@ -1467,6 +1469,21 @@ mod tests {
         f.put(f.root.join("sites/.nvmrc"), "22");
         f.put(f.site.join("package.json"), &engines(">=24"));
         assert_eq!(asked(&f.site, &nvm).unwrap().want, Want::Version(vec![22]));
+    }
+
+    #[cfg_attr(windows, ignore = "nvm is Unix-only")]
+    #[test]
+    fn without_devids_node_a_site_gets_nvms() {
+        let f = Files::new("nvm-alone");
+        f.nvm("22.24.0");
+        f.nvm("24.24.0");
+        f.put(f.home.join(".nvm/alias/default"), "24");
+        let look = f.look(&[]);
+        assert_eq!(got(&f.choose(&default(""), &look)), ("24.24.0".into(), "nvm"));
+        let rc = f.put(f.site.join(".nvmrc"), "22");
+        assert_eq!(got(&f.choose(&default(""), &look)), ("22.24.0".into(), "nvm"));
+        fs::write(&rc, "20").unwrap();
+        assert_eq!(got(&f.choose(&default(""), &look)), ("24.24.0".into(), "nvm"), "20 is not here: the default");
     }
 
     #[test]
