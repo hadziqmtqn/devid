@@ -157,7 +157,10 @@ out="$("$DEVID" node install 24 </dev/null 2>&1)" && fail "devid node install 24
 has "(nvm)" "$out"
 [ ! -e "$DEVID_HOME/node" ] || fail "it was downloaded though nvm has it"
 ok "nvm's 24 does; nothing was downloaded"
-"$DEVID" yarn install
+# --yes and `use`: GitHub's Ubuntu has a Yarn of its own, in /usr/local/bin.
+"$DEVID" yarn install --yes
+"$DEVID" yarn use devid --yes
+want "yarn in a new terminal" "$DEVID_HOME/bin/yarn" "$(terminal 'command -v yarn')"
 want "Devid's Yarn on nvm's Node.js" 1.22.22 "$(terminal 'yarn --version')"
 want "node beside Devid's Yarn" "$OWN" "$(terminal 'command -v node')"
 "$DEVID" yarn remove
