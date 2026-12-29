@@ -1,8 +1,8 @@
 # Phase 21 Plan: Node.js, Bun, pnpm and Yarn, and Ghost in `devid new`
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
-> Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results so far" (the owner's M1, macOS 27.3)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on the owner's M1 the same day and still has to run on Linux, Windows and Intel Macs; no Devid code is written
+> Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29; no Devid code is written
 
 ## Why
 
@@ -30,7 +30,7 @@ Node's sizes are the `.tar.xz` files, and the `.zip` on Windows.
 
 - **macOS versions:** Node 24 (D-060) and 26 need macOS 13.5, Bun needs 13.0, and only Node 22 runs on the macOS 12 that Devid targets.
 - **Intel Macs:** Node 26 rates them Tier 2 until early 2028. The newest alpha of Node 27 has no `.tar` for them, only a `.pkg`.
-- **Linux:** Node 26 needs glibc 2.28 and Bun 2.17, below every distribution Devid supports.
+- **Linux:** Node 26 needs glibc 2.28 and Bun 2.17, below every distribution Devid supports. Node 26 also needs `libatomic.so.1`, which is not on every one (N1).
 - **Older processors:** Bun's x64 program runs on Nehalem and newer and picks AVX2 while it runs. Its docs now call the separate "baseline" files aliases, so D-060's note about them no longer matters.
 - **pnpm 12 is a native program** and installs the version that a project's `packageManager` names.
 - **Yarn** is JavaScript: 1.22.22 (Classic) or 4.19.0. **Corepack** 0.37.0 (2026-12-05, MIT, 0.5 MB) is still maintained outside Node. It fetches the Yarn a project names, and 1.22.22 where none is named.
@@ -94,7 +94,7 @@ For a site's commands, and for `node` in a terminal inside its folder once Devid
 
 The owner asked on 2026-12-28 that Devid detect an existing Node, Yarn, Bun and the rest, "agar tidak double install". So Devid looks first, and downloads only what is missing or does not fit.
 
-- **Where it looks:** the login shell's `PATH` (the user's `PATH` on Windows), and the version folders of nvm, fnm and Volta. For each program it keeps the version, the path and who installed it.
+- **Where it looks:** the `PATH` of an interactive login shell (on Windows the computer's and the user's `PATH`), and the version folders of nvm, fnm and Volta. For each program it keeps the version, the path and who installed it.
 - **When:** as something needs a program, when the Node.js page opens, and in `devid doctor`. Nothing watches in the background.
 - **It fits: it is used.** `devid new`, Ghost and a site's commands take the user's own copy when its version meets what the project or the tool asks for. Nothing is downloaded.
 - **It is too old, or missing: Devid asks.** It names the version found, the one needed and the size of the download. The user can also update their own copy instead. `devid new` in a script, with nobody to ask, stops with that message unless `--yes` is given.
@@ -166,48 +166,90 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 - If Ghost cannot run in the foreground on Windows, it ships for macOS and Linux first, and Devid says so there.
 - If Ghost takes more memory than MySQL's 205 to 232 MB (Phase 20), the owner decides whether it stays in this phase.
 
-## N1 results so far (2026-12-28, the owner's M1)
+## N1 results (2026-12-28 and 2026-12-29)
 
-**On macOS with Apple silicon: go for the runtimes. Ghost works, and its memory is the owner's call (7).** Run on macOS 27.3 with the scripts in `spike/node/`, in a folder and a `HOME` of their own. The owner's nvm, npm settings, `~/.ghost`, sites and servers were the same afterwards. Linux, Windows and Intel Macs are still to be run.
+**Go for the runtimes on every system. Ghost works on every system too, Windows included, and its memory is the owner's call (8).** Run on the owner's M1 (macOS 27.3) and, on 2026-12-29, on GitHub's runners: macOS 15 on both chips, Ubuntu 24.04 and 26.04, Arch in a container, and Windows Server 2025. The scripts are in `spike/node/`, the jobs in `.github/workflows/spike-node.yml` (runs 52430026150 and 52431159090). On the M1 everything stayed in a folder and a `HOME` of its own.
 
-1. **The programs** all start from an ordinary folder, with nothing signed by us. Node and Bun carry their makers' signatures, pnpm an ad-hoc one, and none links anything outside macOS.
+**What N1 changes in the plan:**
 
-   | | Node 22.24.0 | Node 24.24.0 | Node 26.15.1 | Bun 1.5.0 | pnpm 12.31.0 | Corepack 0.37.0 |
-   |---|---|---|---|---|---|---|
-   | Unpacked | 185 MB | 198 MB | 222 MB | 139 MB | 55 MB | 0.5 MB |
-   | Oldest macOS | 11.0 | 13.5 | 13.5 | 13.0 | 11.0 | any |
+| Finding | For |
+|---|---|
+| Node 26 does not start on a Linux without `libatomic.so.1` | N3: check for it, and name the package to install |
+| On Windows npm, npx, corepack, pnpm and yarn need a `.cmd` file beside the `.exe` | N3 |
+| On Windows a Node of the computer's `PATH` comes before anything Devid can set for the user | N3: say which `node` a terminal finds, and promise nothing more |
+| nvm and Volta are on `PATH` only in an interactive shell, which Devid does not read today | N3: detection |
+| Ghost answers 503 for a while before its page, up to 46 s on Windows | N5: the `ghost` preset waits for that to end |
 
-2. **Shims:** hard links to one program work as `node`, `npm` and `npx`, with npm's scripts (one inside another too), `child_process`, `fork` and workers. The series follows `.nvmrc`, `.node-version` and `engines.node`, from a folder further up as well. `pnpm`, `yarn` and `bun` were used through their shims too. An install script that builds a native module with `node-gyp` works on Node 26, with the compiler and Python of Apple's command line tools.
-3. **Beside nvm,** with Devid's series as the default, what wins depends on which line comes last in the shell's startup file. zsh and bash agree:
+1. **The programs** all start from an ordinary folder, with nothing signed by us. On macOS and Windows, Node and Bun carry their makers' signatures. pnpm has an ad-hoc one on macOS and **none on Windows**. Defender finds nothing in the five Windows programs, with its cloud protection off, as it is on the runner. Smart App Control was not tried.
 
-   | The last line | A new terminal | After `nvm use 24` |
+   | Unpacked | Node 22.24.0 | Node 24.24.0 | Node 26.15.1 | Bun 1.5.0 | pnpm 12.31.0 |
+   |---|---|---|---|---|---|
+   | macOS, Apple silicon | 185 MB | 198 MB | 222 MB | 139 MB | 55 MB |
+   | macOS, Intel | 187 MB | 201 MB | 225 MB | 151 MB | 66 MB |
+   | Linux | 196 MB | 202 MB | 228 MB | 159 MB | 71 MB |
+   | Windows | 99 MB | 105 MB | 113 MB | 163 MB | 65 MB |
+   | Oldest macOS | 11.0 | 13.5 | 13.5 | 13.0 | 11.0 |
+   | Oldest glibc | 2.28 | 2.28 | 2.28 | 2.17 | 2.18 |
+
+   Corepack is 0.5 MB. **Node 26 on Linux also needs `libatomic.so.1`,** which 22 and 24 do not. The bare images of Ubuntu 24.04, 26.04 and Arch lack it, and Node 26 stops there with "cannot open shared object file". Ubuntu's desktop installs it (`libatomic1`); on Arch it is the package `libatomic`, and with it everything below passed.
+2. **Shims:** hard links to one program work as `node`, `npm` and `npx` on every system, with npm's scripts (one inside another too), `child_process`, `fork` and workers. The series follows `.nvmrc`, `.node-version` and `engines.node`, from a folder further up as well. `pnpm`, `yarn` and `bun` were used through their shims too. An install script that builds a native module with `node-gyp` works on Node 26 where a compiler and Python are installed.
+   - **Windows needs `.cmd` files as well.** Many tools call `npm.cmd` by name. With only `npm.exe` there, that call fails, or finds the npm of another Node later on `PATH`. A one-line `npm.cmd` that calls the `npm.exe` beside it settles it, and `npm` in PowerShell works too.
+3. **Beside nvm, fnm and Volta,** with Devid's series as the default, what wins depends on which line comes last in the shell's startup file. zsh and bash agree for all three managers, on macOS and Linux:
+
+   | The last line | A new terminal | After `nvm use 24`, `fnm use 24` or `volta install node@24` |
    |---|---|---|
-   | Devid's | Devid's 26 | **still Devid's 26**, and nvm says "system" |
-   | nvm's | nvm's default, 22 | nvm's 24 |
+   | Devid's | Devid's 26 | **still Devid's 26** |
+   | the manager's | the manager's 22 | the manager's 24 |
 
-   So with Devid's line last, `nvm use` stops working without a word. That confirms `own` as the default beside another Node, and the switch away from it must say this before it is made. fish, fnm and Volta were not tried.
-4. **Detection:** the login shell lists every copy on `PATH` in 0.4 s, and reading nvm's folders takes 0.1 s. The owner's `pnpm` is Corepack's launcher, recognized by the `package.json` above the file it links to. Node itself has none there, so its version comes from the folder's name or from running it.
-5. **Global packages:** one line, `prefix=…`, in the built-in `npmrc` of Devid's own npm sends them to a folder outside the runtime, and no file of the user's is written. `npm install -g npm` lands there as well, while the shim goes on using the npm that came with Node. Their commands still need a place on `PATH` (N3).
-6. **Yarn:** through Corepack on Node 22, 24 and 26, a project gets the Yarn it names (1.22.22, 4.19.0), and 1.22.22 when it names none. `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` keeps it from asking, and Corepack writes no pin into `package.json`.
-7. **The CA:** without `NODE_EXTRA_CA_CERTS`, `fetch` refuses a site with a local certificate in all three Nodes and in Bun. With it, all four accept it.
+   - **nvm can mislead here:** behind Devid's shims it may print "Now using node v24.24.0" while `node` is still 26.
+   - **In fish the manager always wins:** its line in `config.fish` runs after Devid's file in `conf.d`. Tried with fnm and Volta on macOS and Linux; nvm does not support fish.
+   - **With `own`** the manager always wins, as today.
+   - **On Windows** the computer's `PATH` comes before the user's, and Devid only writes the user's:
+
+     | Already there | Its folder is in | With Devid's folder first in the user's `PATH` |
+     |---|---|---|
+     | Node.js's own installer | the computer's `PATH` | the installer's Node wins |
+     | Volta 2.0.2 | the computer's `PATH` | Volta wins |
+     | nvm for Windows 1.2.2 | both | nvm wins |
+     | nvm for Windows 2.1.0 | the user's `PATH` | Devid's wins, and `nvm use` has no effect; with nvm's folder first, nvm wins |
+     | fnm | PowerShell's profile | fnm wins in PowerShell, Devid's in `cmd.exe` |
+
+   So `own` stays the default beside another Node, and the switch away from it must first say what a terminal will find. A site's commands are not affected, since Devid sets their `PATH` itself.
+4. **Detection:** copies from nvm, fnm, Volta, Homebrew, Ubuntu's and Arch's packages and Node.js's own installers were found and named, in 0.05 to 0.54 s, without a download. Corepack's launchers and Volta's shims are recognized by their files, not by running them.
+   - **`PATH` has to come from an interactive login shell.** nvm and Volta write to `.zshrc` and `.bashrc`, which a plain login shell does not read. That one takes up to 0.03 s and the interactive one 0.16 to 0.64 s. Devid reads only the plain one today and finds nvm by its folder.
+   - **nvm for Windows 2** keeps its versions in `installs`, not beside its program as 1.x does, and puts launchers in `.nodejs`.
+5. **Global packages:** one line, `prefix=…`, in the built-in `npmrc` of Devid's own npm sends them to a folder outside the runtime, and no file of the user's is written. `npm install -g npm` lands there as well, while the shim goes on using the npm that came with Node. Node's zip for Windows has no built-in `npmrc`, so Devid adds one there. Their commands still need a place on `PATH` (N3).
+6. **Yarn:** through Corepack on Node 22, 24 and 26, a project gets the Yarn it names (1.22.22, 4.19.0), and 1.22.22 when it names none, on every system. `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` keeps it from asking, and Corepack writes no pin into `package.json`.
+7. **The CA:** without `NODE_EXTRA_CA_CERTS`, `fetch` refuses a site with a local certificate in all three Nodes and in Bun. With it, all four accept it, on every system.
 8. **Ghost 6.85.2** (Ghost-CLI 1.35.1):
-   - **Installed in 24 s** without a prompt, with Devid's shims for Node 26 and pnpm. **No Python, `make` or compiler was called.** It takes about 580 MB of disk; `du` says 1.4 GB, since pnpm's store and Ghost share their data on APFS.
-   - **The command is `node current/index.js`,** which should also work as it is on Windows: `index.js` itself falls back to `development`. It stays in the foreground as one process and ends at once, with exit 0, on the SIGINT that Devid sends.
-   - **Speed:** 6.0 s from the start to the page the first time, while it makes its database, then 1.2 to 2.3 s.
-   - **Through Devid 0.27.0,** started on demand: the page, `/ghost/` without a redirect loop, an account, a login and an uploaded image all work through nginx, Caddy and Apache, and with MySQL 8.4 (through nginx and Apache). It stopped after its idle minute, and the next visit started it again.
+   - **Installed without a prompt,** with Devid's shims for Node 26 and pnpm. **No Python, `make` or compiler was called** on any system.
+
+     | | M1 | Intel Mac | Linux | Windows |
+     |---|---|---|---|---|
+     | Time to install | 23 to 24 s | 55 to 97 s | 9 to 15 s | 62 to 141 s |
+     | Disk, npm's cache included | 777 MB | 998 to 1,049 MB | 773 to 775 MB | 632 to 849 MB |
+
+     On the M1 about 580 MB of that is Ghost itself. `du` says 1.4 GB there, since pnpm's store and Ghost share their data on APFS.
+   - **An ordinary Windows user can install it:** without administrator rights, Developer Mode or long paths switched on. `current` is then a junction instead of a symbolic link, and Ghost runs with paths of up to 343 characters.
+   - **The command is `node current/index.js`** everywhere. It stays in the foreground as one process and leaves none behind. On macOS and Linux it ends at once, with exit 0, on the SIGINT that Devid sends. Windows has no such signal, so Devid ends the process there, and the next start found its SQLite database in order each time.
+   - **Speed:** from the start to the page 1.2 to 2.5 s on the M1 and Linux, 2.1 to 5.4 s on Windows and 3.3 to 9.6 s on the Intel runner. The first start makes the database and takes longer: up to 6.0 s on the M1, 3.9 s on Linux, 9.8 s on Windows and 15.5 s on the Intel runner.
+   - **Through Devid 0.27.0,** started on demand: the page, `/ghost/` without a redirect loop, an account, a login and an uploaded image all work, with SQLite and with MySQL 8.4. Tried with nginx and Caddy on every system, and with Apache on both Macs. It stopped 65 to 81 s after the last visit, with its idle time at one minute, and the next visit started it again.
+   - **On Windows the first visit can be slow:** 10 to 46 s, nearly all of it Ghost making its database (7 s in one run, 35 to 38 s in others). The cause is not known, so N5 measures it on the Windows VPS.
    - **The site must get its own `Host`** (`pass_host` on). Without it the login answers 400.
-   - **The first visit shows Ghost's "We'll be right back"** for a few seconds: Ghost opens its port before it is ready and answers 503 until then, and Devid only waits for the port. The `ghost` preset should wait until that 503 is over (N5).
+   - **The first visit shows Ghost's "We'll be right back":** Ghost opens its port before it is ready and answers 503 until then, and Devid only waits for the port. The `ghost` preset should wait until that 503 is over (N5).
    - **MySQL's password** was written into `config.development.json` after a SQLite install, and no process showed it. Ghost-CLI's own `--dbpass` would put it on a command line, so `devid new` should do the same (N5).
-   - **Memory,** right after the first pages and after 12 to 15 s without a visit:
+   - **Memory** of the second start, right after the first pages and after 60 s without a visit:
 
-     | | Node 22 | Node 24 | Node 26 |
-     |---|---|---|---|
-     | After the first pages | 205 MB | 280 MB | 229 MB |
-     | Idle | 140 MB | 280 MB | 225 MB |
+     | | Node 22 | Node 24 | Node 26 | MySQL 8.4, idle (Phase 20) |
+     |---|---|---|---|---|
+     | M1 (footprint) | 204 → 138 MB | 278 → 140 MB | 229 → 146 MB | 232 MB |
+     | Intel Mac (footprint) | 159 → 122 MB | 259 → 116 MB | 192 → 119 MB | 174 to 175 MB |
+     | Linux (Pss) | 232 to 236 → 182 to 187 MB | 302 to 303 → 180 MB | 265 to 271 → 183 to 187 MB | 205 MB |
+     | Windows (private) | 280 → 159 MB | 392 → 169 MB | 326 → 169 MB | 406 MB |
 
-     The plan's line was MySQL's 205 to 232 MB. Node 26, the proposed default, stays under it, and Node 24 goes over. It costs that only while someone uses the site, since it stops when idle. Per the go or no-go above, the owner decides.
+     **Idle, Ghost stays under the plan's line (MySQL's 205 to 232 MB) everywhere, on all three Nodes. Right after use it goes over it:** Node 24 on every system, 22 and 26 on Linux and Windows. Node only gives memory back after a while: the first M1 figures, taken after 12 to 15 s, said 225 MB for Node 26 and 280 MB for Node 24. The first start of all, which makes the database, took up to 324 MB on Linux and 376 MB on Windows. On demand it stops 10 minutes after the last visit by default (D-054) and then takes nothing. Per the go or no-go above, the owner decides. *Recommended: keep it in this phase, on Node 26.*
 
-**Left for N1:** everything above on Linux, Windows and an Intel Mac, on GitHub's runners; fish and PowerShell; fnm and Volta; copies from Homebrew, a distribution's packages and the Node.js installer; `npm.cmd` on Windows; and Defender.
+**Not tried in N1:** Smart App Control on Windows 11, where the unsigned `pnpm.exe` may be stopped; Defender with its cloud protection on; fish on an Intel Mac; and Gatekeeper with files that a browser downloaded, which Devid's own downloads are not. The first two belong to N3 and to the rc's checks in N6.
 
 ## Milestones
 

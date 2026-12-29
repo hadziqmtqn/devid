@@ -1698,7 +1698,7 @@ See ARCHITECTURE, "PHP runtime".
   - **`devid new`** offers to install a missing Node, and gets `--pm npm|pnpm|yarn|bun`.
   - **`devid new ghost`** runs the official `ghost-cli` for a local site: SQLite by default or MySQL 8.4 with a Devid account, mail to Devid's Mail, and Ghost in the foreground as a command that the site's first visit starts (D-054).
   - **A spike first** (N1). If the shims cannot live beside nvm without surprises, Devid's Node serves only its sites' commands.
-- **Costs:** a daily job that publishes, a wider list of download sources, and 26 to 82 MB per download for whoever installs one. No RAM at idle. Ghost holds 140 to 280 MB while it runs (N1).
+- **Costs:** a daily job that publishes, a wider list of download sources, and 26 to 82 MB per download for whoever installs one. No RAM at idle. Ghost holds 116 to 392 MB while it runs, by system and Node (N1).
 - **Found while planning:**
   - Ghost's install page still asks for Python 3, but Ghost 6.50.0 and later get SQLite as a built file, and Ghost-CLI 1.35.1 skips the check for them.
   - Bun's x64 program now runs on Nehalem and newer by itself, so D-060's note about baseline builds no longer matters.
@@ -1708,7 +1708,9 @@ See ARCHITECTURE, "PHP runtime".
   - **Python, Ruby, Go and Rust:** they have version managers, and Devid's proxy already serves their dev servers. Deno waits until someone asks.
   - **Valkey in the same phase:** it is a server, so it follows as a phase of its own.
 - **Plan:** `docs/roadmap/phase-21.md`, milestones N1 to N6, towards 0.28.0, with the owner's answers of 2026-12-28.
-- **N1 so far (2026-12-28, the owner's M1):** the runtimes, the shims, Yarn through Corepack and Ghost all work there (`phase-21.md`, "N1 results so far"). Linux, Windows and Intel Macs are still to be run.
-  - **Beside nvm,** `nvm use` stops working without a word once Devid's Node is the default and Devid's `PATH` line comes last. So `own` stays the default there, and the switch has to say it.
-  - **Ghost** needs no Python or compiler, runs in the foreground as `node current/index.js`, and needs its own `Host` header. At idle it holds 225 MB on Node 26, 280 MB on Node 24 and 140 MB on Node 22.
+- **N1 (2026-12-28 and 2026-12-29):** the decision holds. The runtimes, the shims, Yarn through Corepack and Ghost work on macOS with both chips, Ubuntu, Arch and Windows (`phase-21.md`, "N1 results").
+  - **Beside another Node,** `own` stays the default. With Devid's Node as the default and Devid's `PATH` line last, `nvm use`, `fnm use` and `volta install` have no effect. On Windows a Node of the computer's `PATH`, such as the one from Node.js's own installer, comes before Devid's. So the switch must first say what a terminal will find.
+  - **On Windows** npm, npx, corepack, pnpm and yarn need a `.cmd` file beside the `.exe`.
+  - **On Linux** Node 26 needs `libatomic.so.1`, which 22 and 24 do not. Devid has to check for it and name the package.
+  - **Ghost** needs no Python or compiler, runs in the foreground as `node current/index.js` on every system, and needs its own `Host` header. On Node 26 it holds 192 to 326 MB right after use and 119 to 187 MB after a minute without a visit. Whether it stays in this phase is the owner's call.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.
