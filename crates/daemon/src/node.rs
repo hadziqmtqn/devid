@@ -272,13 +272,23 @@ fn swap_entries(from: &Path, target: &Path) -> io::Result<()> {
 
 /// Deletes a runtime of Devid's. The packages that `npm install -g` put beside a Node.js stay.
 pub fn remove(paths: &Paths, tool: &Tool) -> io::Result<()> {
-    let program = tool.program(paths);
+    let dir = tool.dir(paths);
     // Windows cannot delete a program while it runs, which would leave half a runtime.
-    if WINDOWS && fs::OpenOptions::new().write(true).open(&program).is_err() {
+    if WINDOWS && let Some(program) = running_program(&dir, tool) {
         return Err(err(format!("{} runs now; stop what uses {} and try again", tool.label(), program.display())));
     }
-    let dir = tool.dir(paths);
     fs::remove_dir_all(&dir).map_err(|e| err(format!("{}: {e}", dir.display())))
+}
+
+/// The tool's program in `dir` that Windows keeps from being changed because it runs: the installed
+/// one, or an older one that an update set aside (`swap_entries`).
+fn running_program(dir: &Path, tool: &Tool) -> Option<PathBuf> {
+    let aside = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let aside = aside.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".old-")));
+    std::iter::once(dir.to_path_buf())
+        .chain(aside)
+        .map(|d| d.join(tool.program_in()))
+        .find(|p| p.is_file() && fs::OpenOptions::new().write(true).open(p).is_err())
 }
 
 /// The commands `~/.devid/bin` should hold for these programs now (`install::link_node`): each
@@ -1570,6 +1580,27 @@ mod tests {
         assert_eq!(names(&default(OWN)), ["node24"]);
         let node = config::Node { pnpm: DEVIDS.into(), ..default("24") };
         assert_eq!(names(&node), ["corepack", "node", "node24", "npm", "npx", "pnpm", "tsc", "yarn"]);
+    }
+
+    /// A program that still runs after an update set it aside keeps the whole runtime: half of one
+    /// would be left. The open file stands in for it, since Windows guards both alike.
+    #[cfg(windows)]
+    #[test]
+    fn a_runtime_that_runs_is_not_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = Files::new("remove");
+        let tool = Tool::Node("24".into());
+        f.devids(tool.clone(), "24.24.0");
+        let old = f.put(tool.dir(&f.paths).join(".old-0/node.exe"), "");
+        for program in [&old, &tool.program(&f.paths)] {
+            let runs = fs::OpenOptions::new().read(true).share_mode(0).open(program).unwrap();
+            let refused = remove(&f.paths, &tool).unwrap_err().to_string();
+            assert!(refused.contains("runs now"), "{refused}");
+            drop(runs);
+            assert_eq!(tool.version(&f.paths).as_deref(), Some("24.24.0"), "nothing was deleted");
+        }
+        remove(&f.paths, &tool).unwrap();
+        assert!(!tool.dir(&f.paths).exists());
     }
 
     /// npm's `.cmd` for a package's command, as npm 11 writes it.
