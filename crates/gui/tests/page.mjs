@@ -11,6 +11,8 @@ class Element {
   getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(on, run) { this['on' + on] = run; }
   append(...kids) { this.kids.push(...kids); }
+  prepend(...kids) { this.kids.unshift(...kids); }
+  contains(el) { return el === this || this.kids.flat(Infinity).some((k) => k instanceof Element && k.contains(el)); }
   replaceChildren(...kids) { this.kids = kids; }
   remove() { this.removed = true; }
   focus() {}
@@ -37,14 +39,15 @@ const daemon = async (cmd, { req, target }) => {
   if (down) throw 'the daemon is not running';
   sent.push(req || target);
   if (req && replies[req.cmd]) return replies[req.cmd](req);
-  return req.cmd === 'status' ? { ...status } : { sites: ['shop'] };
+  return req?.cmd === 'status' ? { ...status } : { sites: ['shop'] };
 };
 
+const keys = []; // the page's keydown handlers
 const page = vm.createContext({
   document: { getElementById: (id) => ids[id] || null, createElement: () => new Element(), documentElement: new Element(), body: new Element(),
-    activeElement: null, hidden: false, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+    activeElement: null, hidden: false, addEventListener(on, run) { if (on === 'keydown') keys.push(run); }, querySelector: () => null, querySelectorAll: () => [] },
   addEventListener() {}, setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
-  innerWidth: 1080, innerHeight: 680,
+  innerWidth: 1080, innerHeight: 680, URL,
   DEVID_APP_VERSION: '0.26.0', DEVID_PLATFORM: 'macos', __TAURI__: { core: { invoke: daemon } },
 });
 page.window = page;
@@ -327,3 +330,137 @@ await start('npCreate(S.np)');
 assert(asked('new_project').length === 0 && run('S.np.stage') === 'failed' && dialog().includes('no connection') && dialog().includes('Nothing was made yet.'), dialog());
 await answer('Back to the form');
 assert(run('S.np.stage') === 'form' && run('S.np.pms').includes('bun') && button(ids.overlay, 'Create project'), 'what was installed meanwhile counts');
+
+// ---------- Closing a dialog ----------
+
+// X, Esc and a click outside close a dialog; one that would lose something asks first, over it.
+const over = () => page.document.body.kids.filter((k) => k instanceof Element && !k.removed && all(k, (x) => x.attrs.role === 'alertdialog').length).at(-1);
+const says = () => over()?.textContent || '';
+const esc = async (more = {}) => { for (const run of keys) run({ key: 'Escape', target: ids.overlay, preventDefault() {}, ...more }); await settle(); };
+const press = async (el, from = el) => { el.onmousedown({ target: from, preventDefault() {} }); el.onclick({ target: el }); await settle(); };
+const outside = () => press(ids.overlay);
+const x = async (el = ids.overlay) => { button(el, 'Close').onclick(); await settle(); };
+const reply = async (label) => { button(over(), label).onclick(); await settle(); };
+const field = (label, value) => all(ids.overlay, (k) => k.attrs['aria-label'] === label)[0].oninput({ target: { value } });
+page.site = { name: 'shop', url: 'https://shop.test', path: '/s/shop', suggestions: [] };
+const ways = { x, esc, outside };
+
+for (const [way, leave] of Object.entries(ways)) {
+  // Nothing filled in: it closes at once.
+  run('addCommand(site)');
+  assert(dialog().includes('Add a command'));
+  await leave();
+  assert(!dialog() && !over(), way + ' closes an untouched form');
+
+  // Something filled in: the question comes over the form, which keeps what was typed when they stay.
+  run('addCommand(site)');
+  field('Name', 'dev');
+  await leave();
+  assert.match(says(), /Discard your changes\?What you filled in is not saved yet\.Keep openDiscard/, way);
+  assert(dialog().includes('Add a command') && ids.overlay.inert, 'the form is still there, out of reach');
+  await reply('Keep open');
+  assert(!over() && !ids.overlay.inert && dialog().includes('Add a command'));
+  // The question itself closes the same three ways, and that is to stay.
+  for (const back of [() => x(over()), esc, () => press(over())]) {
+    await leave();
+    assert(says());
+    await back();
+    assert(!over() && dialog().includes('Add a command'), 'leaving the question keeps the form');
+  }
+  await leave();
+  await reply('Discard');
+  assert(!over() && !dialog(), way + ' then Discard closes it');
+
+  // A confirmation has nothing to lose: every way out is its Cancel.
+  const answered = run('ask("Stop?", "It stops.", "Stop")');
+  await leave();
+  assert.equal(await answered, false);
+  assert(!dialog() && !over());
+}
+
+// Typed and taken back is no change, and the form's own Cancel does not ask.
+run('addCommand(site)');
+field('Name', 'dev');
+field('Name', '');
+await outside();
+assert(!dialog() && !over());
+run('addCommand(site)');
+field('Name', 'dev');
+await answer('Cancel');
+assert(!dialog() && !over());
+
+// A press that began in the dialog, a held-down Esc and one that ends a composition leave it open.
+run('addCommand(site)');
+await press(ids.overlay, ids.overlay.firstElementChild);
+await esc({ repeat: true });
+await esc({ isComposing: true });
+assert(dialog().includes('Add a command'));
+// With a menu open, both belong to the menu.
+run(`menu(h('button', {}), [{ label: 'One', run() {} }])`);
+await outside();
+assert(dialog().includes('Add a command'));
+run(`menu(h('button', {}), [{ label: 'One', run() {} }])`);
+await esc();
+assert(dialog().includes('Add a command') && !run('menuOpen'));
+
+// A save that ends while the question is up takes both away.
+field('Name', 'dev');
+field('Command', 'npm run dev');
+let saved;
+replies.command_add = () => new Promise((done) => { saved = done; });
+button(ids.overlay, 'Add command').onclick();
+await esc();
+assert(says());
+saved({});
+await settle();
+assert(!over() && !dialog() && !ids.overlay.inert);
+
+// Extensions: what is selected and not installed asks; while an install runs, nothing closes it.
+replies.php_ext_list = () => ({ bundled: [], shipped: {}, catalog: [] });
+replies.php_ext_catalog = () => ({ extensions: [{ name: 'redis', version: '6', license: 'PHP', size: 1 }] });
+await run('openExtensions("8.5")');
+run('S.ext.selected.add("redis"); renderExt()');
+await outside();
+assert.match(says(), /Discard your selection\?The extensions you selected are not installed yet\./);
+await reply('Keep open');
+run('S.ext.job = "Downloading"; renderExt()');
+assert(button(ids.overlay, 'Close').disabled);
+for (const leave of [esc, outside]) { await leave(); assert(dialog().includes('PHP 8.5 extensions') && !over()); }
+run('S.ext.job = ""; S.ext.selected.clear(); renderExt()');
+await x();
+assert(!dialog());
+
+// New project: any change to the form asks, also behind a job that made nothing. A running job hides.
+replies.new_templates = () => here({ node: theirs });
+replies.sites = () => ({ parked: ['/s'], sites: [] });
+await run('newProject()');
+await esc();
+assert(!dialog() && !over() && !run('S.np'), 'an untouched form');
+await run('newProject()');
+run('S.np.tpl = "react"; npDraw()');
+await esc();
+assert(says().includes('Discard your changes?'));
+await reply('Keep open');
+run('S.np.name = "web"');
+await start('npCreate(S.np)');
+await settle();
+assert(run('S.np.stage') === 'failed' && dialog().includes('Nothing was made yet.'), dialog());
+await outside();
+assert(says().includes('Discard your changes?'));
+await reply('Discard');
+assert(!dialog() && !run('S.np'));
+await run('newProject()');
+run('Object.assign(S.np, { name: "web", stage: "making", steps: [{ label: "Creating", state: "running" }] }); npDraw()');
+await outside();
+assert(!dialog() && !over() && run('S.np.hidden'), 'the job goes on, hidden');
+
+// WordPress's password shows once, so the sheet asks until it is copied.
+run(`S.np = { stage: 'ready', tpl: 'wordpress', name: 'blog', reply: { name: 'blog', url: 'https://blog.test', path: '/s/blog', php: '8.5', template: 'wordpress',
+  log: '/l', commands: [], admin: { user: 'admin', password: 'secret' } } }; npDraw()`);
+await esc();
+assert.match(says(), /Close without the password\?You have not copied the WordPress password, and Devid does not keep it\./);
+await reply('Keep open');
+button(ids.overlay, 'Copy').onclick();
+await settle();
+await esc();
+assert(!dialog() && !over() && !run('S.np'));

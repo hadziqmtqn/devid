@@ -83,6 +83,7 @@ const ICONS = {
   stop: '<svg viewBox="0 0 16 16"><rect class="f" x="4" y="4" width="8" height="8" rx="1.2"/></svg>',
   search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>',
   check: '<svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',
+  close: '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
   trash: '<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
   clip: '<svg viewBox="0 0 16 16"><path d="M10.5 5.5 6 10a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4L4 8a4.2 4.2 0 0 0 6 6l3.5-3.5"/></svg>',
   file: '<svg viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v9.2H4z"/><path d="M9 1.8V5h3.5"/></svg>',
@@ -178,7 +179,7 @@ const text = (title, sub) => h('div.dv-grow', {}, h('div', {}, title), sub ? h('
 function tip(about) {
   return h('span.dv-tip', { tabindex: '0', role: 'img', 'aria-label': about, 'data-tip': about,
     onmouseenter: showTip, onmouseleave: hideTip, onfocus: showTip, onblur: hideTip,
-    onkeydown: (e) => { if (e.key === 'Escape') hideTip(); } }, icon('help'));
+    onkeydown: (e) => { if (e.key === 'Escape' && tipOpen) { hideTip(); e.stopPropagation(); } } }, icon('help'));
 }
 
 let tipOpen = null;
@@ -327,39 +328,114 @@ const moreBtn = (label, entries) =>
   h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false',
     onclick: (e) => menu(e.currentTarget, entries()) }, icon('more'));
 
-function showDialog(node, onEscape) {
-  const o = $('overlay');
-  const scroll = o.firstElementChild?.scrollTop || 0; // a redraw of the same dialog keeps its place
-  const same = o.firstElementChild?.getAttribute('aria-labelledby') === node.getAttribute('aria-labelledby');
+/** The open dialog's way out and what leaving it would lose, and the answer to a question over it. */
+let dialog = null;
+let answerOver = null;
+
+/**
+ * Shows a dialog, or draws the open one again. Its X, Esc and a click outside all run `close`, or do
+ * nothing while there is none (an install that runs). `unsaved` says what they would lose, as the
+ * title, sentence and button of the question that comes first; the dialog's own buttons don't ask.
+ */
+function showDialog(node, close, unsaved = () => null) {
+  const o = $('overlay'), shown = o.firstElementChild;
+  const scroll = shown?.scrollTop || 0; // a redraw of the same dialog keeps its place
+  const same = shown?.getAttribute('aria-labelledby') === node.getAttribute('aria-labelledby');
   const focused = same && document.activeElement?.getAttribute('aria-label');
+  if (!same) answerOver?.(false);
+  dialog = { close, unsaved };
+  node.prepend(closeX(leaveDialog, !close));
   o.replaceChildren(node);
   o.hidden = false;
-  o.onkeydown = (e) => { if (e.key === 'Escape') onEscape(); };
   node.scrollTop = same ? scroll : 0;
-  const again = focused && node.querySelector('[aria-label="' + CSS.escape(focused) + '"]');
-  (again || node.querySelector('[data-focus]') || node.querySelector('button'))?.focus({ preventScroll: true });
+  if (answerOver) return;
+  focusIn(node, focused);
 }
 
+/** Focuses the control with this label, which a redraw may have made anew, else the dialog's first. */
+function focusIn(node, label) {
+  (label && node.querySelector('[aria-label="' + CSS.escape(label) + '"]') || node.querySelector('[data-focus]')
+    || node.querySelector('button:not(.dv-x)'))?.focus({ preventScroll: true });
+}
+/** The field being typed in keeps the focus, for when the answer is to stay. */
+const closeX = (run, off = false) => h('button.dv-btn.ghost.icon.dv-x', { type: 'button', 'aria-label': 'Close', disabled: off,
+  onmousedown: (e) => e.preventDefault(), onclick: run }, icon('close'));
+
 function closeDialog() {
+  answerOver?.(false);
+  dialog = null;
   $('overlay').hidden = true;
   $('overlay').replaceChildren();
   S.ext = null;
+  hideTip();
   if (S.dirty) renderPage();
 }
 
-/** A confirmation: a short title, one sentence on the effect, Cancel and the action (D-026); `note` adds a
- *  quieter line on what stays as it is. */
+async function leaveDialog() {
+  if (!dialog?.close || answerOver) return;
+  const lost = dialog.unsaved();
+  if (!lost || await askOver(...lost)) dialog?.close();
+}
+
+/** A question over the open dialog, which stays as it is underneath: what was typed is still there. */
+function askOver(title, message, action) {
+  const under = $('overlay'), back = document.activeElement;
+  return new Promise((resolve) => {
+    const done = (yes) => {
+      answerOver = null;
+      over.remove();
+      under.inert = false;
+      if (!yes && back && under.contains(back)) back.focus({ preventScroll: true });
+      else if (!yes) focusIn(under, back?.getAttribute('aria-label'));
+      resolve(yes);
+    };
+    const node = question('over', { title, message, action, destructive: true, stay: 'Keep open' }, done);
+    node.prepend(closeX(() => done(false)));
+    const over = h('div.dv-overlay.is-over', {}, node);
+    onOutside(over, () => done(false));
+    answerOver = done;
+    under.inert = true;
+    document.body.append(over);
+    focusIn(node);
+  });
+}
+
+/** A click beside the dialog. It has to start there too: a selection dragged out of a field is none,
+ *  and neither is the press that closes a menu. */
+function onOutside(o, run) {
+  let started = false;
+  o.addEventListener('mousedown', (e) => {
+    started = e.target === o && !menuOpen;
+    if (e.target === o) e.preventDefault(); // the focus stays in the dialog
+  });
+  o.addEventListener('click', (e) => { if (started && e.target === o) run(); started = false; });
+}
+onOutside($('overlay'), leaveDialog);
+
+/** What a form asks before it goes, once it differs from how it opened. */
+const DISCARD = ['Discard your changes?', 'What you filled in is not saved yet.', 'Discard'];
+/** `unsaved` for the form `f`: whether one of `fields` is no longer what it is now. */
+function changedFrom(f, fields) {
+  const start = fields.map((k) => f[k]);
+  return () => !f.busy && fields.some((k, i) => f[k] !== start[i]) ? DISCARD : null;
+}
+
+/** A question's box: a short title, one sentence on the effect, the way back and the action (D-026). */
+function question(id, { title, message, note, action, destructive, stay = 'Cancel' }, done) {
+  return h('div.dv-dialog', { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': id + '-t', 'aria-describedby': id + (note ? '-m ' + id + '-n' : '-m') },
+    h('h2', { id: id + '-t' }, title),
+    h(note ? 'p' : 'p.dv-sub', { id: id + '-m' }, message),
+    note ? h('p.dv-sub', { id: id + '-n' }, note) : null,
+    h('div.dv-dialog-btns', {},
+      h('button.dv-btn', { type: 'button', onclick: () => done(false), 'data-focus': destructive }, stay),
+      h('button.dv-btn.' + (destructive ? 'danger' : 'primary'), { type: 'button', onclick: () => done(true), 'data-focus': !destructive }, action)));
+}
+
+/** A confirmation; `note` adds a quieter line on what stays as it is. */
 function ask(title, message, action, destructive = false, note = '') {
   return new Promise((resolve) => {
     const done = (yes) => { closeDialog(); resolve(yes); };
-    showDialog(h('div.dv-dialog', { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'ask-t', 'aria-describedby': note ? 'ask-m ask-n' : 'ask-m' },
-      h('h2', { id: 'ask-t' }, title),
-      h(note ? 'p' : 'p.dv-sub', { id: 'ask-m' }, message),
-      note ? h('p.dv-sub', { id: 'ask-n' }, note) : null,
-      h('div.dv-dialog-btns', {},
-        h('button.dv-btn', { type: 'button', onclick: () => done(false), 'data-focus': destructive }, 'Cancel'),
-        h('button.dv-btn.' + (destructive ? 'danger' : 'primary'), { type: 'button', onclick: () => done(true), 'data-focus': !destructive }, action))),
-    () => done(false));
+    showDialog(question('ask', { title, message, note, action, destructive }, done), () => done(false));
   });
 }
 
@@ -430,6 +506,7 @@ const PAGES = {
 function linkSite() {
   const st = S.status;
   const f = { path: '', p: null, port: '', php: st.default_php, error: '', busy: false };
+  const unsaved = changedFrom(f, ['path']); // the port and the PHP version come with the folder
   const choose = async () => {
     let path;
     try { path = await invoke('choose_folder', { purpose: 'link' }); } catch (e) { f.error = String(e); }
@@ -479,7 +556,7 @@ function linkSite() {
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
       h('button.dv-btn.primary', { type: 'button', onclick: save, disabled: f.busy || !f.p || !!f.p.taken, 'data-focus': !!f.p }, f.busy ? 'Linking…' : 'Link site'))),
-  closeDialog);
+  closeDialog, unsaved);
   draw();
 }
 
@@ -644,6 +721,7 @@ async function newProject() {
     Object.assign(np, npHere(t), { parked: sites.parked || [], sites: (sites.sites || []).map((s) => s.name) });
     np.folder = np.parked[0] || 'sites';
   } catch (e) { np.error = String(e); }
+  np.changed = changedFrom(np, ['tpl', 'name', 'kit', 'db', 'php', 'multisite', 'folder', 'other', 'pm']);
   if (S.np !== np) return;
   npDraw();
   // The accounts of each database that runs, so a taken name shows before Create.
@@ -663,6 +741,18 @@ function npClose() {
   closeDialog();
 }
 
+/** What closing the sheet would lose: the form, also behind a job that made nothing, or a password shown once. */
+function npUnsaved(np) {
+  if (np.stage === 'form' || npNothing(np)) return np.changed?.() || null;
+  return np.stage === 'ready' && np.reply.admin && !np.kept
+    ? ['Close without the password?', 'You have not copied the WordPress password, and Devid does not keep it.', 'Close'] : null;
+}
+
+/** A failed job that stopped before it made anything: the form is still what it was. */
+const npNothing = (np) => np.stage === 'failed' && !!(np.pre.some((s) => s.state !== 'done') || np.needs?.node || np.needs?.tool);
+/** Whether a running job may draw the sheet again: not under a pressed button, which would lose its click. */
+const npLive = (np) => S.np === np && !np.hidden && np.stage === 'making' && !$('overlay').hidden && !$('overlay').querySelector(':active');
+
 function npDraw() {
   const np = S.np;
   if (!np || np.hidden) return;
@@ -678,7 +768,7 @@ function npDraw() {
   np.focus = null;
   if (want) document.activeElement?.blur();
   const body = np.stage === 'form' ? npForm(np) : np.stage === 'ready' ? npReady(np) : npJob(np);
-  showDialog(h('div.dv-dialog.np', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'np-t' }, body), npClose);
+  showDialog(h('div.dv-dialog.np', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'np-t' }, body), npClose, () => npUnsaved(np));
   np.drawn = np.stage === 'form' && np.templates ? np.tpl : null;
   if (q('.np-list')) q('.np-list').scrollTop = list;
   if (q('.np-panel')) q('.np-panel').scrollTop = panel;
@@ -890,7 +980,7 @@ async function npInstall(np, step) {
   const { tool, series } = step.get, time = np.times[step.label] = { start: Date.now() };
   step.state = 'running';
   np.dl = { got: 0, size: 0 };
-  const show = () => { if (S.np === np && !np.hidden && np.stage === 'making' && !$('overlay').hidden) npDraw(); };
+  const show = () => { if (npLive(np)) npDraw(); };
   show();
   const stop = followNode(np.dl, tool === 'yarn' ? 'Corepack' : step.get.label, show);
   try {
@@ -949,7 +1039,7 @@ async function npPoll(np) {
       np.dl = d?.download ? { ...d.download, label: d.label, series: d.series } : null;
     }
   } catch { /* the next tick asks again */ }
-  if (S.np === np && !np.hidden && np.stage === 'making' && !$('overlay').hidden) npDraw();
+  if (npLive(np)) npDraw();
 }
 
 const npSecs = (np, label) => {
@@ -963,7 +1053,7 @@ const npSecs = (np, label) => {
 function npJob(np) {
   const failed = np.stage === 'failed';
   const label = (npTemplate(np)?.label || np.tpl) + (np.engine ? ' · ' + dbLabel(np.engine) : '');
-  const waits = np.pre.some((s) => s.state !== 'done'), nothing = failed && !!(waits || np.needs?.node || np.needs?.tool);
+  const waits = np.pre.some((s) => s.state !== 'done'), nothing = npNothing(np);
   const steps = [...np.pre, ...(np.steps.length ? np.steps : failed && waits ? [] : [{ label: 'Starting', state: waits ? 'pending' : 'running' }])];
   const elapsed = Math.round((Date.now() - (np.started || Date.now())) / 1000);
   const stepIcon = (s) => s.state === 'done' ? h('span.np-stepico.is-ok', {}, icon('check'))
@@ -1038,7 +1128,7 @@ function npReady(np) {
       card(row(h('span.np-k', {}, 'User'), h('span.dv-grow.dv-mono.dv-select-text', {}, r.admin.user)),
         row(h('span.np-k', {}, 'Password'), h('code.dv-grow.np-secret', {}, r.admin.password),
           btn('Copy', () => invoke('copy_text', { text: r.admin.password, what: 'the admin password' })
-            .then((m) => toast(m, false, 'Keep it somewhere safe: Devid does not keep it.'), (e) => toast(String(e), true)))),
+            .then((m) => { np.kept = true; toast(m, false, 'Keep it somewhere safe: Devid does not keep it.'); }, (e) => toast(String(e), true)))),
         row(h('span.np-k', {}, 'Dashboard'), h('span.dv-grow.dv-mono.dv-ellipsis', {}, r.url + '/wp-admin'),
           btn('Open', () => openTarget({ what: 'site', name: r.name, path: '/wp-admin/' }))),
         np.multisite ? row(h('span.np-k', {}, 'Network'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'wp site create --slug=shop'),
@@ -1917,6 +2007,7 @@ function addDbAccount(engine) {
   const e = DB_ENGINES[engine];
   const mongo = engine === 'mongodb';
   const f = { name: '', db: '', dbAuto: true, own: true, create: false, pwMode: 'gen', pw: '', error: '' };
+  const unsaved = changedFrom(f, ['name', 'db', 'own', 'create', 'pwMode', 'pw']);
   const issue = () => {
     if (!DB_NAME.test(f.name)) return f.name ? 'Name: lowercase letters, digits and _, starting with a letter or _.' : 'Type a name.';
     if ((mongo || f.own) && !DB_NAME.test(f.db)) return 'Database: lowercase letters, digits and _, starting with a letter or _.';
@@ -1961,7 +2052,7 @@ function addDbAccount(engine) {
       : h('p.dv-sub', {}, '24 letters and digits. Devid keeps it, so Copy .env works any time.'),
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
-      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add account'))), closeDialog);
+      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add account'))), closeDialog, unsaved);
   draw();
 }
 
@@ -2288,6 +2379,7 @@ function commandRow(c, req, od, host, old) {
 /** The prototype's "Add a command" dialog: a name, a shell line, and the site's suggestions. */
 function addCommand(s) {
   const f = { name: '', run: '', error: '' };
+  const unsaved = changedFrom(f, ['name', 'run']);
   const save = async () => {
     const name = f.name.trim();
     const run = f.run.trim();
@@ -2313,7 +2405,7 @@ function addCommand(s) {
         onclick: () => { Object.assign(f, { name: x.name, run: x.run, error: '' }); draw(); } }, x.name)))) : null,
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
-      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add command'))), closeDialog);
+      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add command'))), closeDialog, unsaved);
   draw();
 }
 
@@ -3419,7 +3511,8 @@ function renderExt() {
     body,
     h('p.dv-sub', {}, 'Built for PHP ' + v + ' on ' + OS.extFor + ', from Devid\'s catalog only. Nothing is compiled on ' + OS.here + '.'),
     h('div.dv-dialog-btns', {}, h('button.dv-btn.primary', { type: 'button', onclick: closeDialog, disabled: locked }, 'Done'))),
-  () => { if (!locked) closeDialog(); });
+  locked ? null : closeDialog,
+  () => x.selected.size ? ['Discard your selection?', 'The extensions you selected are not installed yet.', 'Discard'] : null);
 }
 
 function extInstalled(x, locked) {
@@ -3725,7 +3818,11 @@ document.addEventListener('focusout', (e) => {
 });
 document.addEventListener('mousedown', (e) => { if (menuOpen && !menuOpen.m.contains(e.target) && !menuOpen.anchor.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', (e) => {
-  if (!menuOpen) return;
+  if (!menuOpen) {
+    // Wherever the focus is: WebKit gives none to a button that is clicked.
+    if (e.key === 'Escape' && !e.repeat && !e.isComposing) answerOver ? answerOver(false) : leaveDialog();
+    return;
+  }
   const items = [...menuOpen.m.querySelectorAll('button:not(:disabled)')];
   const i = items.indexOf(document.activeElement);
   if (e.key === 'Escape') { menuOpen.anchor.focus(); closeMenu(); }
