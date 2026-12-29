@@ -60,9 +60,10 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-nav:hover { background: var(--surface-2); }
 .dv-nav.is-active { background: var(--accent); color: #fff; }
 .dv-nav .dv-ico { width: 20px; height: 20px; padding: 3.5px; border-radius: 5px; color: #fff; stroke-width: 1.7; background: #8E8E93; }
-.dv-nav:nth-child(1) .dv-ico { background: #0A84FF; }
-.dv-nav:nth-child(2) .dv-ico { background: #5E5CE6; }
-.dv-nav:nth-child(3) .dv-ico { background: #30B158; }
+.dv-nav.is-sites .dv-ico { background: #0A84FF; }
+.dv-nav.is-php .dv-ico { background: #5E5CE6; }
+.dv-nav.is-node .dv-ico { background: #A9760A; }
+.dv-nav.is-server .dv-ico { background: #30B158; }
 .dv-nav.is-mail .dv-ico { background: #F07818; }
 .dv-nav.is-db .dv-ico { background: #0E7C8A; }
 .dv-nav.is-agents .dv-ico { background: #6E56CF; }
@@ -95,6 +96,7 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-row + .dv-row { box-shadow: inset 12px .5px 0 var(--surface), inset 0 .5px 0 var(--border); }
 .dv-row.is-asking { background: var(--danger-soft); box-shadow: none; }
 .dv-row.is-asking.go { background: var(--accent-soft); }
+.dv-row.is-warn { background: var(--warn-soft); }
 .dv-line { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .dv-host { padding: 0; border: 0; background: none; font-weight: 500; text-align: left; cursor: pointer; }
 .dv-host:hover { color: var(--accent-ink); text-decoration: underline; }
@@ -441,6 +443,18 @@ p.dv-note { margin: 10px 4px 0; }
 .db-secret code { flex: 1; min-width: 0; font: 13px ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .02em; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .db-secret + .ml-env { padding: 0; margin-top: 10px; }
 .db-secret + .ml-env .ml-copy { right: 8px; }
+
+/* Node.js (D-072, Phase 21 N4) */
+.nd-badge { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 7px; font-size: 11px; font-weight: 700; background: linear-gradient(135deg, #C9921C, #8A5F06); color: #fff; }
+.nd-badge.off { background: var(--surface-2); color: var(--text-2); }
+.nd-copies { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 1px; }
+.nd-who { color: var(--text); font-weight: 500; }
+.nd-bar { margin-top: 6px; }
+.nd-meta { margin-top: 4px; }
+.nd-first { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding: 16px; }
+.nd-first .nd-badge { width: 40px; height: 40px; border-radius: 10px; }
+.nd-first .nd-badge .dv-ico { width: 22px; height: 22px; }
+.nd-first .dv-btn { height: 28px; padding: 0 14px; }
 
 /* New project (D-063, Phase 15 N4): the sheet from the + menu on Sites, or ⌘N */
 .dv-dialog.np { width: min(720px, 100%); height: min(600px, calc(100vh - 68px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }

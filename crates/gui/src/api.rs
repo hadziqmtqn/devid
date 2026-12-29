@@ -70,6 +70,9 @@ fn is_read(req: &Request) -> bool {
             | Request::DbList { .. }
             | Request::DbUserList { .. }
             | Request::DbEnv { .. }
+            | Request::NodeList
+            | Request::NodeAvailable
+            | Request::NodePlan { .. }
             | Request::NewTemplates
             | Request::NewProjectProgress
     )
@@ -113,6 +116,9 @@ pub enum Open {
     Finder { path: String },
     /// A PHP version's php.ini, in the default text editor.
     PhpIni { version: String },
+    /// The shell's startup file that has Devid's PATH line (D-053), in the default text editor: where
+    /// the line comes before a version manager's, it has to move (D-072).
+    StartupFile { path: String },
     /// Mailpit's own page (D-049), or one message there, in the default browser.
     Inbox { id: Option<String> },
 }
@@ -175,6 +181,14 @@ pub async fn open(target: Open) -> Result<String, String> {
                 .to_string();
             os::edit_file(&ini)?;
             Ok(format!("Opened {ini}"))
+        }
+        Open::StartupFile { path } => {
+            let status = request(&paths, &Request::Status)?;
+            if !items(&status["terminal"]["files"]).any(|f| f["file"] == path.as_str() && f["has_line"] == true) {
+                return Err(format!("{path} has no line of Devid's"));
+            }
+            os::edit_file(&path)?;
+            Ok(format!("Opened {path}"))
         }
         Open::Inbox { id } => {
             let mut url = inbox_url(&paths)?;
