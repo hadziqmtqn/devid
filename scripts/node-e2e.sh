@@ -134,6 +134,8 @@ step "beside nvm, in a new terminal of the user's shell"
 unset DEVID_TERMINAL_PATH
 home nvm
 case "$(uname -s)" in Darwin) export SHELL=/bin/zsh; rcs=".zshrc" ;; *) export SHELL=/bin/bash; rcs=".bashrc .bash_profile" ;; esac
+# Devid asks the account for its shell before $SHELL, and GitHub's Macs have bash there.
+export DEVID_LOGIN_SHELL="$SHELL"
 mkdir -p "$HOME/.nvm"
 nvm="$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/nvm-sh/nvm/releases/latest)"
 curl -fsSL --retry 3 "https://github.com/nvm-sh/nvm/archive/refs/tags/${nvm##*/}.tar.gz" | tar xz -C "$HOME/.nvm" --strip-components 1
