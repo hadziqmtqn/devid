@@ -1722,4 +1722,5 @@ See ARCHITECTURE, "PHP runtime".
   - **A project made on another Node than the default** keeps that series as its site's setting.
   - **Removing the default** gives it back to the user's own copy, or else to Devid's newest remaining series.
   - **Corepack** never writes a `packageManager` into the user's `package.json`.
+  - **The user's own folder for global packages** (npm's `prefix`) wins over Devid's.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.

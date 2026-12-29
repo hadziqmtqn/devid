@@ -2,7 +2,7 @@
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
 > Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on the owner's M1; its runs on Ubuntu, Arch, Windows and an Intel Mac come with its pull request ("N3 results")
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"); no released Devid has it
 
 ## Why
 
@@ -275,19 +275,29 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 
 ## N3 results (2026-12-29)
 
-**Built, and passing on the owner's M1.** The runs on Ubuntu, Arch, Windows and an Intel Mac are written but have not run yet: they are CI's, and start with the pull request.
+**Built, and passing on every system:** on the owner's M1, and in the CI of its pull request (devid#263, run 52501564523) on macOS 15 with both chips, Ubuntu 24.04, Arch and Windows Server 2025, each time with the makers' real builds.
 
 **What was checked:**
 
-1. **Tests with a fake release:** `crates/cli/tests/node.rs` installs, switches, updates and removes a runtime, once without a Node of the user's and once beside a copy of nvm, and makes a project that needs another Node. The whole suite passes on the M1. Clippy passes for macOS, Linux and Windows, which checks the code of the other two but runs none of it.
-2. **`scripts/node-e2e.sh`, with the makers' real builds,** passes on the M1 in a minute, in a throwaway home:
+1. **Tests with a fake release:** `crates/cli/tests/node.rs` installs, switches, updates and removes a runtime, once without a Node of the user's and once beside a copy of nvm, and makes a project that needs another Node. The whole suite passes on the M1, on Ubuntu, and on Windows, where the test of the new project does not run.
+2. **`scripts/node-e2e.sh`, with the makers' real builds,** passes on the M1, an Intel Mac, Ubuntu and Arch, in about a minute and in a throwaway home:
    - **Without a Node:** `devid new express` stops and names `devid node install`, and with `--yes` it installs Node 26 and makes the project. npm, npx, Corepack, Yarn (1.22.22, and 4.9.2 where a project names it), Bun, pnpm and a global package's command work. A folder's `.nvmrc` picks the series, for its commands too.
    - **An update** replaces Node 24 while a `node24` runs, and that program goes on.
    - **Beside a real nvm:** nothing is downloaded where nvm's Node fits, `node` in a new terminal changes only with `devid node use 24` and goes back with `own`, and not a byte of nvm's files or the shell's startup file changes.
 3. **An update from 0.27.0 changes nothing:** without a Node from Devid there are no new commands and no `~/.devid/node`, and `node-latest` is not read.
-4. **A shim costs nothing to notice:** `node -e 0` takes 0.03 s with and without it.
+4. **A shim costs nothing to notice:** `node -e 0` takes 0.03 s with and without it (the M1).
+5. **On Windows,** `windows-e2e.ps1` runs them next to the runner's own Node.js 22, which stays the default until `devid node use 24`. `npm.cmd`, Yarn through Corepack, Bun, pnpm and a global package's command with quotes and `&` in its arguments work. An update replaces a Node 24 that runs, and `devid node remove 24` is refused until that program has ended.
+6. **`uninstall --purge`** takes a Node.js along on Ubuntu, and the computer is as it was before `devid setup`.
 
-**In CI:** a `node-e2e` job on Ubuntu 24.04 and on macOS 15 with both chips, the same script on Arch in `arch-e2e`, a Node.js part in `windows-e2e.ps1`, and a Node.js to remove in `linux-e2e.sh`'s `uninstall --purge`.
+**In CI,** for every pull request: a `node-e2e` job on Ubuntu 24.04 and on macOS 15 with both chips, the same script on Arch in `arch-e2e`, a Node.js part in `windows-e2e.ps1`, and a Node.js to remove in `linux-e2e.sh`.
+
+**Found while those ran for the first time:**
+
+- **A mistake of Devid's, on Windows,** seen in the code before CI got there: after an update while a Node ran, `devid node remove` looked only at the new `node.exe`, not at the one that was set aside and still ran, so Windows could stop the removal halfway. Now Devid says what runs and deletes nothing, and a test on Windows holds that.
+- **Two mistakes of the tests:** GitHub's Macs have bash as the account's shell while the test wrote zsh's startup files, and its Windows names npm's folder for global packages itself (`npm_config_prefix`).
+- **That folder of the user's wins** over Devid's, as npm's order of settings has it. Their global packages then stay where they were, and Devid links no commands for them.
+
+**Not checked:** Smart App Control on Windows 11, Defender with its cloud protection on, a standard Windows account, and fish in a new terminal. The hints for a missing `libatomic.so.1` or `unzip` ran in unit tests only, since the test systems have both. The first three belong to the rc's checks in N6.
 
 **Decided while building:**
 
