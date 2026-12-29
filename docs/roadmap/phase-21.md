@@ -168,7 +168,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 
 ## N1 results (2026-12-28 and 2026-12-29)
 
-**Go for the runtimes on every system. Ghost works on every system too, Windows included, and its memory is the owner's call (8).** Run on the owner's M1 (macOS 27.3) and, on 2026-12-29, on GitHub's runners: macOS 15 on both chips, Ubuntu 24.04 and 26.04, Arch in a container, and Windows Server 2025. The scripts are in `spike/node/`, the jobs in `.github/workflows/spike-node.yml` (runs 52430026150 and 52431159090). On the M1 everything stayed in a folder and a `HOME` of its own.
+**Go for the runtimes on every system. Ghost works on every system too, Windows included, and its memory is the owner's call (8).** Run on the owner's M1 (macOS 27.3) and, on 2026-12-29, on GitHub's runners: macOS 15 on both chips, Ubuntu 24.04 and 26.04, Arch in a container, and Windows Server 2025. The scripts are in `spike/node/`, the jobs in `.github/workflows/spike-node.yml` (runs 52430026150, 52431159090 and, for detection on Windows, 52433445734). On the M1 everything stayed in a folder and a `HOME` of its own.
 
 **What N1 changes in the plan:**
 
@@ -217,7 +217,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
    So `own` stays the default beside another Node, and the switch away from it must first say what a terminal will find. A site's commands are not affected, since Devid sets their `PATH` itself.
 4. **Detection:** copies from nvm, fnm, Volta, Homebrew, Ubuntu's and Arch's packages and Node.js's own installers were found and named, in 0.05 to 0.54 s, without a download. Corepack's launchers and Volta's shims are recognized by their files, not by running them.
    - **`PATH` has to come from an interactive login shell.** nvm and Volta write to `.zshrc` and `.bashrc`, which a plain login shell does not read. That one takes up to 0.03 s and the interactive one 0.16 to 0.64 s. Devid reads only the plain one today and finds nvm by its folder.
-   - **nvm for Windows 2** keeps its versions in `installs`, not beside its program as 1.x does, and puts launchers in `.nodejs`.
+   - **nvm for Windows 2** keeps its versions in `installs`, not beside its program as 1.x does. Its launchers in `.nodejs` are recognized by that folder, without running them.
 5. **Global packages:** one line, `prefix=…`, in the built-in `npmrc` of Devid's own npm sends them to a folder outside the runtime, and no file of the user's is written. `npm install -g npm` lands there as well, while the shim goes on using the npm that came with Node. Node's zip for Windows has no built-in `npmrc`, so Devid adds one there. Their commands still need a place on `PATH` (N3).
 6. **Yarn:** through Corepack on Node 22, 24 and 26, a project gets the Yarn it names (1.22.22, 4.19.0), and 1.22.22 when it names none, on every system. `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` keeps it from asking, and Corepack writes no pin into `package.json`.
 7. **The CA:** without `NODE_EXTRA_CA_CERTS`, `fetch` refuses a site with a local certificate in all three Nodes and in Bun. With it, all four accept it, on every system.
@@ -234,11 +234,11 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
    - **The command is `node current/index.js`** everywhere. It stays in the foreground as one process and leaves none behind. On macOS and Linux it ends at once, with exit 0, on the SIGINT that Devid sends. Windows has no such signal, so Devid ends the process there, and the next start found its SQLite database in order each time.
    - **Speed:** from the start to the page 1.2 to 2.5 s on the M1 and Linux, 2.1 to 5.4 s on Windows and 3.3 to 9.6 s on the Intel runner. The first start makes the database and takes longer: up to 6.0 s on the M1, 3.9 s on Linux, 9.8 s on Windows and 15.5 s on the Intel runner.
    - **Through Devid 0.27.0,** started on demand: the page, `/ghost/` without a redirect loop, an account, a login and an uploaded image all work, with SQLite and with MySQL 8.4. Tried with nginx and Caddy on every system, and with Apache on both Macs. It stopped 65 to 81 s after the last visit, with its idle time at one minute, and the next visit started it again.
-   - **On Windows the first visit can be slow:** 10 to 46 s, nearly all of it Ghost making its database (7 s in one run, 35 to 38 s in others). The cause is not known, so N5 measures it on the Windows VPS.
+   - **On Windows the first visit can be slow:** 10 to 46 s, most of it Ghost making its database. With SQLite that took 7 s one time and 35 s another, and 38 s with MySQL. Why it varies so much is not known, so N5 measures it on the Windows VPS.
    - **The site must get its own `Host`** (`pass_host` on). Without it the login answers 400.
    - **The first visit shows Ghost's "We'll be right back":** Ghost opens its port before it is ready and answers 503 until then, and Devid only waits for the port. The `ghost` preset should wait until that 503 is over (N5).
    - **MySQL's password** was written into `config.development.json` after a SQLite install, and no process showed it. Ghost-CLI's own `--dbpass` would put it on a command line, so `devid new` should do the same (N5).
-   - **Memory** of the second start, right after the first pages and after 60 s without a visit:
+   - **Memory** of a start with the database already made, right after the first pages and after 60 s without a visit:
 
      | | Node 22 | Node 24 | Node 26 | MySQL 8.4, idle (Phase 20) |
      |---|---|---|---|---|
