@@ -230,7 +230,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
      | Disk, npm's cache included | 777 MB | 998 to 1,049 MB | 773 to 775 MB | 632 to 849 MB |
 
      On the M1 about 580 MB of that is Ghost itself. `du` says 1.4 GB there, since pnpm's store and Ghost share their data on APFS.
-   - **An ordinary Windows user can install it:** without administrator rights, Developer Mode or long paths switched on. `current` is then a junction instead of a symbolic link, and Ghost runs with paths of up to 343 characters.
+   - **On Windows it needs no right to make symbolic links,** no Developer Mode and no long paths switched on. `current` is then a junction, and Ghost runs with paths of up to 343 characters. Tried with an administrator's account less its privileges; a real standard account is for the rc's check (N6).
    - **The command is `node current/index.js`** everywhere. It stays in the foreground as one process and leaves none behind. On macOS and Linux it ends at once, with exit 0, on the SIGINT that Devid sends. Windows has no such signal, so Devid ends the process there, and the next start found its SQLite database in order each time.
    - **Speed:** from the start to the page 1.2 to 2.5 s on the M1 and Linux, 2.1 to 5.4 s on Windows and 3.3 to 9.6 s on the Intel runner. The first start makes the database and takes longer: up to 6.0 s on the M1, 3.9 s on Linux, 9.8 s on Windows and 15.5 s on the Intel runner.
    - **Through Devid 0.27.0,** started on demand: the page, `/ghost/` without a redirect loop, an account, a login and an uploaded image all work, with SQLite and with MySQL 8.4. Tried with nginx and Caddy on every system, and with Apache on both Macs. It stopped 65 to 81 s after the last visit, with its idle time at one minute, and the next visit started it again.
@@ -249,7 +249,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 
      **Idle, Ghost stays under the plan's line (MySQL's 205 to 232 MB) everywhere, on all three Nodes. Right after use it goes over it:** Node 24 on every system, 22 and 26 on Linux and Windows. Node only gives memory back after a while: the first M1 figures, taken after 12 to 15 s, said 225 MB for Node 26 and 280 MB for Node 24. The first start of all, which makes the database, took up to 324 MB on Linux and 376 MB on Windows. On demand it stops 10 minutes after the last visit by default (D-054) and then takes nothing. Per the go or no-go above, the owner decides. *Recommended: keep it in this phase, on Node 26.*
 
-**Not tried in N1:** Smart App Control on Windows 11, where the unsigned `pnpm.exe` may be stopped; Defender with its cloud protection on; fish on an Intel Mac; and Gatekeeper with files that a browser downloaded, which Devid's own downloads are not. The first two belong to N3 and to the rc's checks in N6.
+**Not tried in N1:** Smart App Control on Windows 11, where the unsigned `pnpm.exe` may be stopped; Defender with its cloud protection on; fish on an Intel Mac; and Gatekeeper with files that a browser downloaded, which Devid's own downloads are not. The first two, and a standard Windows account, belong to N3 and to the rc's checks in N6.
 
 ## Milestones
 
