@@ -33,7 +33,8 @@ fn main() {
     match setting("role").as_str() {
         "php" => php(&args, &setting),
         "php-cgi" => php_cgi(&args),
-        "node" => node(),
+        "node" => node(&setting("version"), &args),
+        "tool" => tool(&setting("name"), &setting("version"), &args),
         "npm" => npm(&args),
         "nginx" => nginx(&setting("version"), &args),
         "caddy" => caddy(&args),
@@ -212,15 +213,53 @@ fn modules(args: &[String]) {
     }
 }
 
-/// `node --version`: `<DEVID_HOME>/node-version`, or v24.22.3.
-fn node() {
-    print!("{}", fs::read_to_string(home().join("node-version")).unwrap_or_else(|_| "v24.22.3\n".into()));
+/// `node --version`: its own version, or v24.22.3. With a version
+/// of its own it also "runs" a script as `tests/node.rs`'s Unix fake does: it says the script's name,
+/// its arguments and its version, and as npm installs or removes a package with one command.
+fn node(version: &str, args: &[String]) {
+    if !version.is_empty() {
+        let first = args.first().map(String::as_str).unwrap_or_default();
+        if matches!(first, "--version" | "-v") {
+            return println!("v{version}");
+        }
+        let script = Path::new(first);
+        if !script.is_file() {
+            return println!("node {} on {version}", args.join(" "));
+        }
+        let name = script.file_stem().unwrap().to_string_lossy();
+        if name == "npm-cli" {
+            let npmrc = fs::read_to_string(script.parent().unwrap().join("..").join("npmrc")).expect("npmrc");
+            let prefix = PathBuf::from(npmrc.lines().find_map(|l| l.strip_prefix("prefix=")).expect("prefix"));
+            let package = |name: &str| prefix.join("node_modules").join(name);
+            match args.get(1).map(String::as_str) {
+                Some("install") => {
+                    let name = &args[3];
+                    fs::create_dir_all(package(name)).expect("the package");
+                    fs::write(package(name).join(name), "").expect("its script");
+                    let run = format!(r#""%_prog%"  "%dp0%\node_modules\{name}\{name}" %*"#);
+                    fs::write(prefix.join(format!("{name}.cmd")), run).expect("its command");
+                }
+                Some("uninstall") => fs::remove_file(prefix.join(format!("{}.cmd", args[3]))).expect("its command"),
+                _ => {}
+            }
+        }
+        return println!("{name} {} on {version}", args[1..].join(" "));
+    }
+    println!("v24.22.3");
+}
+
+/// Bun and pnpm.
+fn tool(name: &str, version: &str, args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("--version") => println!("{version}"),
+        _ => println!("{name} {} on {version}", args.join(" ")),
+    }
 }
 
 /// npm and npx, which `npm.cmd` and `npx.cmd` start with their own name first, as `tests/new.rs`'s
 /// Unix fake plays them: every call goes to `<DEVID_HOME>/calls`; the create tools make a
 /// package.json like the framework's, `npm install` a node_modules folder, and `npm view` answers
-/// with Vite's `engines.node`.
+/// with Vite's `engines.node`, or what `<DEVID_HOME>/vite-engines` says.
 fn npm(args: &[String]) {
     append(&home().join("calls"), &format!("{}\n", args.join(" ")));
     let package = |dir: &str, json: &str| {
@@ -228,7 +267,10 @@ fn npm(args: &[String]) {
         fs::write(Path::new(dir).join("package.json"), json).expect("package.json");
     };
     match args.get(1).map(String::as_str) {
-        Some("view") => println!("^20.19.0 || >=22.12.0"),
+        Some("view") => {
+            let engines = fs::read_to_string(home().join("vite-engines"));
+            println!("{}", engines.as_deref().unwrap_or("^20.19.0 || >=22.12.0").trim())
+        }
         Some("install") => fs::create_dir_all("node_modules").expect("node_modules"),
         Some("create") => package(&args[3], r#"{"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^8"}}"#),
         Some("--yes") => package(&args[3], r#"{"scripts": {"dev": "next dev"}, "dependencies": {"next": "16"}}"#),

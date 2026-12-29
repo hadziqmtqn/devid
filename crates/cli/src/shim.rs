@@ -7,6 +7,9 @@
 //! - `mysql`, `mysqldump`, `mariadb`, `mariadb-dump`, `psql`, `pg_dump`, `pg_restore`, `mongosh`: the
 //!   clients of the series Devid runs, set to reach Devid's server unless told where to go (D-061).
 //!   Linked only once their engine is installed.
+//! - `node`, `npm`, `npx`, `corepack`, `yarn`, `pnpm`, `bun`, `bunx`, and the commands of packages
+//!   installed with `npm install -g`: on the Node.js of the current folder (`node::choose`), linked
+//!   only while Devid's copy is the default; `node22`, `node24`, `node26`: that series (D-072).
 //!
 //! They work without the daemon, reading config.toml directly, so they stay fast and usable when the
 //! daemon is down.
@@ -15,7 +18,7 @@ use devid_daemon::{
     caddy,
     config::Config,
     db::{self, Engine},
-    install, mail, nginx,
+    install, mail, nginx, node,
     paths::Paths,
     php, sites,
 };
@@ -31,13 +34,24 @@ pub fn dispatch() -> Option<ExitCode> {
     let name = Path::new(&argv0).file_name()?.to_str()?;
     // `php.exe` on Windows (D-066); EXE_SUFFIX is empty elsewhere.
     let name = name.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(name).to_string();
-    if !install::SHIMS.contains(&name.as_str()) && db::client_engine(&name).is_none() {
+    let paths = Paths::from_env();
+    let known =
+        install::SHIMS.contains(&name.as_str()) || db::client_engine(&name).is_some() || node::is_command(&name);
+    if !known && !package_command(&paths, &name) {
         return None;
     }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let err = run(&name, args, &Paths::from_env());
+    let err = run(&name, args, &paths);
     eprintln!("devid ({name}): {err}");
     Some(ExitCode::from(127))
+}
+
+/// Whether this is the command of a global npm package: any other name than devid's own in
+/// `~/.devid/bin` is one, also when its package is gone.
+fn package_command(paths: &Paths, name: &str) -> bool {
+    let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let same = |a: &Path, b: &Path| a == b || std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+    !name.starts_with("devid") && here.is_some_and(|dir| same(&dir, &install::bin_dir(paths)))
 }
 
 /// The PHP version and binary for the current folder.
@@ -58,10 +72,66 @@ fn php_bin(paths: &Paths, version: &str) -> Result<PathBuf, String> {
 
 /// exec() into the program; only returns on error.
 fn run(name: &str, args: Vec<OsString>, paths: &Paths) -> String {
+    let changes_commands = name == "npm" && changes_global(&args);
     match command(name, args, paths) {
+        // `npm install -g` may bring or take commands, which `~/.devid/bin` must follow.
+        Ok(mut cmd) if changes_commands => match devid_daemon::sys::run_in_place(&mut cmd) {
+            Ok(code) => {
+                if let Ok(config) = Config::load_or_create(&paths.config()) {
+                    install::link_node(paths, &config.node);
+                }
+                std::process::exit(code)
+            }
+            Err(e) => e.to_string(),
+        },
         Ok(mut cmd) => devid_daemon::sys::exec(&mut cmd).to_string(),
         Err(e) => e,
     }
+}
+
+/// Whether npm's arguments reach the global packages: `-g`, `--global`, `--location=global`, or
+/// `npm link`.
+fn changes_global(args: &[OsString]) -> bool {
+    let words: Vec<&str> = args.iter().filter_map(|a| a.to_str()).take_while(|w| *w != "--").collect();
+    let flag = |w: &&str| {
+        matches!(*w, "--global" | "--location=global")
+            || (w.starts_with('-') && !w.starts_with("--") && w.contains('g'))
+    };
+    let command = words.iter().find(|w| !w.starts_with('-'));
+    words.iter().any(flag)
+        || words.windows(2).any(|w| w == ["--location", "global"])
+        || command.is_some_and(|c| matches!(*c, "link" | "ln" | "unlink"))
+}
+
+/// Node.js, what comes with it, Bun, pnpm, and the commands of global packages.
+fn node_command(paths: &Paths, name: &str, args: Vec<OsString>) -> Result<Command, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let config = Config::load_or_create(&paths.config()).map_err(|e| e.to_string())?;
+    let look = node::Look::here(paths);
+    let picked =
+        match node::series_of(name) {
+            Some(series) => Some(node::installed_series(paths, series).ok_or_else(|| {
+                format!("Devid's Node.js {series} is not installed; run `devid node install {series}`")
+            })?),
+            None => {
+                let sites = sites::resolve(&config);
+                let site = sites::find_by_dir(&sites, &cwd).map(|s| s.name.as_str());
+                node::choose(paths, &config.node, site, &cwd, &look).node
+            }
+        };
+    let mut run = node::run(paths, &config.node, name, picked.as_ref(), &look)?;
+    run.program.args(args);
+    // What it starts finds the same `node`, also through a script's `#!/usr/bin/env node`.
+    if let Some(bin) = run.node {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if let Ok(path) = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))) {
+            run.program.env("PATH", path);
+        }
+    }
+    for (key, value) in node::vars(paths).into_iter().filter(|(k, _)| std::env::var_os(k).is_none()) {
+        run.program.env(key, value);
+    }
+    Ok(run.program)
 }
 
 /// What a shim runs, with its arguments and environment.
@@ -82,13 +152,14 @@ fn command(name: &str, args: Vec<OsString>, paths: &Paths) -> Result<Command, St
             let (version, bin) = resolve(paths, &cwd)?;
             php_command(paths, name, &version, bin, args)
         }
-        versioned => {
+        versioned if versioned.starts_with("php") => {
             let version = versioned
                 .strip_prefix("php")
                 .filter(|v| php::SUPPORTED.contains(v))
                 .ok_or("not one of Devid's shims")?;
             php_command(paths, versioned, version, php_bin(paths, version)?, args)
         }
+        other => node_command(paths, other, args),
     }
 }
 

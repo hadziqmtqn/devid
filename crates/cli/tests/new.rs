@@ -185,14 +185,14 @@ fn new_projects_from_the_php_templates() {
 
 /// Node, npm and npx in `<DEVID_HOME>/bin`, which comes first on the PATH Devid gives tools: the
 /// create tools make a package.json like the framework's, `npm install` a node_modules folder,
-/// and `npm view` answers with Vite's `engines.node`. `<DEVID_HOME>/node-version` sets the Node.
+/// and `npm view` answers with Vite's `engines.node`, or what `<DEVID_HOME>/vite-engines` says.
 #[cfg(unix)]
-const FAKE_NODE: &str = "#!/bin/sh\ncat \"$DEVID_HOME/node-version\" 2>/dev/null || echo v24.22.3\n";
+const FAKE_NODE: &str = "#!/bin/sh\necho v24.22.3\n";
 #[cfg(unix)]
 const FAKE_NPM: &str = r#"#!/bin/sh
 echo "$(basename "$0") $*" >> "$DEVID_HOME/calls"
 case "$1" in
-  view) echo '^20.19.0 || >=22.12.0' ;;
+  view) cat "$DEVID_HOME/vite-engines" 2>/dev/null || echo '^20.19.0 || >=22.12.0' ;;
   install) mkdir -p node_modules ;;
   create) mkdir -p "$3"; echo '{"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^8"}}' > "$3/package.json" ;;
   --yes) mkdir -p "$3"; echo '{"scripts": {"dev": "next dev"}, "dependencies": {"next": "16"}}' > "$3/package.json" ;;
@@ -276,10 +276,11 @@ fn new_node_projects_are_proxied_and_start_on_demand() {
     assert!(fs::read_to_string(sites.join("api/package.json")).unwrap().contains("node --watch server.js"));
     assert!(fs::read_to_string(home.join("calls")).unwrap().contains("npm install express"));
 
-    // A Node.js older than the framework's engines stops the job before anything is created.
-    fs::write(home.join("node-version"), "v20.0.0\n").unwrap();
+    // A Node.js that the framework's engines leave out stops the job before anything is created.
+    // No computer's own Node.js would do instead (D-072).
+    fs::write(home.join("vite-engines"), "^20.0.0 || >=99.0.0\n").unwrap();
     let err = fails(&home, &["new", "vue", "old"]);
-    assert!(err.contains("vite needs Node.js ^20.19.0 || >=22.12.0; this is 20.0.0"), "{err}");
+    assert!(err.contains("vite needs Node.js ^20.0.0 || >=99.0.0; this is 24.22.3"), "{err}");
     assert!(!sites.join("old").exists());
 
     daemon.stop();
