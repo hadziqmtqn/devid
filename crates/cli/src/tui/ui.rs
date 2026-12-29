@@ -144,6 +144,7 @@ fn draw_page(frame: &mut Frame, app: &App, area: Rect) {
     match app.page {
         Page::Sites => draw_sites(frame, app, inner),
         Page::Php => draw_php(frame, app, status, inner),
+        Page::Node => draw_node(frame, app, status, inner),
         Page::Server => draw_server(frame, app, status, inner),
         Page::Mail => draw_mail(frame, app, inner),
         Page::Databases => draw_databases(frame, app, status, inner),
@@ -250,6 +251,71 @@ fn draw_php(frame: &mut Frame, app: &App, _status: &Value, area: Rect) {
         Row::new(["Version", platform::FPM, "", "Extensions", ""]).style(Style::default().add_modifier(Modifier::BOLD)),
     );
     frame.render_widget(table, area);
+}
+
+/// Node.js (D-072): per version and tool, Devid's copy next to the user's own; then what a new
+/// terminal runs and the sites with a version of their own.
+fn draw_node(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let v = match &app.node {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => return frame.render_widget(Paragraph::new(Line::styled(format!("✗ {e}"), bad(app))), area),
+        None => return frame.render_widget(Paragraph::new(Line::styled("Looking for Node.js…", dim)), area),
+    };
+    let rows = app.node_rows();
+    let [table, info] = Layout::vertical([Constraint::Length(rows.len() as u16 + 2), Constraint::Min(2)]).areas(area);
+    let lines = rows.iter().enumerate().map(|(i, r)| {
+        let own: Vec<&str> = r.own.iter().map(|(text, _)| text.as_str()).collect();
+        Row::new(vec![
+            Cell::from(r.label.clone()),
+            Cell::from(r.devids.clone().unwrap_or_else(|| "-".into())),
+            Cell::from(if own.is_empty() { "-".to_string() } else { own.join(", ") }),
+            Cell::from(r.default),
+        ])
+        .style(row_style(app, i))
+    });
+    frame.render_widget(
+        Table::new(lines, [Constraint::Length(11), Constraint::Length(16), Constraint::Length(30), Constraint::Min(8)])
+            .header(Row::new(["", "Devid's", "Yours", "Default"]).style(Style::default().add_modifier(Modifier::BOLD))),
+        table,
+    );
+    let mut lines = Vec::new();
+    if let Some(line) = crate::nodes::download_line(&status["node"]["download"]) {
+        lines.push(Line::styled(format!("◐ {line}"), warn(app)));
+    }
+    let row = &rows[app.row.min(rows.len() - 1)];
+    let terminal = &v["terminal"][row.tool];
+    lines.push(Line::raw(match s(&terminal["runs"]) {
+        "nothing" => format!("A new terminal finds no {}.", row.tool),
+        _ => format!("{} in a new terminal: {}", row.tool, s(&terminal["text"])),
+    }));
+    if let Some(note) = terminal["note"].as_str() {
+        lines.push(Line::styled(format!("! {note}"), warn(app)));
+    }
+    lines.extend(row.own.iter().map(|(_, path)| Line::styled(format!("Yours: {}", tilde(path)), dim)));
+    let list = |key: &str| v[key].as_array().map(Vec::as_slice).unwrap_or_default();
+    let choices = list("choices");
+    if !choices.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Sites with a version of their own", Style::default().add_modifier(Modifier::BOLD)));
+    }
+    for c in choices {
+        let gets = match (c["version"].as_str(), s(&c["by"])) {
+            (Some(version), "Devid") => format!("{version} (Devid's)"),
+            (Some(version), "" | "?") => format!("{version} (yours)"),
+            (Some(version), by) => format!("{version} (yours, {by}'s)"),
+            (None, _) => "the node on your PATH".into(),
+        };
+        let why = match c["set"].as_str() {
+            Some(set) => format!("set to {set}"),
+            None => format!("{} asks for {}", s(&c["asked"]["file"]), s(&c["asked"]["text"])),
+        };
+        lines.push(Line::raw(format!("{:<20} {gets:<26} {why}", s(&c["site"]))));
+        if let Some(problem) = c["problem"].as_str() {
+            lines.push(Line::styled(format!("  ! {problem}"), warn(app)));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), info);
 }
 
 fn draw_server(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
@@ -505,6 +571,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 (Page::Php, _) => {
                     " enter actions (extensions, default, Xdebug, pcov, php.ini, restart, install) · u check updates · U update · ? help · q quit"
                 }
+                (Page::Node, _) => {
+                    " enter actions (install, default, remove) · u check updates · U update · ? help · q quit"
+                }
                 (Page::Sites, Focus::Sidebar) => {
                     " ↑↓ pages · enter open · n new project · a link · p park · U unpark · I unignore · ? help · q quit"
                 }
@@ -539,6 +608,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
                     let supported = devid_daemon::php::SUPPORTED;
                     format!("PHP {}", supported[(*row).min(supported.len() - 1)])
                 }
+                Page::Node => app.node_rows().get(*row).map(|r| r.label.clone()).unwrap_or_default(),
                 Page::Databases => app.databases().get(*row).map(|d| s(&d["label"]).to_string()).unwrap_or_default(),
                 _ => app.sites.get(*row).map(|s| s["name"].as_str().unwrap_or("?").to_string()).unwrap_or_default(),
             };
@@ -605,6 +675,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
         Mode::Pick { purpose, options, index } => {
             let title = match purpose {
                 PickFor::Isolate(site) => format!("PHP version for {site}"),
+                PickFor::NodeSite { site, .. } => format!("Node.js for {site}"),
                 PickFor::Unpark => "Unpark which folder?".to_string(),
                 PickFor::Unignore => "Serve which ignored site again?".to_string(),
                 PickFor::Preset(site) => format!("App type for {site}"),
@@ -631,6 +702,17 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
                 frame,
                 60,
                 5,
+                "Confirm",
+                vec![Line::styled(format!(" {question}"), warn(app)), hint(" y yes · n no")],
+            );
+        }
+        Mode::ConfirmNode { question, .. } => {
+            // Words wrap before the 66 columns are full, so count a little less.
+            let height = question.chars().count().div_ceil(58) as u16 + 3;
+            popup(
+                frame,
+                70,
+                height,
                 "Confirm",
                 vec![Line::styled(format!(" {question}"), warn(app)), hint(" y yes · n no")],
             );
@@ -779,6 +861,9 @@ fn draw_new(frame: &mut Frame, app: &App, v: &NewView) {
         let (_, label) = super::app::NETWORKS[v.network % super::app::NETWORKS.len()];
         lines.push(row(NewField::Network, "Sites", format!("‹ {label} ›")));
     }
+    if v.fields().contains(&NewField::Manager) {
+        lines.push(row(NewField::Manager, "Packages", format!("‹ {} ›", v.manager().label())));
+    }
     lines.push(Line::raw(""));
     lines.push(row(NewField::Create, "", "[ Create ]".into()));
     lines.push(Line::raw(""));
@@ -790,7 +875,7 @@ fn draw_new(frame: &mut Frame, app: &App, v: &NewView) {
     };
     lines.push(hint(place));
     let about = match (t.node.is_some(), t.key) {
-        (true, _) => " Your Node (nvm) and npm; the dev server starts on the site's first visit",
+        (true, _) => " Your own Node.js, or Devid's; the dev server starts on the site's first visit",
         (_, "wordpress") if v.network == 1 => {
             " Each site at <name>.test/<site>; `wp site create --slug=<site>` adds one"
         }
@@ -825,19 +910,19 @@ fn draw_secret(frame: &mut Frame, secret: &Secret) {
 
 fn draw_help(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    let w = area.width.min(58);
+    let w = area.width.min(60);
     let h = area.height.min(20);
     let popup = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
     let lines = vec![
         Line::raw("↑ ↓  or  j k     move"),
         Line::raw("tab              switch sidebar / page"),
         Line::raw("enter → l        open the page   ← h  back"),
-        Line::raw("1 – 7            jump to a page (its number in the sidebar)"),
+        Line::raw("1 – 8            jump to a page (its number in the sidebar)"),
         Line::raw("r                refresh now (also every 2 s)"),
         Line::raw("q  esc  ctrl-c   quit"),
         Line::raw("Sites: enter = actions (open, Terminal, copy, PHP, remove, unlink)"),
         Line::raw("       n new project · a link · p park · U unpark · I unignore"),
-        Line::raw("PHP:   enter = actions · u check updates · U update"),
+        Line::raw("PHP, Node.js: enter = actions · u check updates · U update"),
         Line::raw("       Extensions…: space tick · enter install · r remove"),
         Line::raw("Server: enter = actions · S stop all · A start all"),
         Line::raw("Mail:  m on/off · t test · o inbox · c copy .env · p mail() · X delete"),

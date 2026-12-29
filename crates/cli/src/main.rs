@@ -190,10 +190,14 @@ enum Command {
         /// (<name>.test/shop)
         #[arg(long, value_parser = ["subdomain", "subdir"])]
         multisite: Option<String>,
+        /// The Node.js templates: npm (default), pnpm, yarn or bun installs the packages and runs the
+        /// dev server. Your own copy if you have one, else Devid's, which it asks to install
+        #[arg(long, value_parser = ["npm", "pnpm", "yarn", "bun"])]
+        pm: Option<String>,
         /// Open the site in the browser when it is ready
         #[arg(long)]
         open: bool,
-        /// Install Devid's Node.js without asking, if the framework needs one that is not here
+        /// Install Devid's Node.js or package manager without asking, if one is needed that is not here
         #[arg(long, short)]
         yes: bool,
         /// List the templates and what each needs
@@ -212,6 +216,11 @@ enum Command {
     },
     /// pnpm: install, choose or remove Devid's copy
     Pnpm {
+        #[command(subcommand)]
+        action: Option<nodes::ToolAction>,
+    },
+    /// Yarn: install, choose or remove Devid's (Corepack, which gets the Yarn a project names)
+    Yarn {
         #[command(subcommand)]
         action: Option<nodes::ToolAction>,
     },
@@ -853,9 +862,9 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
             })
         }
         Command::ShellPath { state } => shell_path(paths, state.as_deref()),
-        Command::New { template, name, path, php, db, kit, multisite, open, yes, list } => match (template, name) {
+        Command::New { template, name, path, php, db, kit, multisite, pm, open, yes, list } => match (template, name) {
             (Some(template), Some(name)) if !list => {
-                new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, open, yes })
+                new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, pm, open, yes })
             }
             (Some(_), None) if !list => Err("name the project: `devid new <template> <name>`".into()),
             _ => send(Request::NewTemplates).map(|v| print_templates(&v["templates"])),
@@ -883,6 +892,7 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
         Command::Node { action } => nodes::node(paths, action),
         Command::Bun { action } => nodes::tool(paths, "bun", action),
         Command::Pnpm { action } => nodes::tool(paths, "pnpm", action),
+        Command::Yarn { action } => nodes::tool(paths, "yarn", action),
         Command::Mcp { cwd, allow_changes, action } => match action {
             None => mcp::run(paths, cwd, allow_changes),
             Some(McpAction::Add { agent, allow_changes }) => mcp::add(paths, &agent, allow_changes),
@@ -1772,6 +1782,9 @@ fn print_templates(list: &serde_json::Value) {
         if !words(&t["dbs"]).is_empty() {
             extra.push(format!("--db {}", words(&t["dbs"])));
         }
+        if !words(&t["pms"]).is_empty() {
+            extra.push(format!("--pm {}", words(&t["pms"])));
+        }
         println!("  {:<12} {:<14} {}", s(&t["template"]), s(&t["label"]), extra.join(" · "));
         for limit in t["limits"].as_array().into_iter().flatten() {
             println!("  {:<12} {:<14} ! {}", "", "", s(limit));
@@ -1789,6 +1802,7 @@ struct NewArgs {
     db: Option<String>,
     kit: Option<String>,
     multisite: Option<String>,
+    pm: Option<String>,
     open: bool,
     yes: bool,
 }
@@ -1835,13 +1849,17 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
         db: a.db,
         kit: a.kit,
         multisite: a.multisite,
+        pm: a.pm,
     };
-    let make = || new_with_progress(paths, req.clone(), |label| println!("  → {label}"));
-    let v = match make() {
-        Ok(v) => v,
-        // D-072: a framework that wants another Node.js; the job stopped before it made anything.
-        Err(e) if !nodes::offer_for_project(paths, &name, a.yes)? => return Err(e),
-        Err(_) => make()?,
+    // D-072: without a Node.js that fits, or without the package manager, the job stops before it
+    // makes anything. Each is offered once.
+    let mut offers = 2;
+    let v = loop {
+        match new_with_progress(paths, req.clone(), |label| println!("  → {label}")) {
+            Ok(v) => break v,
+            Err(e) if offers == 0 || !nodes::offer_for_project(paths, &name, a.yes)? => return Err(e),
+            Err(_) => offers -= 1,
+        }
     };
     let s = |v: &serde_json::Value| v.as_str().unwrap_or("?").to_string();
     println!("\n{} is ready: {}", s(&v["name"]), s(&v["url"]));

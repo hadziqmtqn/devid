@@ -61,6 +61,9 @@ pub struct Node {
     /// The same for pnpm.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pnpm: String,
+    /// The same for Yarn. Unset, it goes with the default Node.js.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub yarn: String,
     /// Site name -> series, set with `devid node use <series> --site <name>`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub sites: BTreeMap<String, String>,
@@ -68,7 +71,7 @@ pub struct Node {
 
 /// The user's own copy (nvm's, Homebrew's…), which Devid leaves as it is.
 pub const OWN: &str = "own";
-/// Devid's copy of Bun or pnpm, which have no series.
+/// Devid's copy of Bun, pnpm or Yarn, which have no series.
 pub const DEVIDS: &str = "devid";
 
 impl Node {

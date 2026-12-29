@@ -1,5 +1,5 @@
-//! `devid node`, `devid bun` and `devid pnpm` (Phase 21, D-072): Devid's copies next to the user's
-//! own. Everything is decided in the daemon; here are the questions and the wording.
+//! `devid node`, `devid bun`, `devid pnpm` and `devid yarn` (Phase 21, D-072): Devid's copies next
+//! to the user's own. Everything is decided in the daemon; here are the questions and the wording.
 
 use clap::Subcommand;
 use devid_daemon::{
@@ -68,6 +68,127 @@ pub enum ToolAction {
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("?")
+}
+
+/// What a new terminal runs: "Devid's Node.js 26.15.1", or "no node".
+fn runs(terminal: &Value, tool: &str) -> String {
+    match text(&terminal["runs"]) {
+        "nothing" => format!("no {tool}"),
+        _ => text(&terminal["text"]).to_string(),
+    }
+}
+
+/// What `node_use` asks about before a terminal leaves the user's own copy.
+fn use_question(v: &Value, tool: &str) -> String {
+    let (now, then) = (runs(&v["now"], tool), runs(&v["then"], tool));
+    match now == then {
+        true => format!(
+            "A new terminal runs {now}, and still will: its folder comes before Devid's on your PATH. \
+             Sites and their commands change to Devid's."
+        ),
+        false => format!(
+            "A new terminal runs {now} now and will run {then}, also for npm and npx. \
+             Packages you installed with your own `npm install -g` stay with your own."
+        ),
+    }
+}
+
+/// A change to Devid's copies from the TUI's Node.js page or its New project wizard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Install Devid's newest build, over an older one too.
+    Install {
+        tool: String,
+        series: Option<String>,
+    },
+    /// Whose copy is the default: a Node.js series, `devid` or `own`.
+    Use {
+        tool: String,
+        to: String,
+    },
+    Remove {
+        tool: String,
+        series: Option<String>,
+    },
+}
+
+/// How a `Change` ended: a question for the user first, or done, with what to say.
+pub enum Outcome {
+    Ask(String),
+    Done(String),
+}
+
+/// Carry out a change; `sure` once the user has answered. A download reports how far it is.
+pub fn change(paths: &Paths, change: &Change, sure: bool, on_progress: impl FnMut(&str)) -> Result<Outcome, String> {
+    match change {
+        Change::Install { tool, series } => {
+            if !sure {
+                let req = Request::NodePlan { tool: tool.clone(), series: series.clone(), range: None };
+                let plan = request(paths, &req)?;
+                let (name, size) = (named(text(&plan["label"]), text(&plan["version"])), mb(&plan["size"]));
+                if plan["newest"] == true {
+                    return Ok(Outcome::Done(format!("Devid's {name} is here already, the newest version")));
+                }
+                if let Some(own) = plan["own_text"].as_str() {
+                    return Ok(Outcome::Ask(format!(
+                        "You have {own} already, and sites and commands can use it as it is. Install Devid's own \
+                         {name} too ({size})?"
+                    )));
+                }
+            }
+            let v = install_with_progress(paths, tool, series.clone(), on_progress)?;
+            let name = named(text(&v["label"]), text(&v["version"]));
+            Ok(Outcome::Done(match v["own"] == true {
+                true => format!("installed {name}; your own {tool} stays the default"),
+                false => format!("installed {name}"),
+            }))
+        }
+        Change::Use { tool, to } => {
+            let v = request(paths, &Request::NodeUse { tool: tool.clone(), to: to.clone(), yes: sure })?;
+            if v["ask"] == true {
+                return Ok(Outcome::Ask(format!("{} Go on?", use_question(&v, tool))));
+            }
+            Ok(Outcome::Done(format!("{tool} in a new terminal: {}", runs(&v["terminal"], tool))))
+        }
+        Change::Remove { tool, series } => {
+            let v = request(paths, &Request::NodeRemove { tool: tool.clone(), series: series.clone(), yes: sure })?;
+            if v["ask"] == true {
+                let sites: Vec<&str> = items(&v["sites"]).iter().map(text).collect();
+                let label = text(&v["label"]);
+                return Ok(Outcome::Ask(format!("{label} is set for {}. Remove it anyway?", sites.join(", "))));
+            }
+            Ok(Outcome::Done(format!("removed Devid's {}", named(text(&v["label"]), text(&v["version"])))))
+        }
+    }
+}
+
+/// `NodeInstall` in another thread, while `on_progress` hears how much of the download is here.
+fn install_with_progress(
+    paths: &Paths,
+    tool: &str,
+    series: Option<String>,
+    mut on_progress: impl FnMut(&str),
+) -> Result<Value, String> {
+    let req = Request::NodeInstall { tool: tool.to_string(), series };
+    let worker = {
+        let paths = paths.clone();
+        std::thread::spawn(move || request(&paths, &req))
+    };
+    while !worker.is_finished() {
+        if let Ok(v) = request(paths, &Request::Status)
+            && let Some(line) = download_line(&v["node"]["download"])
+        {
+            on_progress(&line);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    worker.join().map_err(|_| "the install thread panicked".to_string())?
+}
+
+/// "downloading Node.js 26: 31 of 57 MB" from `status.node.download`; None while nothing downloads.
+pub fn download_line(download: &Value) -> Option<String> {
+    let got = download["got"].as_u64().unwrap_or(0) / 1_000_000;
+    download.is_object().then(|| format!("downloading {}: {got} of {}", text(&download["what"]), mb(&download["size"])))
 }
 
 fn items(v: &Value) -> &[Value] {
@@ -139,7 +260,7 @@ pub fn node(paths: &Paths, action: Option<NodeAction>) -> Result<(), String> {
     }
 }
 
-/// `devid bun` and `devid pnpm`.
+/// `devid bun`, `devid pnpm` and `devid yarn`.
 pub fn tool(paths: &Paths, tool: &str, action: Option<ToolAction>) -> Result<(), String> {
     match action {
         None => {
@@ -196,9 +317,15 @@ fn rows(v: &Value, tool: &str) -> Vec<String> {
         "node" => &v["default"],
         tool => &v[tool],
     };
-    let mine = items(&v["installed"]).iter().filter(|i| i["tool"] == tool).map(|i| {
+    // Devid's Yarn is Corepack, which has a version of its own and picks Yarn's by the project.
+    let slot = if tool == "yarn" { "corepack" } else { tool };
+    let mine = items(&v["installed"]).iter().filter(|i| i["tool"] == slot).map(|i| {
         let mark = if i["default"] == true { "default" } else { "" };
-        (text(&i["version"]).to_string(), "Devid's".to_string(), mark.to_string())
+        let version = text(&i["version"]).to_string();
+        match slot {
+            "corepack" => (String::new(), format!("Devid's (Corepack {version})"), mark.to_string()),
+            _ => (version, "Devid's".to_string(), mark.to_string()),
+        }
     });
     let own = items(&v["own"]).iter().filter(|o| o["tool"] == tool).map(|o| {
         let by = match (o["launcher"] == true, text(&o["by"])) {
@@ -324,22 +451,7 @@ fn hint_path(terminal: &Value) {
 fn use_default(paths: &Paths, tool: &str, to: String, yes: bool) -> Result<(), String> {
     let mut v = request(paths, &Request::NodeUse { tool: tool.into(), to: to.clone(), yes })?;
     if v["ask"] == true {
-        let runs = |t: &Value| match text(&t["runs"]) {
-            "nothing" => format!("no {tool}"),
-            _ => text(&t["text"]).to_string(),
-        };
-        let (now, then) = (runs(&v["now"]), runs(&v["then"]));
-        let why = match now == then {
-            true => format!(
-                "A new terminal runs {now}, and still will: its folder comes before Devid's on your PATH. \
-                 Sites and their commands change to Devid's."
-            ),
-            false => format!(
-                "A new terminal runs {now} now and will run {then}, also for npm and npx. \
-                 Packages you installed with your own `npm install -g` stay with your own."
-            ),
-        };
-        if !confirm_or_stop(&why, "Go on?")? {
+        if !confirm_or_stop(&use_question(&v, tool), "Go on?")? {
             println!("nothing changed");
             return Ok(());
         }
@@ -369,6 +481,10 @@ fn remove(paths: &Paths, tool: &str, series: Option<String>, yes: bool) -> Resul
         v = ask(true)?;
     }
     println!("removed Devid's {}", named(text(&v["label"]), text(&v["version"])));
+    let sites: Vec<&str> = items(&v["sites"]).iter().map(text).collect();
+    if !sites.is_empty() && v["kept"] != true {
+        println!("{}: back to the project's own files, else the default", sites.join(", "));
+    }
     let packages: Vec<&str> = items(&v["packages"]).iter().map(text).collect();
     if !packages.is_empty() {
         println!("its global packages stay in {} ({})", text(&v["packages_dir"]), packages.join(", "));
@@ -377,26 +493,49 @@ fn remove(paths: &Paths, tool: &str, series: Option<String>, yes: bool) -> Resul
     Ok(())
 }
 
-/// After a `devid new` that failed: when it was for want of a Node.js, offer Devid's. True once it
-/// is installed, and the project can be tried again.
-pub fn offer_for_project(paths: &Paths, name: &str, yes: bool) -> Result<bool, String> {
+/// Devid's Node.js or package manager that a stopped `devid new` needs.
+pub struct Offer {
+    pub why: String,
+    pub question: String,
+    pub change: Change,
+    plan: Value,
+}
+
+/// What to offer after a `devid new` that failed; None when it was not for want of a Node.js or a
+/// package manager.
+pub fn offer(paths: &Paths, name: &str) -> Result<Option<Offer>, String> {
     let progress = request(paths, &Request::NewProjectProgress)?["progress"].take();
-    let needs = &progress["needs_node"];
-    if progress["name"] != name || !needs.is_object() || !(yes || std::io::stdin().is_terminal()) {
-        return Ok(false);
+    let (needs, manager) = (&progress["needs_node"], progress["needs_tool"].as_str());
+    if progress["name"] != name || !(needs.is_object() || manager.is_some()) {
+        return Ok(None);
     }
+    let tool = manager.unwrap_or("node");
     let range = needs["range"].as_str().filter(|r| !r.is_empty()).map(String::from);
-    let plan = request(paths, &Request::NodePlan { tool: "node".into(), series: None, range: range.clone() })?;
-    let has = match needs["found"].as_str() {
-        Some(found) => format!("It needs Node.js {}, and yours is {found}.", range.unwrap_or_default()),
-        None => "It needs Node.js, and there is none here.".to_string(),
+    let plan = request(paths, &Request::NodePlan { tool: tool.into(), series: None, range: range.clone() })?;
+    let why = match (manager, needs["found"].as_str()) {
+        (Some("yarn"), _) => "There is no Yarn here; Devid's is Corepack, which gets the one a project names.".into(),
+        (Some(tool), _) => format!("There is no {tool} here."),
+        (None, Some(found)) => format!("It needs Node.js {}, and yours is {found}.", range.unwrap_or_default()),
+        (None, None) => "It needs Node.js, and there is none here.".to_string(),
     };
-    println!("{has}");
     let question =
         format!("Install Devid's {} ({})?", named(text(&plan["label"]), text(&plan["version"])), mb(&plan["size"]));
+    let change = Change::Install { tool: tool.into(), series: plan["series"].as_str().map(String::from) };
+    Ok(Some(Offer { why, question, change, plan }))
+}
+
+/// The same in the CLI. True once Devid's is installed, and the project can be tried again.
+pub fn offer_for_project(paths: &Paths, name: &str, yes: bool) -> Result<bool, String> {
+    if !(yes || std::io::stdin().is_terminal()) {
+        return Ok(false);
+    }
+    let Some(Offer { why, question, change: Change::Install { tool, series }, plan }) = offer(paths, name)? else {
+        return Ok(false);
+    };
+    println!("{why}");
     if !yes && confirm(&question)? != Some(true) {
         return Ok(false);
     }
-    run_install(paths, "node", plan["series"].as_str().map(String::from), &plan)?;
+    run_install(paths, &tool, series, &plan)?;
     Ok(true)
 }

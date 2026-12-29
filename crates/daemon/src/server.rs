@@ -1222,6 +1222,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             report["ok"] = json!(true);
             Ok(report)
         }
+        Request::NodeAvailable => nodes::available(state),
         Request::NodePlan { tool, series, range } => nodes::plan(state, &tool, series.as_deref(), range.as_deref()),
         Request::NodeInstall { tool, series } => {
             let series = match (tool.as_str(), series) {
@@ -1237,17 +1238,33 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
         }
         Request::NewTemplates => {
             let paths = &state.paths;
-            let (env, _) = state.commands.env_for(None, &crate::paths::user_home());
-            let runner = newproject::Runner::new(paths, "", env, paths.log_dir().join("new.log"));
+            let (env, ..) = state.commands.env_for(None, &crate::paths::user_home());
+            let runner = newproject::Runner::new(paths, "", env.clone(), paths.log_dir().join("new.log"));
             let node = runner.node(&crate::paths::user_home()).ok();
+            // As the job itself does it: where the default one does not fit, another that is here.
+            let picked = |range: &str| nodes::fitting(state, &env, range);
+            let whose = |v| picked("*").filter(|p| p.version == v).map_or("", |p| p.by);
+            let any = node.map(|v| (v, whose(v))).or_else(|| picked("*").map(|p| (p.version, p.by)));
+            let kits = any
+                .filter(|(v, _)| newproject::kit_node_ok(*v))
+                .or_else(|| picked(newproject::KIT_RANGE).map(|p| (p.version, p.by)));
+            let shown = |found: Option<((u32, u32, u32), &str)>| {
+                found.map(|(v, by)| json!({"version": format!("{}.{}.{}", v.0, v.1, v.2), "by": by}))
+            };
+            let versions = (any.map(|(v, _)| v), kits.map(|(v, _)| v));
             Ok(json!({
                 "ok": true,
-                "templates": newproject::templates_json(!php::installed(paths).is_empty(), node),
-                "node": node.map(|v| format!("{}.{}.{}", v.0, v.1, v.2)),
+                "templates": newproject::templates_json(!php::installed(paths).is_empty(), versions.0, versions.1),
+                "node": shown(any),
+                "kits_node": shown(kits),
+                // The package managers that need no install first.
+                "pms": newproject::Pm::ALL.map(|pm| pm.name()).into_iter().filter(|n| runner.find(n).is_some())
+                    .collect::<Vec<_>>(),
             }))
         }
-        Request::NewProject { template, name, path, php, db, kit, multisite } => {
-            let choices = Choices { db: db.as_deref(), kit: kit.as_deref(), multisite: multisite.as_deref() };
+        Request::NewProject { template, name, path, php, db, kit, multisite, pm } => {
+            let choices =
+                Choices { db: db.as_deref(), kit: kit.as_deref(), multisite: multisite.as_deref(), pm: pm.as_deref() };
             let reply = new_project(state, &template, &name, path, php, choices);
             // D-054: a Node.js project is on demand, and may be the first site that is, so the
             // daemon must listen for its first visit now.
@@ -2418,13 +2435,20 @@ impl newproject::Host for JobHost<'_> {
             job.needs_node = Some(json!({"range": range, "found": found}));
         }
     }
+
+    fn needs_tool(&self, pm: newproject::Pm) {
+        if let Some(job) = self.state.new_job.lock().unwrap().as_mut() {
+            job.needs_tool = Some(pm.name());
+        }
+    }
 }
 
-/// A template's options in `devid new`: `--db`, `--kit` and `--multisite` (D-065).
+/// A template's options in `devid new`: `--db`, `--kit`, `--multisite` (D-065) and `--pm` (D-072).
 struct Choices<'a> {
     db: Option<&'a str>,
     kit: Option<&'a str>,
     multisite: Option<&'a str>,
+    pm: Option<&'a str>,
 }
 
 /// `devid new` (D-063): check everything that can be checked first, run the template's steps,
@@ -2442,6 +2466,7 @@ fn new_project(
     newproject::check_name(name)?;
     let (kit, engine, sqlite) = newproject::choose(t, choices.kit, choices.db)?;
     let multisite = newproject::multisite(t, choices.multisite)?;
+    let pm = newproject::package_manager(t, choices.pm)?;
     let config = state.config.lock().unwrap().clone();
     if let Some(s) = sites::resolve(&config).into_iter().find(|s| s.name == name) {
         return Err(format!("a site named {name} exists already ({}); pick another name", s.path.display()));
@@ -2501,6 +2526,7 @@ fn new_project(
             None => None,
         },
         multisite,
+        pm,
     };
     let log = state.paths.log_dir().join(format!("new-{name}.log"));
     {
@@ -2512,9 +2538,9 @@ fn new_project(
         fs::write(&log, "").map_err(|e| format!("{}: {e}", log.display()))?;
         *job = Some(newproject::Job::new(&options, log.clone()));
     }
-    let (env, warnings) = state.commands.env_for(None, &parent);
+    let (env, warnings, _) = state.commands.env_for(None, &parent);
     let host = JobHost { state, account: Mutex::new(None), env: env.clone() };
-    let runner = newproject::Runner::new(&state.paths, &version, env, log.clone());
+    let runner = newproject::Runner::new(&state.paths, &version, env.clone(), log.clone());
     for warning in &warnings {
         runner.note(warning);
     }
@@ -2564,6 +2590,12 @@ fn new_project(
             "account": account,
             "admin": made.admin.as_ref().map(|(user, password)| json!({"user": user, "password": password})),
             "commands": made.commands.iter().map(|(n, r)| json!({"name": n, "run": r})).collect::<Vec<_>>(),
+            // What its commands run on (D-072).
+            "node": t.node.map(|_| {
+                let config = state.config.lock().unwrap().node.clone();
+                let look = node::Look::new(&state.paths, env.clone());
+                node::choice_json(&node::choose(&state.paths, &config, Some(name), &dir, &look))
+            }),
             "notes": made.notes,
             "log": log.display().to_string(),
         })

@@ -4,7 +4,10 @@
 mod app;
 mod ui;
 
-use crate::request;
+use crate::{
+    nodes::{self, Outcome},
+    request,
+};
 /// Sizes as the TUI shows them, for `devid mail show` too.
 pub(crate) use app::human_size;
 use app::{Action, App, Effect};
@@ -180,6 +183,8 @@ fn perform(effect: Effect, paths: &Paths) -> (String, bool) {
         | Effect::ExtInstall { .. }
         | Effect::LoadAccounts(_)
         | Effect::DbAccount(_)
+        | Effect::Node { .. }
+        | Effect::LoadNodeChoice(_)
         | Effect::NewProject(_) => ("internal: handled by the loop".into(), true),
         Effect::DbCopy { engine, name, password } => match request(paths, &Request::DbEnv { engine, name }) {
             Ok(v) => {
@@ -235,6 +240,41 @@ fn perform(effect: Effect, paths: &Paths) -> (String, bool) {
     }
 }
 
+/// Make the project the wizard describes. The job runs in the daemon; its steps show on the message
+/// line until it ends. One that stops for want of a Node.js or a package manager offers Devid's
+/// (D-072).
+fn make_project(
+    app: &mut App,
+    paths: &Paths,
+    terminal: &mut ratatui::DefaultTerminal,
+    mut view: app::NewView,
+) -> std::io::Result<()> {
+    app.message = Some((format!("⏳ making {}…", view.name), false));
+    terminal.draw(|frame| ui::draw(frame, app))?;
+    let reply = crate::new_with_progress(paths, view.request(), |label| {
+        app.message = Some((format!("⏳ {label}"), false));
+        let _ = terminal.draw(|frame| ui::draw(frame, app));
+    });
+    match reply {
+        Ok(v) => {
+            app.message = None;
+            app.open_new_done(&v);
+        }
+        Err(e) => {
+            app.message = Some((e.lines().next().unwrap_or("failed").to_string(), true));
+            view.error = Some(e);
+            app.mode = match nodes::offer(paths, &view.name) {
+                Ok(Some(o)) => {
+                    let question = format!("{} {}", o.why, o.question);
+                    app::Mode::ConfirmNode { question, change: o.change, wizard: Some(Box::new(view)) }
+                }
+                _ => app::Mode::NewProject(view),
+            };
+        }
+    }
+    Ok(())
+}
+
 /// Run the TUI. Returns `devid` arguments to run after the TUI closed (a handover), if any.
 pub fn run(paths: &Paths) -> Result<Option<Vec<String>>, String> {
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
@@ -250,6 +290,11 @@ pub fn run(paths: &Paths) -> Result<Option<Vec<String>>, String> {
                 last = Some(Instant::now());
             }
             terminal.draw(|frame| ui::draw(frame, &app))?;
+            if app.page == app::Page::Node && app.node_stale && app.status.is_ok() {
+                app.node = Some(request(paths, &Request::NodeList));
+                app.node_stale = false;
+                terminal.draw(|frame| ui::draw(frame, &app))?;
+            }
             if event::poll(Duration::from_millis(250))?
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
@@ -293,26 +338,43 @@ pub fn run(paths: &Paths) -> Result<Option<Vec<String>>, String> {
                         last = None;
                     }
                     Action::Do(Effect::NewProject(view)) => {
-                        // The job runs in the daemon; its steps show on the message line until it ends.
-                        app.message = Some((format!("⏳ making {}…", view.name), false));
+                        make_project(&mut app, paths, &mut terminal, *view)?;
+                        last = None;
+                    }
+                    Action::Do(Effect::Node { change, sure, wizard }) => {
+                        app.message = Some(("⏳ working…".into(), false));
                         terminal.draw(|frame| ui::draw(frame, &app))?;
-                        let reply = crate::new_with_progress(paths, view.request(), |label| {
-                            app.message = Some((format!("⏳ {label}"), false));
+                        let done = nodes::change(paths, &change, sure, |line| {
+                            app.message = Some((format!("⏳ {line}"), false));
                             let _ = terminal.draw(|frame| ui::draw(frame, &app));
                         });
-                        match reply {
-                            Ok(v) => {
-                                app.message = None;
-                                app.open_new_done(&v);
+                        app.message = None;
+                        app.node_stale = true;
+                        match (done, wizard) {
+                            (Ok(Outcome::Ask(question)), wizard) => {
+                                app.mode = app::Mode::ConfirmNode { question, change, wizard };
                             }
-                            Err(e) => {
-                                let mut view = *view;
-                                app.message = Some((e.lines().next().unwrap_or("failed").to_string(), true));
-                                view.error = Some(e);
-                                app.mode = app::Mode::NewProject(view);
+                            (Ok(Outcome::Done(_)), Some(view)) => {
+                                make_project(&mut app, paths, &mut terminal, *view)?;
+                            }
+                            (Ok(Outcome::Done(text)), None) => app.message = Some((text, false)),
+                            (Err(e), wizard) => {
+                                app.message = Some((e, true));
+                                if let Some(view) = wizard {
+                                    app.mode = app::Mode::NewProject(*view);
+                                }
                             }
                         }
                         last = None;
+                    }
+                    Action::Do(Effect::LoadNodeChoice(site)) => {
+                        app.message = Some(("⏳ looking for Node.js…".into(), false));
+                        terminal.draw(|frame| ui::draw(frame, &app))?;
+                        app.message = None;
+                        match request(paths, &Request::NodeList) {
+                            Ok(v) => app.open_node_choice(&site, &v),
+                            Err(e) => app.message = Some((e, true)),
+                        }
                     }
                     Action::Do(Effect::LoadAccounts(engine)) => {
                         app.message = Some(("⏳ loading the accounts…".into(), false));
@@ -461,7 +523,7 @@ mod tests {
         let (text, _) = render(&app(false));
         assert!(text.contains("Devid") && text.contains("● running") && text.contains("nginx"));
         assert!(text.contains("PHP 8.5 default") && text.contains("2 sites"));
-        for page in ["1 Sites", "2 PHP", "3 Server", "4 Mail", "5 Databases", "6 Logs", "7 Settings"] {
+        for page in ["1 Sites", "2 PHP", "3 Node.js", "4 Server", "5 Mail", "6 Databases", "7 Logs", "8 Settings"] {
             assert!(text.contains(page), "sidebar shows {page}");
         }
         assert!(text.contains("https://erdbpro-saas.test"));
@@ -556,6 +618,64 @@ mod tests {
         assert!(text.contains("New MySQL account shop, with the database shop") && text.contains("Password: Pw1"));
         assert!(text.contains("devid db env mysql shop"));
         assert!(matches!(a.mode, Mode::Secret(_)));
+    }
+
+    /// D-072: Devid's runtimes next to the user's own, and the sites with a version of their own.
+    #[test]
+    fn node_page() {
+        use super::app::Mode;
+        use crate::nodes::Change;
+        let mut a = app(false);
+        a.page = Page::Node;
+        a.focus = Focus::Page;
+        assert!(render(&a).0.contains("Looking for Node.js"), "the list takes a moment");
+        a.node = Some(Ok(json!({
+            "installed": [{"tool": "node", "version": "26.15.1", "default": false},
+                          {"tool": "corepack", "version": "0.37.0", "default": false},
+                          {"tool": "bun", "version": "1.5.0", "default": true}],
+            "default": "own", "bun": "devid", "pnpm": "", "yarn": "",
+            "own": [{"tool": "node", "version": "24.22.3", "by": "nvm", "on_path": true, "path": "/u/nvm/24/node"},
+                    {"tool": "node", "version": "20.19.5", "by": "nvm", "path": "/u/nvm/20/node"}],
+            "terminal": {"node": {"runs": "own", "text": "your own Node.js 24.22.3 (nvm)"}, "bun": {"runs": "devid", "text": "Devid's Bun 1.5.0"},
+                         "pnpm": {"runs": "nothing"}, "yarn": {"runs": "nothing"}},
+            "choices": [{"site": "legacy", "version": "24.22.3", "by": "nvm", "set": null,
+                         "asked": {"file": ".nvmrc", "text": "22"}, "problem": "no Node.js 22 here"}],
+        })));
+        let text = render(&a).0;
+        for want in [
+            "Devid's",
+            "Node.js 24  -                24.22.3 (nvm)",
+            "26.15.1",
+            "Corepack 0.37.0",
+            "node in a new terminal: your own",
+            ".nvmrc asks for 22",
+            "! no Node.js 22 here",
+            "enter actions (install",
+        ] {
+            assert!(text.contains(want), "{want:?} in\n{text}");
+        }
+        let rows = a.node_rows();
+        let defaults: Vec<&str> = rows.iter().map(|r| r.default).collect();
+        assert_eq!(defaults, ["", "yours", "", "Devid's", "", ""]);
+        let keys = |a: &App, row: usize| a.node_menu(&a.node_rows()[row]).iter().map(|(k, _)| *k).collect::<String>();
+        assert_eq!((keys(&a, 0), keys(&a, 2), keys(&a, 3)), ("i".into(), "dx".into(), "x".into()));
+        assert_eq!(keys(&a, 5), "d", "Devid's Node.js needs its Corepack");
+
+        let question = "There is no pnpm here. Install Devid's pnpm 12.31.0 (31 MB)?".to_string();
+        let change = Change::Install { tool: "pnpm".into(), series: None };
+        a.mode = Mode::ConfirmNode { question: question.clone(), change, wizard: None };
+        assert!(render(&a).0.contains(&question));
+
+        a.open_node_choice("legacy", a.node.clone().unwrap().as_ref().unwrap());
+        let text = render(&a).0;
+        for want in [
+            "Node.js for legacy",
+            "Its own files, else the default  ✓",
+            "Node.js 20  ·  yours, 20.19.5 (nvm)",
+            "Node.js 26  ·  Devid's 26.15.1",
+        ] {
+            assert!(text.contains(want), "{want:?} in\n{text}");
+        }
     }
 
     #[test]

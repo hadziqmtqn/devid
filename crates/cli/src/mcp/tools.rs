@@ -1,6 +1,6 @@
 //! The tools `devid mcp` offers (D-067). Each is one or two daemon requests. The read tools are
-//! always there: the agent sees what `devid status`, `sites`, `php`, `logs`, `db`, `mail` and
-//! `new --list` would show; reading a message marks it read in Mail, the one thing they change.
+//! always there: the agent sees what `devid status`, `sites`, `php`, `node`, `logs`, `db`, `mail`
+//! and `new --list` would show; reading a message marks it read in Mail, the one thing they change.
 //! The tools that change something exist only with `devid mcp --allow-changes`, which the user
 //! puts in the agent's registration, and carry MCP's hints so a client can ask before each call.
 //! Nothing here removes a site, a server or an account, or touches sudo, trust or DBngin's servers.
@@ -67,6 +67,15 @@ const TOOLS: &[Tool] = &[
         input: version_input,
     },
     Tool {
+        name: "node_versions",
+        title: "Node.js versions",
+        description: "Node.js, Bun, pnpm and Yarn on this computer: the copies Devid installed \
+            (installed), the user's own (own: from nvm, fnm, Volta, Homebrew…), what a new \
+            terminal runs (terminal), and the sites that choose a Node.js or whose project files \
+            ask for one, with the version each gets (choices).",
+        input: no_input,
+    },
+    Tool {
         name: "logs",
         title: "Log files",
         description: "Devid's log files, with their sizes: the web server's, each PHP version's \
@@ -128,8 +137,9 @@ const TOOLS: &[Tool] = &[
         title: "Project templates",
         description: "What `devid new` can create (Laravel and its starter kits, WordPress, \
             Symfony, CodeIgniter, static, and Node.js apps such as Vite, Next.js, Nuxt, SvelteKit \
-            and Astro): each template's name, its starter kits and databases, and what is missing \
-            on this computer to make it.",
+            and Astro): each template's name, its starter kits, databases and package managers \
+            (pms), and what is missing on this computer to make it. The answer's own pms are the \
+            package managers that are here already.",
         input: no_input,
     },
 ];
@@ -254,8 +264,8 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
             description: "Create a project with its framework's own tool, as `devid new` does, \
                 and serve it at https://<name>.test with its database and Mail set up. The \
                 new_templates tool lists the templates and what each needs. The call returns when \
-                the project is ready, which can take a few minutes; Composer and npm download \
-                packages.",
+                the project is ready, which can take a few minutes; Composer and the package \
+                manager download packages.",
             input: new_project_input,
         },
         destructive: false,
@@ -394,6 +404,7 @@ fn new_project_input() -> Value {
         "db": {"type": "string", "description": "Its database, where the template offers one: sqlite, mysql, mariadb or pgsql"},
         "kit": {"type": "string", "description": "A starter kit, where the template offers them"},
         "multisite": {"type": "string", "enum": ["subdomain", "subdir"], "description": "WordPress only: a Multisite network"},
+        "pm": {"type": "string", "enum": ["npm", "pnpm", "yarn", "bun"], "description": "Node.js templates only: the package manager (default: npm)"},
     }, "required": ["template", "name"]})
 }
 
@@ -442,6 +453,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
             reply["version"] = version.into();
             Ok(reply)
         }
+        "node_versions" => ask(Request::NodeList),
         "logs" => ask(Request::Logs),
         "read_log" => {
             let name = string_arg(args, "name")?.ok_or("read_log needs the log's name (see the logs tool)")?;
@@ -575,6 +587,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
                 db: string_arg(args, "db")?,
                 kit: string_arg(args, "kit")?,
                 multisite: string_arg(args, "multisite")?,
+                pm: string_arg(args, "pm")?,
             })
         }
         _ => Err(format!("Unknown tool: {name}")),
@@ -920,8 +933,13 @@ mod tests {
             db: Some("mysql".into()),
             kit: None,
             multisite: None,
+            pm: None,
         };
         assert_eq!(reqs, [want]);
+        let (_, reqs) = sent("/q", "new_project", json!({"template": "next", "name": "web", "pm": "pnpm"}));
+        assert!(matches!(&reqs[..], [Request::NewProject { pm: Some(pm), .. }] if pm == "pnpm"), "{reqs:?}");
+        let (_, reqs) = sent("/q", "node_versions", json!({}));
+        assert_eq!(reqs, [Request::NodeList]);
     }
 
     #[test]
