@@ -53,7 +53,8 @@ jobs:
       - name: fish and zsh
         run: |
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq && sudo apt-get install -y -qq fish zsh >/dev/null
-          else HOMEBREW_NO_AUTO_UPDATE=1 brew install -q fish >/dev/null; fi
+          elif [ "$RUNNER_ARCH" = ARM64 ]; then HOMEBREW_NO_AUTO_UPDATE=1 brew install -q fish >/dev/null
+          fi # Homebrew has no builds for Intel Macs any more: fish would compile for longer than this job may run
       - name: The shims, global packages and Yarn
         run: spike/node/shims.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims"
       - name: The CA
@@ -62,6 +63,22 @@ jobs:
         run: INSTALL=1 spike/node/managers.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims" "$RUNNER_TEMP/managers"
       - if: always()
         run: tail -n 15 "$RUNNER_TEMP"/{shims,managers}/log/* || true
+
+  libraries:
+    # What a fresh Linux lacks: the runners have compilers, and with them libraries a desktop may not.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -I spike/node/fetch.py "$RUNNER_TEMP/rt"
+      - run: |
+          for image in ubuntu:24.04 ubuntu:26.04 archlinux:latest; do
+            echo "== $image"
+            docker run --rm -v "$RUNNER_TEMP/rt:/rt:ro" "$image" sh -c '
+              for b in node-22/bin/node node-24/bin/node node-26/bin/node bun/bun pnpm/pnpm; do
+                echo "$b: $(/rt/$b --version 2>&1 | tail -1); missing: $(ldd /rt/$b 2>&1 | grep "not found" | tr -s "\t\n" " ")"
+              done'
+          done
 
   ghost:
     # Question 8 on an Intel Mac and Ubuntu.
@@ -90,7 +107,7 @@ jobs:
         run: |
           for n in 26 24 22; do
             echo "== Node $n"
-            python3 -I spike/node/ghost-run.py "$RUNNER_TEMP/rt/node-$n/bin/node" "$RUNNER_TEMP/ghost/site" 23680 2 15
+            python3 -I spike/node/ghost-run.py "$RUNNER_TEMP/rt/node-$n/bin/node" "$RUNNER_TEMP/ghost/site" 23680 2 60
           done
       - name: As a site of Devid's
         run: IDLE=1 spike/node/ghost-site.sh "$RUNNER_TEMP/devid/${{ matrix.devid }}" "$RUNNER_TEMP/rt/node-26/bin/node" "$RUNNER_TEMP/ghost/site" ${{ matrix.servers }}
@@ -112,12 +129,14 @@ jobs:
           set -uo pipefail; cd ~
           python3 -I node/fetch.py rt
           for b in node-22/bin/node node-24/bin/node node-26/bin/node bun/bun pnpm/pnpm; do echo "== $b: $("rt/$b" --version 2>&1 | tail -1)"; done
+          # Node 26 needs libatomic, which neither base nor base-devel brings
+          sudo pacman -S --noconfirm libatomic 2>&1 | tail -2; pacman -Qo /usr/lib/libatomic.so.1; echo "== node-26 again: $(rt/node-26/bin/node --version)"
           node/shims.sh rt shims
           node/ca.sh ~/rt ca
           INSTALL=1 node/managers.sh rt shims managers
           tail -n 15 shims/log/* managers/log/*
           node/ghost-install.sh rt shims ghost
-          python3 -I node/ghost-run.py ~/rt/node-26/bin/node ~/ghost/site 23680 2 15
+          python3 -I node/ghost-run.py ~/rt/node-26/bin/node ~/ghost/site 23680 2 60
           curl -fsSLO "$DEVID/devid-linux-x86_64" && curl -fsSLO "$DEVID/checksums.txt"
           grep ' devid-linux-x86_64$' checksums.txt | sha256sum -c - && chmod +x devid-linux-x86_64
           IDLE=1 node/ghost-site.sh ~/devid-linux-x86_64 ~/rt/node-26/bin/node ~/ghost/site nginx caddy
@@ -163,8 +182,11 @@ jobs:
         run: |
           for n in 26 24 22; do
             echo "== Node $n"
-            python -I spike/node/ghost-run.py "C:\\n1\\rt\\node-$n\\node.exe" 'C:\n1\w\site' 23680 2 15
+            python -I spike/node/ghost-run.py "C:\\n1\\rt\\node-$n\\node.exe" 'C:\n1\w\site' 23680 2 60
           done
+      - if: matrix.what == 'ghost'
+        name: The ordinary user's Ghost, with its long path
+        run: python -I spike/node/ghost-run.py 'C:\n1\rt\node-26\node.exe' 'C:\n1\w\ordinary-user\Documents\Projects and other work\my-first-ghost-blog' 23680 2 1
       - if: matrix.what == 'ghost'
         name: As a site of Devid's
         run: |

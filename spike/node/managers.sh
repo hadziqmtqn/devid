@@ -3,7 +3,8 @@
 # fish, and detect.py on what they, Homebrew, the distribution and Corepack installed.
 #   managers.sh <fetch.py's folder> <shims.sh's work folder> <new folder>
 # The managers and their Nodes go into a HOME of their own. INSTALL=1 (CI's throwaway computers only)
-# also installs Node with Homebrew, apt or pacman, and on a Mac with Apple silicon Node.js's own .pkg.
+# also installs Node with apt, pacman, or on a Mac Node.js's own .pkg, and with Homebrew where it has
+# builds (on an Intel Mac it would compile Node for hours).
 set -uo pipefail
 RT="$(cd "$1" && pwd -P)" BIN="$(cd "$2" && pwd -P)/home/.devid/bin"; mkdir -p "$3/home" "$3/own" "$3/log"; T="$(cd "$3" && pwd -P)"
 HERE="$(cd "$(dirname "$0")" && pwd)" H="$T/home" SYS=/usr/bin:/bin:/usr/sbin:/sbin OS="$(uname -s)"
@@ -50,7 +51,7 @@ beside() { # <manager>
           [ $sh = zsh ] && { echo "export PATH=\"$bin:\$PATH\"" >"$H/.zshenv"; rc="$H/.zshrc"; } || rc="$H/.bash_profile"
           if [ $first = devid ]; then { echo "export PATH=\"$bin:\$PATH\""; lines $m $sh; } >"$rc"; else { lines $m $sh; echo "export PATH=\"$bin:\$PATH\""; } >"$rc"; fi
         fi
-        run() { clean $sh -lic "$1" 2>/dev/null </dev/null | tail -1; }
+        run() { clean "$(command -v $sh)" -lic "$1" 2>/dev/null </dev/null | tail -1; }
         echo "  $sh, default $which, the later line is $([ $first = devid ] && echo "$m's" || echo "Devid's"): new terminal $(run 'node -v'), after $use $(run "$use >/dev/null; node -v")"
       done
     done
@@ -60,10 +61,8 @@ beside() { # <manager>
 
 more_nodes() {
   if command -v brew >/dev/null; then
-    HOMEBREW_NO_AUTO_UPDATE=1 brew install node >"$T/log/brew" 2>&1; echo "Homebrew: exit $?"
-    if [ "$(uname -m)" = arm64 ]; then
-      local v; v="$("$RT/node-24/bin/node" -v)"; curl -fsSL -o "$T/node.pkg" "https://nodejs.org/dist/$v/node-$v.pkg" && sudo installer -pkg "$T/node.pkg" -target / >"$T/log/pkg" 2>&1; echo "Node.js's .pkg: exit $?"
-    fi
+    [ "$(uname -m)" = arm64 ] && { HOMEBREW_NO_AUTO_UPDATE=1 brew install node >"$T/log/brew" 2>&1; echo "Homebrew: exit $?"; }
+    local v; v="$("$RT/node-24/bin/node" -v)"; curl -fsSL -o "$T/node.pkg" "https://nodejs.org/dist/$v/node-$v.pkg" && sudo installer -pkg "$T/node.pkg" -target / >"$T/log/pkg" 2>&1; echo "Node.js's .pkg: exit $?"
   elif command -v apt-get >/dev/null; then sudo apt-get install -y --no-install-recommends nodejs npm >"$T/log/apt" 2>&1; echo "apt: exit $?"
   elif command -v pacman >/dev/null; then sudo pacman -S --noconfirm nodejs npm >"$T/log/pacman" 2>&1; echo "pacman: exit $?"
   fi

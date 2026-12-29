@@ -62,7 +62,9 @@ if [ -z "${NO_MYSQL:-}" ]; then
 fi
 # the idle stop: one minute without a visit
 if [ -n "${IDLE:-}" ]; then
-  echo "  before the idle spell: $(running)"; sleep 80; echo "  after 80 s without a visit: $(running)"
+  was=$(running) start=$SECONDS # Devid looks every 30 s, and a connection it saw counts as a visit
+  while [ "$(running)" = running ] && [ $((SECONDS - start)) -lt 180 ]; do sleep 2; done
+  echo "  before the idle spell: $was; $(running) after $((SECONDS - start)) s without a visit"
   codes=""; for _ in $(seq 60); do c=$(get -L -o /dev/null -w '%{http_code}' "$URL/"); codes="$codes $c"; [ "$c" = 200 ] && break; sleep 0.3; done
   echo "  visited again:$codes, $(running)"
 fi

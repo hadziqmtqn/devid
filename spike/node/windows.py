@@ -7,7 +7,7 @@ macOS and Linux.
 Needs rustc for the shims, and psutil and pywin32 for Ghost. Everything lives in the work folder, with
 a profile of its own (USERPROFILE, APPDATA, LOCALAPPDATA). `managers` also installs nvm for Windows,
 with its own installer: run it only on a throwaway computer."""
-import base64, json, os, pathlib, re, secrets, shutil, socket, subprocess, sys, time, urllib.request, winreg, zipfile
+import base64, json, os, pathlib, re, secrets, shutil, subprocess, sys, time, urllib.request, winreg, zipfile
 
 RT, WORK, WHAT = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]
 HERE = pathlib.Path(__file__).resolve().parent
@@ -154,7 +154,7 @@ def powershell(script, path, **more):
 def managers():
     machine, user = new_terminal()
     has = [p for p in machine.split(";") if (pathlib.Path(p) / "node.exe").is_file()]
-    print(f"The installer's Node: in the computer's PATH {has}, in the user's {[p for p in user.split(';') if p and (pathlib.Path(p) / 'node.exe').is_file()]}")
+    print(f"Node.js's own installer: in the computer's PATH {has}, in the user's {[p for p in user.split(';') if p and (pathlib.Path(p) / 'node.exe').is_file()]}")
     print(f"  a new terminal with Devid's folder first in the user's PATH: node {last('node -v', path=f'{machine};{BIN};{user}')}, from {(cmd('where node', path=f'{machine};{BIN};{user}')[1].splitlines() or ['nowhere'])[0]}")
 
     fnm = WORK / "fnm"
@@ -167,42 +167,68 @@ def managers():
     start = "fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression; "
     print(f"fnm, its line in PowerShell's profile, Devid's folder in the user's PATH: new terminal {powershell(start + 'node -v', p)}, after fnm use 24 {powershell(start + 'fnm use 24 | Out-Null; node -v', p)}; cmd.exe, which has no profile: {last('node -v', path=p)}")
 
-    volta = WORK / "volta"
-    with zipfile.ZipFile(get("https://github.com/volta-cli/volta/releases/download/v2.0.2/volta-2.0.2-windows.zip", WORK / "volta.zip")) as z:
-        z.extractall(volta)
-    vbin = pathlib.Path(ENV["LOCALAPPDATA"]) / "Volta" / "bin"
-    code, out = cmd("volta install node@24 node@22", path=f"{BASE};{volta}")
-    print(f"Volta: exit {code} {out[-200:] if code else ''}; its folder has {sorted(x.name for x in vbin.glob('*'))}; beside volta.exe {sorted(x.name for x in volta.rglob('*.exe'))}")
-    for name, p in (("Volta's folders before Devid's", f"{BASE};{volta};{vbin};{BIN}"), ("after Devid's", f"{BASE};{BIN};{volta};{vbin}")):
-        print(f"  {name}: new terminal {last('node -v', path=p)}, after volta install node@24 {last('volta install node@24 >nul 2>&1 & node -v', path=p)}")
-        cmd("volta install node@22", path=p)
+    # Volta and nvm write where Windows says the user's folders are, whatever the environment says, so
+    # from here on the profile is the real one.
+    real = {k: os.environ[k] for k in ("USERPROFILE", "APPDATA", "LOCALAPPDATA")}
+    old = new_terminal()
 
-    setup = get("https://github.com/coreybutler/nvm-windows/releases/latest/download/nvm-2.1.0-x64-setup.exe", WORK / "nvm-setup.exe")
-    try:
-        code = subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=150).returncode
-    except subprocess.TimeoutExpired:
-        code = "none after 150 s"
-    m2, u2 = new_terminal()
-    print(f"nvm for Windows: exit {code}; new in the computer's PATH {[x for x in m2.split(';') if x not in machine.split(';')]}, in the user's {[x for x in u2.split(';') if x not in user.split(';')]}")
-    with_nvm = {}
-    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (winreg.HKEY_CURRENT_USER, "Environment")):
-        with winreg.OpenKey(hive, key) as k:
-            for i in range(winreg.QueryInfoKey(k)[1]):
-                n, v, _ = winreg.EnumValue(k, i)
-                if n.upper().startswith("NVM"):
-                    with_nvm[n] = os.path.expandvars(v)
-    print(f"  its settings: {with_nvm}")
-    extra = [x for x in (m2 + ";" + u2).split(";") if x and x not in (machine + ";" + user).split(";")]
-    # A computer without the installer's Node: Windows' own folders, then nvm's, and Devid's on either side.
-    for name, p in (("nvm's folders before Devid's", ";".join([BASE, *extra, str(BIN)])), ("after Devid's", ";".join([BASE, str(BIN), *extra]))):
-        said = [cmd(line, path=p, timeout=240, **with_nvm)[1][-160:].replace("\n", " ") for line in ("nvm version", "nvm install 24", "nvm install 22", "nvm use 22")]
-        a = last("node -v", path=p, **with_nvm)
-        cmd("nvm use 24", path=p, **with_nvm)
-        print(f"  {name}: {said}; new terminal {a}, after nvm use 24 {last('node -v', path=p, **with_nvm)}")
+    def added():
+        """What an installer added to the computer's PATH and to the user's, and its settings."""
+        now, settings = new_terminal(), {}
+        for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (winreg.HKEY_CURRENT_USER, "Environment")):
+            with winreg.OpenKey(hive, key) as k:
+                for i in range(winreg.QueryInfoKey(k)[1]):
+                    n, v, _ = winreg.EnumValue(k, i)
+                    if re.match("(?i)nvm|volta", n):
+                        settings[n] = os.path.expandvars(v)
+        return [[x for x in now[i].split(";") if x and x not in old[i].split(";")] for i in (0, 1)], settings
+
+    def orders(name, new, settings, use):
+        """A computer without the installer's Node: Windows' folders, what the manager added to each
+        PATH, and Devid's folder, which the user's PATH has before or after the manager's."""
+        expand = [[os.path.expandvars(re.sub("(?i)%(nvm_home|nvm_symlink|volta_home)%", lambda m: settings.get(m[1].upper(), ""), x)) for x in part] for part in new]
+        for first, user in (("Devid's before the manager's in the user's PATH", [str(BIN), *expand[1]]), ("after it", [*expand[1], str(BIN)])):
+            p = ";".join([BASE, *expand[0], *user])
+            cmd(f"{use}22", path=p, **real, **settings)
+            a = last("node -v", path=p, **real, **settings)
+            cmd(f"{use}24", path=p, **real, **settings)
+            print(f"  {first}: new terminal {a}, after {use}24 {last('node -v', path=p, **real, **settings)}", flush=True)
+        return ";".join([BASE, *expand[0], *expand[1]])
+
+    msi = get("https://github.com/volta-cli/volta/releases/download/v2.0.2/volta-2.0.2-windows-x86_64.msi", WORK / "volta.msi")
+    code = subprocess.run(["msiexec", "/i", str(msi), "/qn", "/norestart"], timeout=300).returncode
+    new, settings = added()
+    print(f"Volta's installer: exit {code}; added to the computer's PATH {new[0]}, to the user's {new[1]}, settings {settings}")
+    p = ";".join([BASE, *new[0], *new[1]])
+    code, out = cmd("volta install node@24 node@22", path=p, **real)
+    print(f"  volta install: exit {code} {out[-200:] if code else ''}; beside volta.exe {[sorted(x.name for x in pathlib.Path(d).glob('*')) for d in new[0]]}")
+    orders("Volta", new, settings, "volta install node@")
+    found = [*new[0], *new[1]]
+
+    for version, asset in (("1.2.2", "1.2.2/nvm-setup.exe"), ("2.1.0", "v2.1.0/nvm-2.1.0-x64-setup.exe")):
+        old = new_terminal()
+        setup, log = get(f"https://github.com/coreybutler/nvm-windows/releases/download/{asset}", WORK / f"nvm-{version}.exe"), WORK / f"nvm-{version}.log"
+        try:
+            code = subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={log}"], timeout=150).returncode
+        except subprocess.TimeoutExpired:
+            code = "none after 150 s"
+        new, settings = added()
+        print(f"nvm for Windows {version}: exit {code}; added to the computer's PATH {new[0]}, to the user's {new[1]}, settings {settings}")
+        home = pathlib.Path(settings.get("NVM_HOME", WORK / "none"))
+        print(f"  its folder has {sorted(x.name for x in home.glob('*'))[:20]}")
+        if code and log.exists():
+            print("    " + "\n    ".join(log.read_text(errors="replace").splitlines()[-12:]))
+        with_nvm = {k: v for k, v in settings.items() if k.upper().startswith("NVM")}
+        p = ";".join([BASE, *new[0], *new[1], str(home)])
+        print(f"  {[cmd(line, path=p, timeout=240, **real, **with_nvm)[1][-120:] for line in ('nvm version', 'nvm install 24', 'nvm install 22')]}")
+        if (home / "nvm.exe").exists():
+            orders("nvm", new, with_nvm, "nvm use ")
+            found += [*new[0], *new[1]]
 
     print("Detection:")
-    env = {**ENV, "PATH": ";".join([machine, str(vbin), *extra]), **with_nvm}
-    print(subprocess.run([sys.executable, "-I", str(HERE / "detect.py")], env=env, capture_output=True, text=True).stdout)
+    env = {**ENV, **real, **with_nvm, "PATH": ";".join([machine, *found])}
+    said = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "detect.py")], env=env, capture_output=True, text=True, encoding="utf-8")
+    print(said.stdout + said.stderr[-1500:])
 
 
 def size(d):
@@ -221,17 +247,23 @@ def run_without_privileges(line, cwd, env, log):
 
 def ghost():
     twins(True)
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock") as k:
-            print(f"Developer Mode: {winreg.QueryValueEx(k, 'AllowDevelopmentWithoutDevLicense')[0]}")
-    except OSError:
-        print("Developer Mode: off")
+    # The runner has Developer Mode, which lets anyone make symbolic links, and long paths on. An
+    # ordinary Windows 11 has neither, nor has an ordinary user the right to make links.
+    settings = ((r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock", "AllowDevelopmentWithoutDevLicense"), (r"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled"))
     line = "npx --yes ghost-cli@latest install local --url https://ghost-n1.test --port 23680 --no-start --no-prompt --no-stack --mail SMTP --mailhost 127.0.0.1 --mailport 25999"
     # No Python on PATH, and node-gyp is told of one that does not exist.
     env = {**ENV, "PATH": f"{BIN};{BASE}", "N1_DEFAULT": "26", "npm_config_python": r"C:\no-python\python.exe"}
-    for name in ("site", "site-user"):
+    for name in ("site", "ordinary"):
         site, log = WORK / name, WORK / f"{name}.log"
-        site.mkdir()
+        if name == "ordinary":  # as deep as a user's own projects folder may be
+            site = WORK / "ordinary-user" / "Documents" / "Projects and other work" / "my-first-ghost-blog"
+            for key, value in settings:
+                with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, value, 0, winreg.REG_DWORD, 0)
+        site.mkdir(parents=True)
+        for key, value in settings:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                print(f"{value}: {winreg.QueryValueEx(k, value)[0]}")
         free, t = shutil.disk_usage(WORK).free, time.time()
         if name == "site":
             code, out = cmd(line, cwd=site, timeout=900, N1_DEFAULT="26", npm_config_python=env["npm_config_python"])
@@ -241,7 +273,7 @@ def ghost():
             print("  without privileges: " + " / ".join(l.strip() for l in (WORK / "priv.log").read_text(errors="replace").splitlines() if "ink" in l or "Se" in l))
             code = run_without_privileges(line, site, env, log)
             out = log.read_text(errors="replace")
-        print(f"ghost install local ({name}): exit {code} in {time.time() - t:.0f} s, {(free - shutil.disk_usage(WORK).free) / 1e6:.0f} MB of disk, npm's cache included")
+        print(f"ghost install local ({name}, in {site}): exit {code} in {time.time() - t:.0f} s, {(free - shutil.disk_usage(WORK).free) / 1e6:.0f} MB of disk, npm's cache included")
         if code:
             print("\n".join("    " + l for l in out.splitlines()[-40:]))
             continue
@@ -251,6 +283,7 @@ def ghost():
 
 
 def site():
+    import psutil
     devid_src = pathlib.Path(sys.argv[4]).resolve()
     node, ghost_dir = RT / "node-26/node.exe", WORK / "site"
     T = WORK / "devid"
@@ -279,16 +312,21 @@ def site():
         config.write_text(json.dumps(json.loads(config.read_text()) | more, indent=2))
 
     def running():
-        with socket.socket() as s:
-            return "stopped" if s.connect_ex(("127.0.0.1", port)) else "running"
+        # Not by connecting: the idle check counts an open connection as a visit.
+        listens = any(c.status == psutil.CONN_LISTEN and c.laddr.port == port for c in psutil.net_connections("tcp"))
+        return "running" if listens else "stopped"
 
     def visits():
         t, codes = time.time(), []
-        while len(codes) < 80 and codes[-1:] != ["200"]:
+        while time.time() - t < 150 and codes[-1:] != ["200"]:
             codes and time.sleep(0.3)
             codes.append(curl("-o", T / "page", "-w", "%{http_code}", url + "/"))
+            if len(codes) == 1:
+                first = time.time() - t
         page = (T / "page").read_text(errors="replace")
-        print(f"  first visit: {' '.join(codes)}, the page after {time.time() - t:.1f} s; links to {sorted(set(re.findall(r'https?://ghost-n1.test[:0-9]*', page)))}")
+        print(f"  first visit: {codes[0]} after {first:.1f} s, then {len(codes) - 1} more, the last {codes[-1]} after {time.time() - t:.1f} s; links to {sorted(set(re.findall(r'https?://ghost-n1.test[:0-9]*', page)))}")
+        said = "\n".join(f.read_text(errors="replace") for f in (home / "log").glob("*ghost*"))
+        print("  Ghost says: " + "; ".join(re.findall(r"(?:Ghost (?:server started|database ready|booted|URL Service Ready)) in [\d.]+s", said)[-4:]))
         print(f"  /ghost/ {curl('-o', T / 'x', '-w', '%{http_code} after %{num_redirects} redirects', '-L', '--max-redirs', 5, url + '/ghost/')}")
         password = secrets.token_hex(12)  # for the throwaway Ghost's account; printed nowhere
         (T / "setup.json").write_text(json.dumps({"setup": [{"name": "Test", "email": "test@example.com", "password": password, "blogTitle": "N1"}]}))
@@ -329,12 +367,12 @@ def site():
         merge(database={"client": "mysql", "connection": {"host": "127.0.0.1", "port": int(v["DB_PORT"]), "user": v["DB_USERNAME"], "password": v["DB_PASSWORD"], "database": v["DB_DATABASE"]}})
         print("caddy, MySQL 8.4:", flush=True)
         visits()
-        import psutil
         lines = [" ".join(p.info["cmdline"] or []) for p in psutil.process_iter(["cmdline"])]
         print(f"  processes that show its password: {sum(v['DB_PASSWORD'] in l for l in lines)}")
-        print(f"  before the idle spell: {running()}", flush=True)
-        time.sleep(80)
-        print(f"  after 80 s without a visit: {running()}")
+        was, t = running(), time.time()
+        while running() == "running" and time.time() - t < 180:
+            time.sleep(2)
+        print(f"  before the idle spell: {was}; {running()} after {time.time() - t:.0f} s without a visit", flush=True)
         t, codes = time.time(), []
         while len(codes) < 80 and codes[-1:] != ["200"]:
             codes and time.sleep(0.3)

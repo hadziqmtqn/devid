@@ -57,8 +57,9 @@ for n in range(starts):
             sys.exit(f"FAIL: exit {p.poll()}, last status {s}; see run{n}.log")
         time.sleep(0.05)
     home = time.time() - t
+    said = "; ".join(re.findall(r"Ghost (?:server started|database ready|booted) in [\d.]+s", open(f"{site}/../run{n}.log", errors="replace").read()))
     admin = status("/ghost/")
-    line = f"start {n + 1}: first answer {first or 'was the page'}, home page {home:.1f} s, /ghost/ {admin}, {len(group(p.pid))} process(es), {memory(group(p.pid))}"
+    line = f"start {n + 1}: first answer {first or 'was the page'}, home page {home:.1f} s, /ghost/ {admin}, {len(group(p.pid))} process(es), {memory(group(p.pid))} ({said})"
     if n == starts - 1:
         time.sleep(idle)
         line += f"; after {idle} s idle {memory(group(p.pid))}"

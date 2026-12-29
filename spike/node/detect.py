@@ -41,7 +41,7 @@ def version_folders():
 
 def owner(real):
     p = real.as_posix().lower()
-    for sign, name in (("/node-versions/", "fnm"), ("volta", "Volta"), ("nvm", "nvm"), ("/cellar/", "Homebrew"), ("program files/nodejs", "the installer"), ("hostedtoolcache", "the runner's tool cache")):
+    for sign, name in (("/node-versions/", "fnm"), ("/homebrew/", "Homebrew"), ("volta", "Volta"), ("nvm", "nvm"), ("/cellar/", "Homebrew"), ("program files/nodejs", "the installer"), ("hostedtoolcache", "the runner's tool cache")):
         if sign in p:
             return name
     if MAC and subprocess.run(["pkgutil", "--file-info", str(real)], capture_output=True, text=True).stdout.count("org.nodejs"):
@@ -73,6 +73,8 @@ def package(file):
 def describe(name, file):
     real = file.resolve()
     who = owner(real)
+    if who == "unknown" and name != "node" and (node := file.with_name("node.exe" if WINDOWS else "node")).is_file():
+        who = owner(node.resolve())  # Homebrew's npm lives outside its Cellar: it is its neighbour's
     if real.stem in ("volta-shim", "volta") or (who == "Volta" and "image" not in real.parts):
         return who, "a shim that may download"
     if name in ("node", "bun"):

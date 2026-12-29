@@ -1,8 +1,9 @@
 # Phase 21 N1 spike: Node.js, Bun, pnpm, Yarn and Ghost
 
 The scripts behind "N1 results" in `docs/roadmap/phase-21.md` (D-072). Each works in the folder it
-is given, with a `HOME` of its own; none needs sudo, and the user's own Node, npm settings and
-`~/.ghost` are not touched.
+is given, with a `HOME` of its own, and the user's own Node, npm settings and `~/.ghost` are not
+touched. Two are for a throwaway computer only: `managers.sh` with `INSTALL=1` installs Node with the
+system's package manager, and `windows.py` changes Windows settings and runs other installers.
 
 - `fetch.py <rt> [name ...]` downloads the newest Node.js 22, 24 and 26, Bun, pnpm and Corepack from their
   makers, checks each against its maker's checksum, and prints the sizes.
