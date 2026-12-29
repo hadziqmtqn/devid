@@ -1,7 +1,7 @@
 # Decisions
 
 > Scope: decisions that constrain Devid's design
-> Verified against: 2026-12-26
+> Verified against: 2026-12-28
 > Status: current
 
 Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx`.
@@ -45,6 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
+| D-072 | 2026-12-28 | accepted 2026-12-28 (Phase 21; follows D-060; amends D-016 and D-035 once it ships) | Devid installs Node.js 22, 24 and 26, Bun and pnpm from their makers, checked against a manifest of ours, and Yarn through Corepack; the user's own Node stays the default where there is one; `devid new ghost` makes a Ghost site on them |
 | D-071 | 2026-12-26 | accepted 2026-12-26 (Phase 20; extends D-058 and D-061); K1 confirmed it the same day; done in 0.27.0 2026-12-27 | MariaDB as a fourth database engine next to MySQL: the LTS series 11.8 and 12.3, the official Linux and Windows builds mirrored and macOS built from source, since MariaDB publishes no macOS build; its own server, port, data and accounts, off until started |
 | D-070 | 2026-12-23 | accepted 2026-12-23 (builds on D-043) | Devid's three repositories are copied to GitLab by one GitHub Actions workflow in `devid`: every branch and tag, not releases, issues or pull requests; GitHub stays the source |
 | D-069 | 2026-12-20 | accepted 2026-12-20 as a direction (Phase 19; supersedes D-059's "the Linux desktop app comes only on request", continues D-057's "the app on Linux after them"); confirmed by X1 on 2026-12-24, without a tray icon in the first release; done in 0.26.0 2026-12-26 | The desktop app comes to Linux (Ubuntu and the Arch-based distributions, x86_64) after Phase 17, so every system Devid supports has it; the same Tauri app on the distribution's WebKitGTK, opt-in through `devid setup --gui` as on macOS; on Linux a normal window from the application menu, whose closing ends the app but never the daemon, its sites or databases, with a tray icon only as an optional extra; notifications, the folder dialog, the terminal and the file manager get Linux sides; a spike on the owner's VMs settles the details first |
@@ -1680,3 +1681,34 @@ See ARCHITECTURE, "PHP runtime".
   - **Symfony's `serverVersion`** is the series of the account's own server, with `-MariaDB` for MariaDB, since Doctrine takes it for MySQL otherwise.
 - **Released (2026-12-27):** 0.27.0, release run 52130253699, is GitHub's Latest, and `devid-latest` carries it. rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS before it, and self-update and uninstall after it. The guide went live the same day (`phase-20.md`, "rc.1 results" and "0.27.0 results").
 - **Status:** accepted on 2026-12-26; confirmed by K1 the same day; K2 to K5 done and released in 0.27.0 on 2026-12-27.
+
+## D-072: Node.js, Bun, pnpm and Yarn from Devid, and Ghost in `devid new` (accepted 2026-12-28, Phase 21)
+
+- **Context:**
+  - D-035 leaves Node to the user. D-060 put Node and Bun in a phase of their own after the databases, and D-071 (MariaDB) went before it.
+  - Nine templates of `devid new`, Laravel's starter kits and every Vite project need a Node. Without one Devid can only say so.
+  - Node 26 no longer brings Corepack, so pnpm and Yarn need a source of their own.
+  - On 2026-12-28 the owner asked whether Node and Bun are enough, proposed creating Ghost projects ("bisa create project Ghost"), and then asked for this plan ("Ya, tulis rencana").
+- **Decision:**
+  - **Node.js 22, 24 and 26,** one build per series as for PHP, with 26 as the default and 22 on macOS older than 13.5. Bun and pnpm at their newest release. Yarn through Corepack, at the version each project names.
+  - **Pins of ours, files of theirs.** A rolling `node-latest` release in `devid-binaries` holds a manifest with each file's URL at its maker and its SHA-256. A daily check runs every new version on every system before it is pinned. This amends D-016, by which Devid downloads only what `devid-binaries` itself publishes.
+  - **Which Node:** the site's setting, else what the project asks for (`.nvmrc`, `.node-version`, `engines.node`), else the default. Only the series counts.
+  - **The user's own Node stays.** The default is a Devid series or `own`. An update changes nothing, and where Devid finds another Node, the default stays `own` until the user changes it. `node`, `npm` and the others become Devid's commands only when Devid's Node is the default. Nothing of nvm, fnm or Volta is edited.
+  - **Nothing is installed twice unasked.** Devid first looks for the user's own Node, Bun, pnpm and Yarn, uses a copy whose version fits, and asks before it downloads one that is missing or too old. The owner asked for this the same day ("agar tidak double install").
+  - **`devid new`** offers to install a missing Node, and gets `--pm npm|pnpm|yarn|bun`.
+  - **`devid new ghost`** runs the official `ghost-cli` for a local site: SQLite by default or MySQL 8.4 with a Devid account, mail to Devid's Mail, and Ghost in the foreground as a command that the site's first visit starts (D-054).
+  - **A spike first** (N1). If the shims cannot live beside nvm without surprises, Devid's Node serves only its sites' commands.
+- **Costs:** a daily job that publishes, a wider list of download sources, and 26 to 82 MB per download for whoever installs one. No RAM at idle. Ghost holds 140 to 280 MB while it runs (N1).
+- **Found while planning:**
+  - Ghost's install page still asks for Python 3, but Ghost 6.50.0 and later get SQLite as a built file, and Ghost-CLI 1.35.1 skips the check for them.
+  - Bun's x64 program now runs on Nehalem and newer by itself, so D-060's note about baseline builds no longer matters.
+- **Not chosen:**
+  - **Mirroring the files,** as D-058 does for the databases: these makers publish checksums that a script can read, and mirroring Bun would pass on the duties of its LGPL-2 parts.
+  - **Taking over `node` for everyone,** since Devid's folder comes first on `PATH`.
+  - **Python, Ruby, Go and Rust:** they have version managers, and Devid's proxy already serves their dev servers. Deno waits until someone asks.
+  - **Valkey in the same phase:** it is a server, so it follows as a phase of its own.
+- **Plan:** `docs/roadmap/phase-21.md`, milestones N1 to N6, towards 0.28.0, with the owner's answers of 2026-12-28.
+- **N1 so far (2026-12-28, the owner's M1):** the runtimes, the shims, Yarn through Corepack and Ghost all work there (`phase-21.md`, "N1 results so far"). Linux, Windows and Intel Macs are still to be run.
+  - **Beside nvm,** `nvm use` stops working without a word once Devid's Node is the default and Devid's `PATH` line comes last. So `own` stays the default there, and the switch has to say it.
+  - **Ghost** needs no Python or compiler, runs in the foreground as `node current/index.js`, and needs its own `Host` header. At idle it holds 225 MB on Node 26, 280 MB on Node 24 and 140 MB on Node 22.
+- **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.

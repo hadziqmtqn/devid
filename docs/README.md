@@ -32,6 +32,7 @@ Devid is a native local PHP and Node.js development app for macOS, Linux and Win
 - [Phase 18 plan](roadmap/phase-18.md): `devid mcp`, an MCP server over stdio for coding agents, read-only unless the user allows changes, added to Claude Code and Codex by `devid mcp add` and by the app's AI Agents page (D-067, accepted 2026-12-01; done in 0.24.0, released 2026-12-01).
 - [Phase 19 plan](roadmap/phase-19.md): the desktop app on Linux, Ubuntu and the Arch-based distributions on x86_64, after Windows (D-069, accepted 2026-12-20 as a direction; supersedes D-059's "only on request"; done in 0.26.0, released 2026-12-26 after an rc on the owner's Ubuntu, Arch and CachyOS VMs).
 - [Phase 20 plan](roadmap/phase-20.md): MariaDB as a fourth database engine, with macOS built from source since MariaDB publishes no macOS build (D-071, accepted 2026-12-26; done in 0.27.0, released 2026-12-27 after an rc on the owner's M1, an Ubuntu VM and the Windows VPS).
+- [Phase 21 plan](roadmap/phase-21.md): Node.js, Bun, pnpm and Yarn installed and picked by Devid, beside the user's own Node, and `devid new ghost` (D-072, accepted 2026-12-28; planned as 0.28.0).
 - [PHP 8.6](implementation-timeline/daemon/2026-11-25-php-8.6.md): 8.6 joins 8.3, 8.4 and 8.5 in 0.20.1, built before static-php-cli supports it, with 8.5 still the default (D-062, accepted 2026-11-25; done in 0.20.1, released 2026-11-25).
 - [Implementation timeline](implementation-timeline/README.md): one record per merged milestone.
 
