@@ -334,7 +334,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 |---|---|
 | React, Next.js, Nuxt, SvelteKit, Astro and Express, each with pnpm 12.31.0, Yarn 1.22.22 and Bun 1.5.0 | all 18 projects are made, and their dev servers answer 200 |
 | `scripts/new-e2e.sh`, six `--pm` projects on a home without Node.js | all six are made and answer over HTTPS; the first one also gets Devid's Node.js and pnpm |
-| `scripts/node-e2e.sh`, with Devid's Yarn on nvm's Node.js | all 27 checks pass; nvm's `node`, its files and the shell's stay as they were |
+| `scripts/node-e2e.sh`, with Devid's Yarn on nvm's Node.js, also beside a Yarn of the user's | all 28 checks pass; nvm's `node`, its files and the shell's stay as they were |
 | The app's page in WebKit, against a real daemon on a home of its own: install, choose, keep the user's own, remove; a site's row with a running command; a React project with Bun on a computer without Node.js; light and dark | all as on the boards; the project gets Node.js 26 and Bun 1.5.0 first, and is made |
 | `crates/gui/tests/page.mjs`, with the daemon's own `node_list` and templates | the questions, the toasts, the site's row, and what New project installs first |
 | The TUI in a real terminal: the page, its menus, and a Vue project with a pnpm that was not here | the wizard offers pnpm, downloads it and makes the project |
@@ -357,6 +357,8 @@ The weekly template check runs the six `--pm` projects too.
 
 - Removing the last of Devid's runtimes left an empty `~/.devid/node` behind.
 - **A site whose `.nvmrc` asks for a version that nvm does not have** got no Node.js at all while Devid had none of its own: its command ended with `npm: command not found`, as in 0.27.0 and before. It now runs on nvm's default, as it already did once Devid has a Node.js, and the app still says which version is missing. Found while setting up the test copy of the app for the owner's try.
+- **`devid.exe` has 8 MB of stack for its main thread,** as on macOS and Linux, instead of Windows' 1 MB. With N4's commands, a debug build overflowed it while reading its arguments, so the pull request's three Windows jobs failed.
+- **Closing the app's dialogs,** asked by the owner during the try: every dialog has an X, closes with Esc and with a click outside, and asks first when something would be lost (D-026, amended). Esc now works wherever the focus is; before, it did nothing after a click on a button or on the dialog's text.
 
 **Not checked:** Windows and Linux, beyond a clippy run of the daemon and the CLI for both, and the page's own wording for them; their end-to-end tests run in CI with the pull request. The app was built as a test copy for the owner's try, and its window opens on the Node.js page and talks to its daemon; what it draws was checked only in WebKit without the window around it.
 
