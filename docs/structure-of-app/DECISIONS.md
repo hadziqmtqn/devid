@@ -1713,4 +1713,8 @@ See ARCHITECTURE, "PHP runtime".
   - **On Windows** npm, npx, corepack, pnpm and yarn need a `.cmd` file beside the `.exe`.
   - **On Linux** Node 26 needs `libatomic.so.1`, which 22 and 24 do not. Devid has to check for it and name the package.
   - **Ghost** needs no Python or compiler, runs in the foreground as `node current/index.js` on every system, and needs its own `Host` header. On Node 26 it holds 192 to 326 MB right after use and 119 to 187 MB after a minute without a visit. Whether it stays in this phase is the owner's call.
+- **N2 (2026-12-29):** the pins and their daily check are merged (devid-binaries#36), and `node-latest` is published (`phase-21.md`, "N2 results").
+  - **All or nothing:** the manifest changes only when every program passed on every system. One that does not pass holds the others back until a pull request pins it at its last good version.
+  - **Two things wait for a person:** a version that goes down, and a file that changed under the same URL.
+  - **Node's checksums** count only when one of Node's releasers signed them.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.

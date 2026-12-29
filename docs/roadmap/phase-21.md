@@ -2,7 +2,7 @@
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
 > Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29; no Devid code is written
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. No Devid code is written
 
 ## Why
 
@@ -74,7 +74,7 @@ From the packages and Ghost-CLI's source, which are newer than Ghost's install p
 
 **Pins of ours, files of theirs.** A new rolling release `node-latest` in `devid-binaries` holds only a `manifest.json`: for each program and platform its version, its maker's URL and its SHA-256. Devid downloads from nodejs.org or the maker's GitHub releases, and unpacks only what matches.
 
-- **A daily check** in CI finds new versions, downloads them, runs each on its own system (macOS on both chips, Linux, Windows) and only then writes the manifest. A security fix then reaches users within about a day of its release, without waiting for the weekly check or for us.
+- **A daily check** in CI finds new versions, downloads them, runs each on its own system (macOS on both chips, Linux, Windows) and only then writes the manifest. A security fix then reaches users within a day or a day and a half of its release (GitHub starts the check hours late, see "N2 results"), without waiting for the weekly check or for us.
 - **Not mirrored,** unlike the databases (D-058). Their reasons do not hold here: these makers publish checksums a script can read. Mirroring would also make us a distributor of Bun's LGPL-2 parts, with the duty to offer what is needed to relink it.
 - **The cost:** this widens D-016. Devid would accept exactly four more URL prefixes, and only with a checksum from our manifest: `https://nodejs.org/dist/`, `https://github.com/oven-sh/bun/releases/download/`, `https://github.com/pnpm/pnpm/releases/download/` and, for Corepack, `https://registry.npmjs.org/corepack/-/`.
 
@@ -250,6 +250,28 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
      **Idle, Ghost stays under the plan's line (MySQL's 205 to 232 MB) everywhere, on all three Nodes. Right after use it goes over it:** Node 24 on every system, 22 and 26 on Linux and Windows. Node only gives memory back after a while: the first M1 figures, taken after 12 to 15 s, said 225 MB for Node 26 and 280 MB for Node 24. The first start of all, which makes the database, took up to 324 MB on Linux and 376 MB on Windows. On demand it stops 10 minutes after the last visit by default (D-054) and then takes nothing. Per the go or no-go above, the owner decides. *Recommended: keep it in this phase, on Node 26.*
 
 **Not tried in N1:** Smart App Control on Windows 11, where the unsigned `pnpm.exe` may be stopped; Defender with its cloud protection on; fish on an Intel Mac; and Gatekeeper with files that a browser downloaded, which Devid's own downloads are not. The first two, and a standard Windows account, belong to N3 and to the rc's checks in N6.
+
+## N2 results (2026-12-29)
+
+**The pins are published, after every program passed on every system.** devid-binaries#36 was merged on 2026-12-29 (main 4dda477) with the owner's word, and the first check on `main` created `node-latest` the same day. No released Devid reads it. The scripts are `scripts/node.py` and `.github/workflows/node.yml`.
+
+1. **Every program passed** on macOS 15 with both chips, Ubuntu 24.04 and Windows Server 2025, in under a minute per system (run 52438026183): Node.js 22.24.0, 24.24.0 and 26.15.1, Bun 1.5.0, pnpm 12.31.0 and Corepack 0.37.0. Each prints its version, installs a package from npm and runs a small web server with it, and Corepack brings Yarn 1.22.22 and 4.19.0 on each Node.
+2. **What the runners would hide is checked too:** the oldest macOS of each program, a start on plain Ubuntu 24.04, 26.04 and Arch images, where only Node 26's `libatomic.so.1` may be missing, and that no Windows program needs the Visual C++ runtime.
+3. **The checksums** come from somewhere other than the file: Node's from its `SHASUMS256.txt`, whose signature is checked with the releasers' keys on GitHub, Bun's and pnpm's from GitHub's digests, and Corepack's from npm's SHA-512.
+4. **Refused,** tried with the real Node 22 archive on the M1: a wrong SHA-256, a wrong size, another version than stated, a newer macOS than stated, and half of the program under its own right checksum.
+5. **All or nothing:** one refused program holds back the whole manifest, and the published one stays. A version that goes down and a file that changed under the same URL also stop the run. A person then pins that program in `HOLD` (`scripts/node.py`), and the others go on.
+6. **The first check on `main`** (run 52478909010) was started by hand with the owner's OK, instead of waiting for the next day's. It took 72 seconds, publishing included. Of the published manifest:
+   - All 24 pins have the checksum and the size that their makers give, read again without the script's help.
+   - Its six programs for Apple silicon pass on the owner's M1.
+   - A second look finds nothing new, so a quiet day ends after the first job.
+   - No other release changed, and "Latest" is still 0.27.0.
+7. **GitHub starts this repository's schedules late:** 6 to 14.5 hours, on all eight Mondays since 2026-11-09. The daily check is planned for 08:30 Asia/Jakarta and will rather come in the afternoon or the evening. Its first run by itself, on 2026-12-30, is still to be seen.
+
+**For N3:**
+
+- **The manifest** has the shape that `releases.rs` reads: `schema` 1, then `node.<series>`, `bun`, `pnpm` and `corepack`, each with `version` and `arch.<key>.{url, sha256, size}`. New is `macos_min` under the two macOS keys. Corepack has the same file under every key, and there is no `tag`.
+- **Unpacking:** `download_under` calls `tar -xzf`. Node's files for macOS and Linux are `.tar.xz`, so it must be `-xf`.
+- **Bun's file is a `.zip` on Linux too,** and GNU tar reads none. Arch always has `bsdtar`, since pacman needs its package, and Ubuntu's desktop has `unzip` but no `bsdtar`. *Recommended: use whichever is there, and name the package to install when neither is.* That needs no new crate.
 
 ## Milestones
 
