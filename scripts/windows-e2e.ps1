@@ -308,6 +308,10 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     Want 'node' "v$n24" (Run 'node.exe' -v)
     $npm = Run 'npm.exe' -v
     Want 'npm.cmd, as programs start it' $npm (Run 'npm.cmd' -v)
+    # A folder that the user names wins over Devid's, and GitHub's runner names one too.
+    $env:npm_config_prefix = Join-Path $work 'prefix'
+    Want 'npm''s folder for global packages, where the user names one' $env:npm_config_prefix (Run 'npm.exe' prefix -g)
+    Remove-Item Env:npm_config_prefix
     Want 'npm''s folder for global packages' (Join-Path $env:DEVID_HOME 'node\global\24') (Run 'npm.exe' prefix -g)
     Want 'yarn through Corepack' '1.22.22' (Run 'yarn.exe' --version)
     Run 'npm.exe' install -g --no-fund --no-audit cowsay@1.6.0 | Write-Host
