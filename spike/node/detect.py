@@ -78,7 +78,7 @@ def describe(name, file):
         who = owner(node.resolve())  # Homebrew's npm lives outside its Cellar: it is its neighbour's
     if real.stem in ("volta-shim", "volta") or (who == "Volta" and "image" not in real.parts):
         return who, "a shim that may download"
-    if WINDOWS and real.parent.name == ".nodejs" and who == "nvm":
+    if WINDOWS and file.parent.name == ".nodejs" and who == "nvm":  # a link: its target has another name
         return who, "nvm 2's launcher"
     if name in ("node", "bun"):
         m = VERSION.search(str(real.parent))
