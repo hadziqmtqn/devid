@@ -32,6 +32,7 @@ def version_folders():
     sub = "" if WINDOWS else "bin"
     for home in {env("NVM_HOME") if WINDOWS else env("NVM_DIR") or HOME / ".nvm"} - {None}:
         yield from (d / sub for d in home.glob("v*" if WINDOWS else "versions/node/v*"))
+        yield from (f.parent for f in home.glob("installs/**/node.exe"))  # nvm for Windows 2
     for home in {env("FNM_DIR"), HOME / ".local/share/fnm", HOME / "Library/Application Support/fnm", env("APPDATA", "fnm"), env("LOCALAPPDATA", "fnm")} - {None}:
         yield from (d / "installation" / sub for d in home.glob("node-versions/v*"))
     for home in {env("VOLTA_HOME") or (env("LOCALAPPDATA", "Volta") if WINDOWS else HOME / ".volta")} - {None}:
@@ -77,6 +78,8 @@ def describe(name, file):
         who = owner(node.resolve())  # Homebrew's npm lives outside its Cellar: it is its neighbour's
     if real.stem in ("volta-shim", "volta") or (who == "Volta" and "image" not in real.parts):
         return who, "a shim that may download"
+    if WINDOWS and real.parent.name == ".nodejs" and who == "nvm":
+        return who, "nvm 2's launcher"
     if name in ("node", "bun"):
         m = VERSION.search(str(real.parent))
         header = real.parent.parent / "include/node/node_version.h"

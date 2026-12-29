@@ -157,6 +157,13 @@ def managers():
     print(f"Node.js's own installer: in the computer's PATH {has}, in the user's {[p for p in user.split(';') if p and (pathlib.Path(p) / 'node.exe').is_file()]}")
     print(f"  a new terminal with Devid's folder first in the user's PATH: node {last('node -v', path=f'{machine};{BIN};{user}')}, from {(cmd('where node', path=f'{machine};{BIN};{user}')[1].splitlines() or ['nowhere'])[0]}")
 
+    def detect(path, **env):
+        said = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "detect.py")], env={**ENV, **env, "PATH": path}, capture_output=True, text=True, encoding="utf-8")
+        print(said.stdout + said.stderr[-1500:], flush=True)
+
+    print("Detection before anything is installed:")
+    detect(f"{machine};{user}")
+
     fnm = WORK / "fnm"
     with zipfile.ZipFile(get("https://github.com/Schniz/fnm/releases/latest/download/fnm-windows.zip", WORK / "fnm.zip")) as z:
         z.extractall(fnm)
@@ -226,9 +233,7 @@ def managers():
             found += [*new[0], *new[1]]
 
     print("Detection:")
-    env = {**ENV, **real, **with_nvm, "PATH": ";".join([machine, *found])}
-    said = subprocess.run([sys.executable, "-X", "utf8", "-I", str(HERE / "detect.py")], env=env, capture_output=True, text=True, encoding="utf-8")
-    print(said.stdout + said.stderr[-1500:])
+    detect(";".join([machine, *found]), **real, **with_nvm)
 
 
 def size(d):
