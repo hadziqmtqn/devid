@@ -1717,4 +1717,9 @@ See ARCHITECTURE, "PHP runtime".
   - **All or nothing:** the manifest changes only when every program passed on every system. One that does not pass holds the others back until a pull request pins it at its last good version.
   - **Two things wait for a person:** a version that goes down, and a file that changed under the same URL.
   - **Node's checksums** count only when one of Node's releasers signed them.
+- **N3 (2026-12-29):** the daemon and the CLI are built as decided (`phase-21.md`, "N3 results"). Added while building:
+  - **Global packages' commands** are links in `~/.devid/bin` while Devid's Node is the default.
+  - **A project made on another Node than the default** keeps that series as its site's setting.
+  - **Removing the default** gives it back to the user's own copy, or else to Devid's newest remaining series.
+  - **Corepack** never writes a `packageManager` into the user's `package.json`.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.
