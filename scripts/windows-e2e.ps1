@@ -12,9 +12,10 @@
 # come from Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches all three
 # servers, also PostgreSQL, which runs with a restricted token since it refuses an administrator's
 # (the runner's daemon is one), `devid new laravel` makes a project with Composer, and
-# `devid new wordpress` one with WP-CLI on MariaDB. Last, sign-out: the messages Windows sends then
-# reach the daemon's hidden window, which answers only once everything, the databases included, has
-# stopped.
+# `devid new wordpress` one with WP-CLI on MariaDB. Devid's own Node.js, Bun and pnpm (D-072) come from
+# their makers next to the runner's Node.js, which stays the default until a switch. Last, sign-out:
+# the messages Windows sends then reach the daemon's hidden window, which answers only once
+# everything, the databases included, has stopped.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -274,6 +275,65 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     $port = ((Status).databases | Where-Object engine -eq 'mariadb').port
     if ((Get-Content (Join-Path $wordpress 'wp-config.php') -Raw) -notmatch "127\.0\.0\.1:$port") { Fail "wp-config.php does not name MariaDB's port $port" }
     Write-Host 'ok: devid new downloaded WP-CLI and made a WordPress site on MariaDB'
+
+    Step 'Node.js, Bun and pnpm from their makers, next to the runner''s Node.js'
+    # The commands are links to an installed devid, which this test home has no setup for.
+    $bin = Join-Path $env:DEVID_HOME 'bin'
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    Copy-Item $Devid (Join-Path $bin 'devid.exe')
+    function NodeList { (& $Devid node list --json) -join "`n" | ConvertFrom-Json }
+    function Installed([string]$name) { ((NodeList).installed | Where-Object { $_.series -eq $name -or $_.tool -eq $name }).version }
+    # One of Devid's commands, run in a folder outside every project.
+    $outside = Join-Path $work 'outside'
+    New-Item -ItemType Directory -Force $outside | Out-Null
+    function Run([string]$name) {
+        Push-Location $outside
+        try { $out = (& (Join-Path $bin $name) @args) -join "`n" } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { Fail "$name $($args -join ' ') exited $LASTEXITCODE`: $out" }
+        $out.Trim()
+    }
+    function Want([string]$what, [string]$expected, [string]$got) {
+        if ($got -ne $expected) { Fail "$what`: expected '$expected', got '$got'" }
+        Write-Host "ok: $what`: $got"
+    }
+    $own = (NodeList).own | Where-Object { $_.tool -eq 'node' -and $_.on_path }
+    if (-not $own) { Fail "the runner's own Node.js was not found: $((& $Devid node) -join "`n")" }
+    Devid node | Write-Host
+    Devid node install 24 --yes | Write-Host
+    Want 'whose Node.js is the default' 'own' (NodeList).default
+    if (Test-Path (Join-Path $bin 'node.exe')) { Fail 'node.exe is linked though the runner''s own is the default' }
+    $n24 = Installed '24'
+    Want 'node24' "v$n24" (Run 'node24.exe' -v)
+    Devid node use 24 --yes | Write-Host
+    Want 'node' "v$n24" (Run 'node.exe' -v)
+    $npm = Run 'npm.exe' -v
+    Want 'npm.cmd, as programs start it' $npm (Run 'npm.cmd' -v)
+    Want 'npm''s folder for global packages' (Join-Path $env:DEVID_HOME 'node\global\24') (Run 'npm.exe' prefix -g)
+    Want 'yarn through Corepack' '1.22.22' (Run 'yarn.exe' --version)
+    Run 'npm.exe' install -g --no-fund --no-audit cowsay@1.6.0 | Write-Host
+    if ((Run 'cowsay.exe' 'devid says "hi" & more') -notmatch 'devid says "hi" & more') { Fail 'cowsay''s arguments' }
+    Run 'npm.exe' uninstall -g cowsay | Write-Host
+    if (Test-Path (Join-Path $bin 'cowsay.exe')) { Fail 'cowsay is still a command' }
+    Write-Host 'ok: a global package''s command came, took its arguments whole, and went'
+    foreach ($tool in 'bun', 'pnpm') {
+        Devid $tool install --yes | Write-Host
+        Devid $tool use devid --yes | Write-Host
+        Want $tool (Installed $tool) (Run "$tool.exe" --version)
+    }
+    # Windows does not replace a running program: the update sets its files aside.
+    $running = Start-Process -FilePath (Join-Path $bin 'node24.exe') -PassThru -NoNewWindow -ArgumentList '-e', '"setInterval(()=>{},1000)"'
+    WaitFor 'a running node24' { (Get-Process node -ErrorAction SilentlyContinue).Path -like "$env:DEVID_HOME*" }
+    Set-Content (Join-Path $env:DEVID_HOME 'node\24\.devid-version') '24.0.0'
+    Devid update | Write-Host
+    Want 'node after an update while it runs' "v$n24" (Run 'node.exe' -v)
+    if ($running.HasExited) { Fail 'the update ended a running node24' }
+    if (((& $Devid node remove 24 2>&1) -join "`n") -notmatch 'runs now') { Fail 'node 24 was removed while it runs' }
+    Stop-Process -Id $running.Id
+    WaitFor 'node24 to end' { -not ((Get-Process node -ErrorAction SilentlyContinue).Path -like "$env:DEVID_HOME*") }
+    Devid node remove 24 | Write-Host
+    foreach ($tool in 'bun', 'pnpm') { Devid $tool remove | Write-Host }
+    Want 'what is left in bin' 'devid.exe' ((Get-ChildItem $bin | Where-Object Name -notlike '*.old*').Name -join ' ')
+    Want 'whose Node.js is the default again' 'own' (NodeList).default
 
     Step 'the elevated step: the NRPT rule, the CA and the shutdown service'
     Devid helper install | Write-Host

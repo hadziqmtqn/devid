@@ -13,6 +13,8 @@
 #                                           desktop app (Phase 19 X3): the VM has no WebKitGTK
 #   scripts/arch-vm.sh db-e2e <path to devid>
 #                                           run scripts/db-e2e.sh there (Phase 14 D5, D-061)
+#   scripts/arch-vm.sh node-e2e <path to devid>
+#                                           run scripts/node-e2e.sh there (Phase 21 N3, D-072)
 #   scripts/arch-vm.sh ssh <command>        run a command in the VM as arch
 #   scripts/arch-vm.sh copy <local> <remote>
 set -euo pipefail
@@ -71,7 +73,7 @@ printf '[Journal]\nForwardToConsole=yes\n' >/etc/systemd/journald.conf.d/arch-vm
 EOF
 }
 
-case "${1:?usage: arch-vm.sh boot|e2e|app-e2e|db-e2e|ssh|copy}" in
+case "${1:?usage: arch-vm.sh boot|e2e|app-e2e|db-e2e|node-e2e|ssh|copy}" in
   boot)
     mkdir -p "$W"
     # The standard runners have /dev/kvm, but only root may use it until a udev rule opens it.
@@ -133,7 +135,13 @@ EOF
     "${SSH[@]}" "command -v python3 >/dev/null || sudo pacman -S --noconfirm --needed python >/dev/null
       chmod +x '$(basename "$devid")' && bash db-e2e.sh './$(basename "$devid")'"
     ;;
+  node-e2e)
+    devid="${2:?usage: arch-vm.sh node-e2e <path to devid>}"
+    scp -q -P "$PORT" "${SSH_OPTS[@]}" "$devid" "$HERE/node-e2e.sh" arch@127.0.0.1:
+    "${SSH[@]}" "command -v python3 >/dev/null || sudo pacman -S --noconfirm --needed python >/dev/null
+      chmod +x '$(basename "$devid")' && bash node-e2e.sh './$(basename "$devid")'"
+    ;;
   ssh) shift; "${SSH[@]}" "$@" ;;
   copy) scp -q -P "$PORT" "${SSH_OPTS[@]}" "$2" "arch@127.0.0.1:$3" ;;
-  *) echo "usage: arch-vm.sh boot|e2e|app-e2e|db-e2e|ssh|copy" >&2; exit 2 ;;
+  *) echo "usage: arch-vm.sh boot|e2e|app-e2e|db-e2e|node-e2e|ssh|copy" >&2; exit 2 ;;
 esac

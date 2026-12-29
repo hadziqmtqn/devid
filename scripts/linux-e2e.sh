@@ -124,6 +124,10 @@ dom="$("$CHROME" --headless=new --disable-gpu --user-data-dir="$T/chrome-sub" --
 echo "$(basename "$CHROME"): $(tr -d '\n' <<<"$dom" | cut -c1-200)"
 grep -q 'e2e 8\.' <<<"$dom" || fail "headless $(basename "$CHROME") did not load https://acme.$SITE.test/ (a certificate error?)"
 
+step "Devid's Node.js (D-072), which uninstall must take along"
+"$D" node install 24 --yes
+"$HOME/.devid/bin/node24" -p '"node24: " + process.version'
+
 step "devid doctor"
 # A new terminal would have ~/.devid/bin on PATH; this shell started before setup.
 PATH="$HOME/.devid/bin:$PATH" "$D" doctor
