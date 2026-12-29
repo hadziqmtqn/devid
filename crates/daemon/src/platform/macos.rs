@@ -27,9 +27,10 @@ pub const CLOUDFLARED_DIRS: &[&str] = &["/usr/local/bin", "/opt/homebrew/bin"];
 /// What runs PHP, and what brings ports 80/443 to the web server, as messages name them.
 pub const FPM: &str = "php-fpm";
 pub const REDIRECT: Option<&str> = Some("pf");
-/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+/// Where Devid finds the user's Node.js, as messages say it.
 pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
-pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
+/// Why a terminal runs another Node.js than Devid's, though Devid's is the default, and the fix.
+pub const NODE_ORDER: &str = "its folder comes before Devid's on PATH: move Devid's line in the shell's startup file below your version manager's (in fish the manager always comes first)";
 /// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
 pub const OTHER_PHP: &str = " (Devid's bin must come before Homebrew)";
 /// Why ports 80/443 can stop reaching the web server, and the fix (D-047).
@@ -341,6 +342,30 @@ pub fn os_checks(_paths: &Paths) -> Vec<Check> {
         "Valet is stopped".into(),
         "Valet still runs (its dnsmasq); once Devid works, stop it with `valet stop`".into(),
     )]
+}
+
+/// The macOS version ("13.5"), which says which of Node.js's and Bun's builds run here (D-072).
+pub fn os_version() -> Option<String> {
+    let out = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// What Node.js `series` needs that this system may lack (D-072): nothing here.
+pub fn node_needs(_series: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Who put `file` there, by the system's own records: Node.js's installer leaves a receipt.
+pub fn package_owner(file: &Path) -> Option<&'static str> {
+    let out = Command::new("/usr/sbin/pkgutil").arg("--file-info").arg(file).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).contains("org.nodejs").then_some("Node.js's installer")
+}
+
+/// Unpacks a zip archive into `dir`: macOS's tar is bsdtar, which reads zip too.
+pub fn unzip_command(archive: &Path, dir: &Path) -> Result<Command, String> {
+    let mut cmd = Command::new("/usr/bin/tar");
+    cmd.arg("-xf").arg(archive).arg("-C").arg(dir);
+    Ok(cmd)
 }
 
 /// Opens a Terminal window in `dir`.

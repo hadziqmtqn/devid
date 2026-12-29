@@ -5,7 +5,7 @@ use crate::{
     commands::{self, Commands},
     config::{App, AppCommand, Config},
     db::{self, Engine},
-    dns, helper, install, logs, mail, newproject, nginx,
+    dns, helper, install, logs, mail, newproject, nginx, node,
     ondemand::{self, OnDemand},
     paths::Paths,
     php, phpext, ports,
@@ -28,6 +28,8 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+
+mod nodes;
 
 struct State {
     /// "listening on …" or the bind error, shown by `devid status`.
@@ -64,6 +66,8 @@ struct State {
     mail_download: Mutex<Option<(PathBuf, u64)>>,
     /// D-061: the database archive being downloaded (engine, archive, size), for progress.
     db_download: Mutex<Option<(String, PathBuf, u64)>>,
+    /// D-072: the same for Node.js, Bun, pnpm or Corepack.
+    node_download: Mutex<Option<(String, PathBuf, u64)>>,
     /// D-063: the running (or the last) `devid new`, for `NewProjectProgress`; one at a time.
     new_job: Mutex<Option<newproject::Job>>,
 }
@@ -574,6 +578,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
         redirect_check: Mutex::new(None),
         mail_download: Mutex::new(None),
         db_download: Mutex::new(None),
+        node_download: Mutex::new(None),
     });
     // D-036: commands a crashed daemon left running are stopped. Found before any request can
     // start a new one; stopped in the background, as that may take 10 s.
@@ -782,6 +787,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                     .collect::<Vec<_>>(),
                 "mail": mail_status(state, &config),
                 "databases": db_status(state, &config),
+                "node": nodes::status(state, &config),
             }))
         }
         Request::Stop => {
@@ -1210,9 +1216,28 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             remember_updates(state, &reply, None);
             Ok(reply)
         }
+        Request::NodeList => {
+            let config = state.config.lock().unwrap().clone();
+            let mut report = node::report(&state.paths, &config, &node::Look::terminal(&state.paths));
+            report["ok"] = json!(true);
+            Ok(report)
+        }
+        Request::NodePlan { tool, series, range } => nodes::plan(state, &tool, series.as_deref(), range.as_deref()),
+        Request::NodeInstall { tool, series } => {
+            let series = match (tool.as_str(), series) {
+                ("node", None) => nodes::plan(state, "node", None, None)?["series"].as_str().map(String::from),
+                (_, series) => series,
+            };
+            nodes::install(state, &tool, &series.unwrap_or_default())
+        }
+        Request::NodeUse { tool, to, yes } => nodes::use_default(state, &tool, &to, yes),
+        Request::NodeSite { series, site, cwd } => nodes::use_for_site(state, series.as_deref(), site, &cwd),
+        Request::NodeRemove { tool, series, yes } => {
+            nodes::remove(state, &tool, series.as_deref().unwrap_or_default(), yes)
+        }
         Request::NewTemplates => {
             let paths = &state.paths;
-            let (env, _) = state.commands.env_for(&crate::paths::user_home());
+            let (env, _) = state.commands.env_for(None, &crate::paths::user_home());
             let runner = newproject::Runner::new(paths, "", env, paths.log_dir().join("new.log"));
             let node = runner.node(&crate::paths::user_home()).ok();
             Ok(json!({
@@ -1343,6 +1368,8 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                         "share": share_state(state, &s.name),
                         "on_demand": on_demand_state(state, &s),
                         "vite": sites::vite_tls(&s),
+                        // D-072: the site's own Node.js series; `NodeList` says what each site gets.
+                        "node": config.node.sites.get(&s.name),
                     })
                 })
                 .collect();
@@ -2346,6 +2373,8 @@ struct JobHost<'a> {
     state: &'a State,
     /// The account the job made, so a failure can say it is there.
     account: Mutex<Option<(Engine, String)>>,
+    /// The environment the job's tools get.
+    env: commands::Env,
 }
 
 impl newproject::Host for JobHost<'_> {
@@ -2377,6 +2406,16 @@ impl newproject::Host for JobHost<'_> {
     fn step(&self, label: &str) {
         if let Some(job) = self.state.new_job.lock().unwrap().as_mut() {
             job.start(label);
+        }
+    }
+
+    fn node_for(&self, range: &str) -> Option<node::Picked> {
+        nodes::fitting(self.state, &self.env, range)
+    }
+
+    fn needs_node(&self, range: &str, found: Option<String>) {
+        if let Some(job) = self.state.new_job.lock().unwrap().as_mut() {
+            job.needs_node = Some(json!({"range": range, "found": found}));
         }
     }
 }
@@ -2473,12 +2512,12 @@ fn new_project(
         fs::write(&log, "").map_err(|e| format!("{}: {e}", log.display()))?;
         *job = Some(newproject::Job::new(&options, log.clone()));
     }
-    let (env, warning) = state.commands.env_for(&parent);
+    let (env, warnings) = state.commands.env_for(None, &parent);
+    let host = JobHost { state, account: Mutex::new(None), env: env.clone() };
     let runner = newproject::Runner::new(&state.paths, &version, env, log.clone());
-    if let Some(warning) = warning {
-        runner.note(&warning);
+    for warning in &warnings {
+        runner.note(warning);
     }
-    let host = JobHost { state, account: Mutex::new(None) };
     let made = newproject::run(&options, &runner, &host).and_then(|made| {
         state.mutate(|c, _| {
             if !parked {
@@ -2499,6 +2538,10 @@ fn new_project(
                 app.preset = Some(node.preset.to_string());
                 app.upstream = Some(port);
                 app.on_demand = Some("dev".into());
+            }
+            // D-072: made on a Node.js that is not the default, which its commands need too.
+            if let Some(series) = &made.node {
+                c.node.sites.insert(name.to_string(), series.clone());
             }
             Ok(json!({}))
         })?;
@@ -2655,7 +2698,8 @@ fn terminal_status(paths: &Paths) -> Value {
         "on": files.iter().all(|f| f["has_line"] == true),
         "files": files,
         "bin": install::bin_dir(paths).display().to_string(),
-        "commands": install::commands().into_iter().chain(install::linked_clients(paths)).collect::<Vec<_>>(),
+        "commands": install::commands().into_iter().chain(install::linked_clients(paths)).map(String::from)
+            .chain(install::linked_node(paths)).collect::<Vec<_>>(),
     })
 }
 
@@ -2717,9 +2761,23 @@ fn find_updates(state: &State, check: bool) -> Result<Value, String> {
         },
         false => None,
     };
+    // D-072: and Node.js's list only once Devid installed a Node.js, Bun or pnpm.
+    let node_manifest = match node::any_installed(&state.paths) {
+        true => match releases::fetch_node_manifest(&state.paths) {
+            Ok(m) => {
+                nodes::plan_updates(state, &m, &mut plan, &mut unknown);
+                Some(m)
+            }
+            Err(e) => {
+                unknown.push(format!("Node.js (Devid's list of versions: {e})"));
+                None
+            }
+        },
+        false => None,
+    };
     let changes: Vec<Value> = plan.iter().map(|p| p.change.clone()).collect();
     if !check && !plan.is_empty() {
-        apply_updates(state, &manifest, db_manifest.as_ref(), plan)?;
+        apply_updates(state, &manifest, db_manifest.as_ref(), node_manifest.as_ref(), plan)?;
     }
     Ok(json!({"ok": true, "changes": changes, "unknown": unknown, "applied": !check, "release": manifest["tag"],
               "db_release": db_manifest.as_ref().map(|m| m["tag"].clone())}))
@@ -2744,6 +2802,8 @@ enum Install {
     /// A database series' newer build (D-061); its data stays.
     Db(Engine, String),
     Mongosh,
+    /// A Node.js series, Bun, pnpm or Corepack (D-072).
+    Node(node::Tool),
 }
 
 /// What is newer in the release, in the order `update` installs it: each PHP version, then its
@@ -2864,6 +2924,7 @@ fn apply_updates(
     state: &State,
     manifest: &Value,
     db_manifest: Option<&Value>,
+    node_manifest: Option<&Value>,
     plan: Vec<Planned>,
 ) -> Result<(), String> {
     *state.update_job.lock().unwrap() = Some(UpdateJob {
@@ -2913,6 +2974,10 @@ fn apply_updates(
             Install::Mongosh => match db_manifest {
                 Some(m) => install_mongosh(state, m, &installing),
                 None => Err("Devid's database release could not be read".into()),
+            },
+            Install::Node(tool) => match node_manifest {
+                Some(m) => nodes::update(state, tool, m, &installing),
+                None => Err("Devid's list of Node.js versions could not be read".into()),
             },
         };
         if result.is_ok()

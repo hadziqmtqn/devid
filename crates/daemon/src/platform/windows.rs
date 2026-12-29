@@ -44,9 +44,11 @@ pub const CLOUDFLARED_DIRS: &[&str] = &[r"C:\Program Files\cloudflared", r"C:\Pr
 /// server listens on ports 80 and 443 itself.
 pub const FPM: &str = "php-cgi";
 pub const REDIRECT: Option<&str> = None;
-/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+/// Where Devid finds the user's Node.js, as messages say it.
 pub const NODE_FROM: &str = "node on your PATH";
-pub const NODE_NEWER: &str = "https://nodejs.org has a newer one";
+/// Why a terminal runs another Node.js than Devid's, though Devid's is the default, and the fix.
+pub const NODE_ORDER: &str =
+    "Windows puts the system's Path before yours, so take the other Node.js's folder out of it";
 /// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
 pub const OTHER_PHP: &str = "; Windows puts the system's Path before yours, so take another PHP's folder out of it";
 /// Shown when the web server, set to ports 80 and 443, does not answer on them. There is no
@@ -917,6 +919,29 @@ pub fn browser_trust(_ca: &Path) -> Option<Result<String, String>> {
 
 pub fn browser_untrust() -> Option<Result<String, String>> {
     None
+}
+
+/// Only macOS sets a floor for Node.js's and Bun's builds (D-072).
+pub fn os_version() -> Option<String> {
+    None
+}
+
+/// What Node.js `series` needs that this system may lack (D-072): nothing here.
+pub fn node_needs(_series: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// Windows has no quick record of which installer owns a file; its folder says it
+/// (`node::owner`).
+pub fn package_owner(_file: &Path) -> Option<&'static str> {
+    None
+}
+
+/// Unpacks a zip archive into `dir`: Windows' own tar.exe is bsdtar, which reads zip too.
+pub fn unzip_command(archive: &Path, dir: &Path) -> Result<Command, String> {
+    let mut cmd = Command::new(crate::sys::tar());
+    cmd.arg("-xf").arg(archive).arg("-C").arg(dir);
+    Ok(cmd)
 }
 
 /// The NRPT rules in effect, Devid's DNS on 53, and whatever else holds the web server's or the

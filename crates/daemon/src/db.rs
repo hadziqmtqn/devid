@@ -298,7 +298,7 @@ pub fn mongosh_version(paths: &Paths) -> Option<String> {
     fs::read_to_string(file).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-fn put_in_place(from: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn put_in_place(from: &Path, target: &Path) -> io::Result<()> {
     fs::create_dir_all(target.parent().expect("db folder has a parent"))?;
     let old = PathBuf::from(format!("{}.old", target.display()));
     let _ = fs::remove_dir_all(&old);

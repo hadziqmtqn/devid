@@ -14,6 +14,7 @@ pub mod logs;
 pub mod mail;
 pub mod newproject;
 pub mod nginx;
+pub mod node;
 pub mod ondemand;
 pub mod paths;
 pub mod php;

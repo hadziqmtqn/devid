@@ -41,9 +41,10 @@ pub const COPY_COMMANDS: &[&[&str]] =
 /// What runs PHP, and what brings ports 80/443 to the web server, as messages name them.
 pub const FPM: &str = "php-fpm";
 pub const REDIRECT: Option<&str> = Some("nftables");
-/// Where Devid finds the user's Node.js, and how to get a newer one, as messages say it.
+/// Where Devid finds the user's Node.js, as messages say it.
 pub const NODE_FROM: &str = "nvm's default, or node on your login shell's PATH";
-pub const NODE_NEWER: &str = "`nvm install --lts` gets a newer one";
+/// Why a terminal runs another Node.js than Devid's, though Devid's is the default, and the fix.
+pub const NODE_ORDER: &str = "its folder comes before Devid's on PATH: move Devid's line in the shell's startup file below your version manager's (in fish the manager always comes first)";
 /// What doctor's advice for `php` on PATH adds: where another PHP comes first, and what to do.
 pub const OTHER_PHP: &str = " (Devid's bin must come before any other folder with a php, such as /usr/bin)";
 pub const REDIRECT_FIX: &str =
@@ -589,6 +590,65 @@ fn nss_has(certutil: &Path, db: &Path, ca: &str) -> bool {
 /// DejaVu Sans where Debian and Arch keep it (devid-binaries' type-linux.xml lists both layouts).
 const DEJAVU: [&str; 2] = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"];
 
+/// Only macOS sets a floor for Node.js's and Bun's builds (D-072).
+pub fn os_version() -> Option<String> {
+    None
+}
+
+/// What Node.js `series` needs that this system may lack (D-072). From 26 on it does not start
+/// without libatomic, which Ubuntu's desktop has and a plain Ubuntu or Arch does not (Phase 21 N1).
+/// A system whose libraries cannot be listed gets the benefit of the doubt: a build that does not
+/// start is never put in place.
+pub fn node_needs(series: &str) -> Result<(), String> {
+    if series.parse::<u32>().is_ok_and(|s| s < 26) {
+        return Ok(());
+    }
+    let listed = ["/sbin/ldconfig", "/usr/bin/ldconfig"]
+        .iter()
+        .find_map(|p| Command::new(p).arg("-p").output().ok())
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    libatomic(series, listed.as_deref(), pacman())
+}
+
+fn libatomic(series: &str, listed: Option<&str>, pacman: bool) -> Result<(), String> {
+    match listed {
+        Some(libraries) if !libraries.contains("libatomic.so.1") => Err(format!(
+            "Node.js {series} needs the library libatomic.so.1: install it with {}, then try again",
+            install_hint(pacman, "libatomic1", "libatomic")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Who put `file` there, by the package manager's records.
+pub fn package_owner(file: &Path) -> Option<&'static str> {
+    let owns = |program: &str, flag: &str| {
+        Command::new(program).arg(flag).arg(file).output().is_ok_and(|out| out.status.success())
+    };
+    (owns("dpkg", "-S") || owns("pacman", "-Qo")).then_some("your distribution")
+}
+
+/// Unpacks a zip archive (Bun's, D-072) into `dir`. GNU tar cannot: Arch has bsdtar, which pacman
+/// brings along, and Ubuntu's desktop has unzip.
+pub fn unzip_command(archive: &Path, dir: &Path) -> Result<Command, String> {
+    unzip_with(|p| Path::new(p).exists(), archive, dir)
+}
+
+fn unzip_with(exists: impl Fn(&str) -> bool, archive: &Path, dir: &Path) -> Result<Command, String> {
+    if exists("/usr/bin/bsdtar") {
+        let mut cmd = Command::new("/usr/bin/bsdtar");
+        cmd.arg("-xf").arg(archive).arg("-C").arg(dir);
+        return Ok(cmd);
+    }
+    if exists("/usr/bin/unzip") {
+        let mut cmd = Command::new("/usr/bin/unzip");
+        cmd.arg("-q").arg(archive).arg("-d").arg(dir);
+        return Ok(cmd);
+    }
+    Err(format!("no program to unpack a zip file: install {}", install_hint(exists(PACMAN), "unzip", "unzip")))
+}
+
 /// Checks only Linux needs: the browsers' trust (Chrome's database, and each Firefox profile), and
 /// imagick's fonts (devid-binaries' type-linux.xml).
 pub fn os_checks(paths: &Paths) -> Vec<Check> {
@@ -966,6 +1026,31 @@ mod tests {
         assert!(err.contains("does not run here") && err.contains("NetworkManager"), "{err}");
         assert!(no_certutil(true).contains("`sudo pacman -S --needed nss`"));
         assert!(no_certutil(false).contains("`sudo apt install libnss3-tools`"));
+    }
+
+    /// D-072: what a plain Ubuntu or Arch lacks for Node.js 26 and Bun is named before a download.
+    #[test]
+    fn what_node_and_bun_need_is_named() {
+        let with = "\tlibatomic.so.1 (libc6,x86-64) => /lib/x86_64-linux-gnu/libatomic.so.1\n";
+        assert_eq!(libatomic("26", Some(with), false), Ok(()));
+        assert_eq!(libatomic("26", None, false), Ok(()), "the libraries cannot be listed");
+        let missing = |pacman| libatomic("26", Some("\tlibc.so.6 => /lib/libc.so.6\n"), pacman).unwrap_err();
+        assert!(missing(false).contains("`sudo apt install libatomic1`"), "{}", missing(false));
+        assert!(missing(true).contains("`sudo pacman -S --needed libatomic`"), "{}", missing(true));
+        assert_eq!(node_needs("24"), Ok(()));
+
+        let tool = |there: &'static str| {
+            unzip_with(move |p| p == there, Path::new("/a.zip"), Path::new("/d")).map(|c| {
+                std::iter::once(c.get_program())
+                    .chain(c.get_args())
+                    .map(|w| w.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        assert_eq!(tool("/usr/bin/bsdtar").unwrap(), "/usr/bin/bsdtar -xf /a.zip -C /d");
+        assert_eq!(tool("/usr/bin/unzip").unwrap(), "/usr/bin/unzip -q /a.zip -d /d");
+        assert!(tool("").unwrap_err().contains("`sudo apt install unzip`"));
     }
 
     #[test]
