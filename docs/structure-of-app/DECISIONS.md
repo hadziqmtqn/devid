@@ -1723,4 +1723,11 @@ See ARCHITECTURE, "PHP runtime".
   - **Removing the default** gives it back to the user's own copy, or else to Devid's newest remaining series.
   - **Corepack** never writes a `packageManager` into the user's `package.json`.
   - **The user's own folder for global packages** (npm's `prefix`) wins over Devid's.
+- **N4 (2026-12-29):** `devid new --pm`, `node_versions` in `devid mcp`, the TUI's Node.js page and the app's are built, the app's after the boards the owner approved the same day; the owner's try of it is left (`phase-21.md`, "N4 results"). Decided while building:
+  - **Devid's Yarn can be installed on its own,** as Corepack, and runs on the user's own Node.
+  - **`--pm` chooses who installs the packages and runs the dev server.** The frameworks' create tools still run through npm.
+  - **With pnpm, Devid approves the build scripts** of a new project's packages when pnpm stops for them, and says so. npm runs them without asking.
+  - **Removing one of Devid's series** clears the setting of the sites set to it, unless the user has that series too.
+  - **The app installs what a new project lacks** (Node.js, the package manager) as part of Create, after naming it with its size. The CLI and the TUI ask.
+  - **Without a Node.js of Devid's,** a site whose `.nvmrc` asks for a version nvm does not have runs on nvm's default. Before, it got no Node.js at all.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.
