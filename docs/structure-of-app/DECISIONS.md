@@ -23,7 +23,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-013 | 2026-11-02 | accepted (Windows "not planned" superseded by D-019) | v1 is macOS only; OS-specific code isolated in a `platform` module |
 | D-014 | 2026-11-02 | accepted | Install with `install.sh` plus `devid setup`/`doctor`/`uninstall`; no Node |
 | D-015 | 2026-11-02 | accepted | nginx is the default web server; Caddy and Apache stay selectable |
-| D-016 | 2026-11-02 | accepted ("the code stays private" superseded by D-043) | Binaries are built and released from a separate public repo, `devid-binaries`; the code stays private |
+| D-016 | 2026-11-02 | accepted ("the code stays private" superseded by D-043; amended by D-072 for Node.js, Bun and pnpm) | Binaries are built and released from a separate public repo, `devid-binaries`; the code stays private |
 | D-017 | 2026-11-02 | accepted | TUI colors: semantic, from the terminal's own 16-color palette; not the prototype's exact colors |
 | D-018 | 2026-11-03 | proposed | Local HTTPS and the system pieces on other operating systems |
 | D-019 | 2026-11-03 | accepted (direction, not scheduled; desktop app technology and timing set by D-023) | After v1: a desktop app and support for every OS (macOS arm64, Linux, Windows) |
@@ -42,10 +42,10 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-032 | 2026-11-06 | accepted ("stays private" superseded by D-043; the downloads part stands) | The `devid` source stays private; downloads, the desktop app included, come from `devid-binaries`, whose README and release notes carry D-010's notice |
 | D-033 | 2026-11-06 | accepted (the guide's home moved by D-034) | The user guide is public, in `devid-binaries` |
 | D-034 | 2026-11-06 | accepted | A website, `devid-site`, with the landing page and the docs |
-| D-035 | 2026-11-08 | accepted (Phase 8) | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
+| D-035 | 2026-11-08 | accepted (Phase 8); amended by D-072 | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
-| D-072 | 2026-12-28 | accepted 2026-12-28 (Phase 21; follows D-060; amends D-016 and D-035 once it ships) | Devid installs Node.js 22, 24 and 26, Bun and pnpm from their makers, checked against a manifest of ours, and Yarn through Corepack; the user's own Node stays the default where there is one; `devid new ghost` makes a Ghost site on them |
+| D-072 | 2026-12-28 | accepted 2026-12-28 (Phase 21; follows D-060; amends D-016 and D-035); done in 0.28.0 2026-12-30 | Devid installs Node.js 22, 24 and 26, Bun and pnpm from their makers, checked against a manifest of ours, and Yarn through Corepack; the user's own Node stays the default where there is one; `devid new ghost` makes a Ghost site on them |
 | D-071 | 2026-12-26 | accepted 2026-12-26 (Phase 20; extends D-058 and D-061); K1 confirmed it the same day; done in 0.27.0 2026-12-27 | MariaDB as a fourth database engine next to MySQL: the LTS series 11.8 and 12.3, the official Linux and Windows builds mirrored and macOS built from source, since MariaDB publishes no macOS build; its own server, port, data and accounts, off until started |
 | D-070 | 2026-12-23 | accepted 2026-12-23 (builds on D-043) | Devid's three repositories are copied to GitLab by one GitHub Actions workflow in `devid`: every branch and tag, not releases, issues or pull requests; GitHub stays the source |
 | D-069 | 2026-12-20 | accepted 2026-12-20 as a direction (Phase 19; supersedes D-059's "the Linux desktop app comes only on request", continues D-057's "the app on Linux after them"); confirmed by X1 on 2026-12-24, without a tray icon in the first release; done in 0.26.0 2026-12-26 | The desktop app comes to Linux (Ubuntu and the Arch-based distributions, x86_64) after Phase 17, so every system Devid supports has it; the same Tauri app on the distribution's WebKitGTK, opt-in through `devid setup --gui` as on macOS; on Linux a normal window from the application menu, whose closing ends the app but never the daemon, its sites or databases, with a tray icon only as an optional extra; notifications, the folder dialog, the terminal and the file manager get Linux sides; a spike on the owner's VMs settles the details first |
@@ -216,6 +216,7 @@ See ARCHITECTURE, "PHP runtime".
 - **Plan:** `docs/roadmap/phase-5.md`.
 - **Amended by D-038 (2026-11-08):** devid releases are now GitHub's "Latest" in `devid-binaries`, and the PHP/nginx builds are read from `runtime-latest`.
 - **Amended by D-043 (2026-11-13):** the `devid` source is public under the AGPL. The binaries and releases stay in `devid-binaries`.
+- **Amended by D-072 (2026-12-28, released 2026-12-30):** Node.js, Bun, pnpm and Corepack come straight from their makers; `devid-binaries` holds only the manifest they are checked against (`node-latest`).
 
 ## D-017: TUI colors (accepted 2026-11-02)
 
@@ -588,6 +589,7 @@ See ARCHITECTURE, "PHP runtime".
 - **Scope change:** Devid stays a PHP-first app, but it also serves Node and static apps at `.test`. Node itself is the user's own (nvm); Devid ships no Node.
 - **Plan:** `docs/roadmap/phase-8.md`.
 - **Accepted:** by the owner on 2026-11-08, after the Phase 8 prototype on the Devid Redesign canvas.
+- **Amended by D-072 (2026-12-28, released in 0.28.0 on 2026-12-30):** Devid can install Node.js, Bun, pnpm and Yarn itself, and a site can have a Node.js version of its own. The user's own Node stays the default where there is one.
 
 ## D-036: user commands run by the daemon (accepted 2026-11-08, Phase 8)
 
@@ -1740,4 +1742,8 @@ See ARCHITECTURE, "PHP runtime".
   - **Devid gives Ghost its address and port at every start,** as environment variables, so its config needs no edit when the site's name or port changes.
   - **MySQL only at 8.4,** checked before anything is made. No MariaDB or PostgreSQL, and no `--pm`, since Ghost itself installs with pnpm.
   - **The database password** is written into Ghost's config after the install and is never on a command line.
-- **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.
+- **N6 (2026-12-30), after 0.28.0-rc.1:**
+  - **A starting Ghost's visitors wait up to 300 s** instead of 120 s, on the owner's word: its first start took 199 s on a Windows server with 2 processors.
+  - **nginx's `map` and server name hashes have 256-byte buckets.** On Windows the default of 32 bytes refused every Vite-like site with a name of 6 characters or more, in every release since 0.25.0.
+- **Released (2026-12-30):** 0.28.0, release run 52720570308, is GitHub's Latest, and `devid-latest` carries it. rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS before it. The guide went live the same day (`phase-21.md`, "rc.1 results" and "0.28.0 results").
+- **Status:** accepted on 2026-12-28 ("Setuju, lanjut"); N1 to N6 done and released in 0.28.0 on 2026-12-30.

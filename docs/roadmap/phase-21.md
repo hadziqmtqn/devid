@@ -1,8 +1,8 @@
 # Phase 21 Plan: Node.js, Bun, pnpm and Yarn, and Ghost in `devid new`
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
-> Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, was merged the same day (devid#265, "N5 results"). N6, the guide, 0.28.0-rc.1 and the release, is under way: rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS on 2026-12-30 ("N6", "rc.1 results"). 0.28.0 is the first release with it
+> Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs), and in "rc.1 results" and "0.28.0 results" (2026-12-30)
+> Status: done 2026-12-30, released as 0.28.0 on macOS, Linux and Windows at once. Accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, was merged the same day (devid#265, "N5 results"). N6, the guide, the rc and the release, is done: rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS on 2026-12-30, and 0.28.0 followed the same day ("rc.1 results", "0.28.0 results")
 
 ## Why
 
@@ -499,6 +499,27 @@ Found there:
 Both machines are as they were, but for rc.1, which stays on the VPS for the update to 0.28.0, and Ubuntu's own update of `libcurl`.
 
 **Not checked:** the app on the VPS, a standard Windows account, and Smart App Control, which Windows Server does not have. 4 and 5 came after rc.1, so the build for 0.28.0 is to be tried on the VPS before it is released, with `devid new vite` and a long name. The guide's figures for Ghost on Windows (2 to 4 minutes) need the VPS's next to them.
+
+### 0.28.0 results (2026-12-30)
+
+**The dry run's Windows build was tried on the VPS before the release,** as a second Devid with a home and ports of its own beside the installed rc.1, for the two fixes that came after rc.1:
+
+- `devid new vite` with Bun and a name of 32 characters: made in about 80 s with Node.js included, and its page opened. In rc.1 a name of 9 characters failed.
+- A stand-in for a slow Ghost that answers 503 for 200 s: its visitor got the Starting page after 0, 61, 126 and 191 s, and the site itself after 208 s.
+
+**0.28.0 was published** at 09:48 UTC (run 52720570308, main c8757eb). It is GitHub's Latest, `devid-latest` has it, and the 11 files in both match their checksums. For about a minute afterwards GitHub's `releases/latest` still led to 0.27.0, so `devid self-update` said that rc.1 was the newest. The guide (devid-site#32) went live with it.
+
+| | Owner's M1 | Windows Server 2025 VPS |
+|---|---|---|
+| `devid self-update` from rc.1 | 4 s, 0.6 s without an answer from nginx | 22 s, a site answers 24 s after the start |
+| Sites, settings and PATH | same | same |
+| Databases | DBngin's kept their processes, and so did cloudflared | MySQL, PostgreSQL and MongoDB came back |
+| `node` in a terminal | the owner's own, from nvm, as before | none, as before |
+| `devid doctor` | all good | all good; no Defender detection |
+
+**The owner's try:** a copy of the app built from the release branch, with a home of its own, was opened for them on the M1. Their answer was "Lancar, rilis 0.28.0". The copy's records show no Ghost site made by the owner, so N6's own condition rests on that answer.
+
+**Not checked:** `devid self-update` on Linux by hand (the release's own tests do it on Ubuntu), the app on Windows by hand, a standard Windows account, and Smart App Control.
 
 ## Milestones
 
