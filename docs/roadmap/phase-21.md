@@ -533,7 +533,7 @@ Both machines are as they were, but for rc.1, which stays on the VPS for the upd
 | N6 | **Docs and release:** the README, CONTRIBUTING, PROJECT_CONTEXT, the guide in English and Indonesian, an rc and the release | the rc passes on the owner's M1 beside their own Node, on a Linux VM and on the Windows VPS, and the owner has made a Ghost site with it |
 
 - **The release** is planned as 0.28.0, on macOS, Linux and Windows at once. If Ghost holds it up, N1 to N4 can ship first and Ghost follows in 0.29.0.
-- **CLAUDE.md** and D-035 say that Node is the user's own. Both change with the release, CLAUDE.md only with the owner's OK.
+- **CLAUDE.md** and D-035 say that Node is the user's own. Both change with the release, CLAUDE.md only with the owner's OK, which came on 2026-12-30.
 
 ## Questions for the owner
 

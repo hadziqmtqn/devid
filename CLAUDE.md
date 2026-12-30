@@ -17,6 +17,7 @@ The phase table in `PROJECT_CONTEXT.md` says what is done and what is next; each
 - Target machine (D-052): Apple M1, 8 cores, 8 GB RAM, macOS 26. Idle RAM, CPU and battery cost matter in every design choice, and RAM is the tightest. Intel Macs stay supported, so work that is heavy on 2 cores still needs a reason.
 - No Homebrew and no VM dependency at runtime.
 - PHP 8.3, 8.4, 8.5 and 8.6 (see D-009 and D-062), started on demand: static builds with php-fpm (`pm = ondemand`), or on Windows the PHP project's NTS builds with php-cgi in a pool the daemon runs (D-066).
+- Node.js 22, 24 and 26, Bun, pnpm and Yarn can come from Devid too, straight from their makers (D-072). Where the user has a Node.js of their own, it stays the default until they change that: never install a second copy unasked, and never edit nvm's, fnm's or Volta's files.
 - One global web server: nginx by default, Caddy or Apache as alternatives (D-015); Apache on macOS only.
 - What differs per operating system stays behind `crates/daemon/src/platform/`, `crates/daemon/src/sys/` and `crates/gui/src/os/` (D-019), so check a change on the other systems too: paths, separators, wording.
 - Databases: Devid runs its own MySQL, MariaDB, PostgreSQL and MongoDB (D-061, D-071) next to DBngin's, which the owner still uses; never start, stop or touch DBngin's servers.
