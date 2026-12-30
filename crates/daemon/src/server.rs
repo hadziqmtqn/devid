@@ -314,7 +314,7 @@ impl State {
         let reply = change(&mut next, &sites::resolve(&current))?;
         log_moved(sites::spread_ports(&current, &mut next, ports::in_use));
         // D-054: a site that stopped being a proxy site, or lost its on-demand command, is no
-        // longer on demand.
+        // longer on demand. One whose folder is away stays so.
         for site in sites::drop_stale_on_demand(&mut next) {
             eprintln!("devid: {site} is no longer on demand: it is not a proxy site, or its command is gone");
         }
@@ -335,15 +335,15 @@ fn on_demand_sites(config: &Config) -> Vec<Site> {
 }
 
 /// D-054: once a site is on demand, listen for wake-ups; while an on-demand command runs, check
-/// for idle ones. Called when the daemon starts and after anything that can turn either on.
+/// for idle ones. Called when the daemon starts and after anything that can turn either on. A site
+/// whose folder is away counts too: nothing calls this when the folder comes back.
 fn sync_on_demand(state: &Arc<State>) {
     let config = state.config.lock().unwrap().clone();
-    let sites = on_demand_sites(&config);
-    if sites.is_empty() {
+    if !config.apps.values().any(|a| a.on_demand.is_some()) {
         return;
     }
     listen_wake(state);
-    if on_demand_running(state, &sites) {
+    if on_demand_running(state, &on_demand_sites(&config)) {
         watch_idle(state);
     }
 }
