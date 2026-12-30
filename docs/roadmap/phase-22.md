@@ -1,14 +1,14 @@
 # Phase 22 Plan: Valkey, and a simple viewer of what is in it
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
-> Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). Everything was read, and nothing was built or run: what only a running server can answer is listed in C1
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". Nothing is built: C1, the spike, comes first and has not started, and the viewer waits for a board that the owner approves (D-026)
+> Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS and Linux on 2026-12-30, and on Windows except for the five hours of a worker, which are still running ("C1 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
 
 ## Why
 
 - **It is next in line.** On 2026-12-28 the owner asked about Redis, and then for a GUI that ordinary people can follow. Phase 21 left both to a phase of their own.
 - **Laravel uses Redis for three things:** its cache, its queue and its sessions. A new Laravel project keeps all three in its database, and `.env.example` already has the `REDIS_*` lines [L1].
-- **Devid's PHP is ready for it.** phpredis is compiled into every Devid PHP, and its README names Valkey as supported [P1].
+- **Devid's PHP is ready for it.** phpredis is in every Devid PHP, compiled in on macOS and Linux and as a DLL on Windows, and its README names Valkey as supported [P1].
 - **Linux and Windows users have little else.** DBngin is macOS only. Herd Pro's list of services for Windows has only Redis 7.0.0 [H1].
 - **Phase 14 did the hard part.** Downloads, the supervisor, ports, updates and uninstall already work per engine.
 
@@ -69,13 +69,13 @@ Valkey closed the request for native Windows support in 2025, and the pull reque
 
 | Subject | What is known | Devid's setting |
 |---|---|---|
-| RAM, empty | about 3 MB of data structures [V8]. For comparison, Devid's PostgreSQL idles at 11 to 26 MB and MySQL at 175 to 225 MB (D-061). **Not measured on the M1:** C1 does | off until started |
-| RAM, in use | about 85 MB for a million small values [V8] | **at most 128 MB** of data, which can be changed |
+| RAM, empty | **2.9 MB on the M1,** 2 to 8 MB elsewhere (C1). For comparison, Devid's PostgreSQL idles at 11 to 26 MB and MySQL at 175 to 225 MB (D-061) | off until started |
+| RAM, in use | about 150 MB of data for a million small values (C1); Valkey's FAQ says 85 [V8] | **at most 128 MB** of data, which can be changed |
 | When it is full | by default every write then fails [V9] | what has an end date goes first, least recently used first (`volatile-lru`). Waiting jobs have none, so they are never removed |
-| While saving | a second process shares the memory; only what changes meanwhile is copied [V8] | in the worst case up to twice the data, for a moment |
+| While saving | a second process shares the memory; only what changes meanwhile is copied [V8] | in the worst case up to twice the data, for a moment. On Windows always, for about a second at the limit (C1) |
 | Saved to disk | by default after an hour if one thing changed, sooner after many changes [V10] | **within 5 minutes of a change, and at every stop.** An idle server writes nothing |
 | If a save fails | by default the server then refuses every write | writes go on, and `devid doctor` and the app show it |
-| Battery | it wakes at least 10 times a second even when idle (`hz 10`) [V9] | C1 measures it, and `hz 1` against it |
+| Battery | it wakes at least 10 times a second even when idle (`hz 10`) [V9] | **`hz 1`:** once a second (C1) |
 
 - **No start on demand,** for D-061's reason: a relay would have to stand in front of the port.
 - **A power cut** can lose the last 5 minutes. Valkey can log every change instead (AOF), at the cost of steady disk writes. For local development that is not worth it.
@@ -112,12 +112,14 @@ Read in Laravel's source [L1], [L2], [L3]:
   REDIS_PORT=6379
   REDIS_PASSWORD=null
   REDIS_PREFIX=blog:
+  HORIZON_PREFIX=blog:horizon:
   # Remove the # to use Valkey for the cache, the queue or the sessions:
   # CACHE_STORE=redis
   # QUEUE_CONNECTION=redis
   # SESSION_DRIVER=redis
   ```
 
+- **`HORIZON_PREFIX`** is there because Horizon does not use `REDIS_PREFIX` (C1). A project without Horizon ignores it.
 - **The last three stay switched off,** since each changes how the app works: sessions sign everyone out once, and a queue needs its worker running. Devid already offers `php artisan queue:work` as a command. As today, Devid does not edit an existing project's `.env`.
 - **`devid new laravel --valkey`,** and a checkbox in the app: starts Valkey if needed and writes the lines with all three on. Off by default. Laravel only in this phase.
 - **`devid mcp`:** `databases`, `db_start` and `db_env` accept `valkey`; `db_accounts`, `db_create` and `db_user_add` explain that it has none. No new tool reads the contents: sessions are private, and an agent with a terminal has `valkey-cli`.
@@ -152,7 +154,7 @@ For someone who has never heard of a key or a TTL. It is in the desktop app only
 | Time left | "Goes away by itself in 12 minutes", or "Stays until it is deleted" |
 | Delete, with a confirmation | one at a time, and the question says what happens: "blog makes it again when it needs it", "This job will not run" or "Whoever uses this session is signed out" |
 
-- **Kind and site come from the name.** Laravel's queues start with `queues:`, its cache has a prefix of its own, and a session's name ends in 40 random letters and digits [L2], [L3]. The site is what `REDIS_PREFIX` says. What does not match is "Other", never a guess. **Details** always shows the real name, type and database number.
+- **Kind and site come from the name.** Laravel's queues start with `queues:`, its cache has a prefix of its own, and a session is a name in database 0 with exactly 40 letters and digits after that prefix [L2], [L3], as C1 found. The site is what `REDIS_PREFIX` says. What does not match is "Other", never a guess. **Details** always shows the real name, type and database number.
 - **It only looks.** No editing, no command box. Open in Terminal starts `valkey-cli` for whoever wants that.
 - **It never slows the server.** The daemon asks in small steps (`SCAN`, never `KEYS`), stops after 200 names or half a second, and reads at most the first 100 rows or 64 KB of a value. Looking does not change what is removed first when the memory is full (`CLIENT NO-TOUCH`).
 - **It costs nothing when closed.** It asks when it opens, on Refresh and after a deletion. The time left counts down in the page.
@@ -192,6 +194,81 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 - If macOS or Linux fails, the phase stops before any Devid code.
 - If only Windows fails, it ships without Windows, and the database release stops expecting that archive.
 - If it wakes too often even at `hz 1`, the owner decides whether it stays on with the daemon.
+
+## C1 results (2026-12-30)
+
+**Go on macOS and Linux. On Windows everything passed so far, and the five hours of a worker are still running: that answer decides Windows.** Run on the owner's M1 (macOS 27.3), on GitHub's runners (macOS 15 on both chips, Ubuntu 24.04, Windows Server 2025, and Ubuntu 22.04, Debian 12 and Arch in containers) and on the Windows VPS. The scripts are in `spike/valkey/`, the jobs in `.github/workflows/spike-valkey.yml` (runs 52774249335, 52775005669 and 52776872568). Nothing was published, and on the M1 and the VPS everything stayed in a folder and on ports of its own.
+
+**What C1 changes in the plan:**
+
+| Finding | For |
+|---|---|
+| `hz 1` wakes once a second instead of 10 to 12 times, and Laravel does not notice | C3: Devid sets `hz 1` |
+| Horizon ignores `REDIS_PREFIX`, so two projects called "Laravel" share one Horizon dashboard | C3: `db env` adds `HORIZON_PREFIX` |
+| A session is a name in database 0 with exactly 40 letters and digits after the cache's prefix. "Ends in 40" also fits rate limits, tagged values and scheduler locks | C4: the rule for the kind |
+| Valkey does not start from a damaged `dump.rdb` | C3: `devid doctor` and the app say so, and name the file |
+| A kill during a save can leave a `temp-*.rdb` behind for good | C3: Devid deletes those before it starts Valkey, which also keeps an orphaned save from replacing a newer file |
+| When only jobs are left in a full server, every write fails, and a page with a session answers HTTP 500 | C3 and C4: say it before that, and how to raise the limit |
+| On Windows a save copies all the memory, for about a second at 128 MB | C3: nothing to build; the guide names it |
+| On Windows Valkey asks for 10,000 connections and logs that it cannot have them | C3: a lower `maxclients`, tried there |
+| On Windows Lua's two entry points must be exported from the program: Valkey looks both up by name, one at the start and one at a stop | C2: `build-valkey.sh` |
+
+1. **The builds** work everywhere, without a change to Valkey's source except on Windows (2).
+
+   | Valkey 9.1.5 | Build | Server | Archive | Needs |
+   |---|---|---|---|---|
+   | macOS, Apple silicon | 12 s on the M1 | 2.6 MB | 1.3 MB | macOS 12 |
+   | macOS, Intel | 47 to 53 s | 2.7 MB | 1.4 MB | macOS 12 |
+   | Linux | 59 s | 3.3 MB | 1.8 MB | glibc 2.17 |
+   | Windows | 38 to 45 s | 2.4 MB, and 3.5 MB for two DLLs | 2.6 MB | nothing else |
+
+   - macOS 12 is what the programs declare. No Mac with macOS 12 was at hand to run them.
+   - On Linux both programs also start on an emulated Nehalem (2008) and Conroe (2006). zig lacks GCC's table of processors, so the build links `libgcc.a` for it.
+2. **Windows:** 9.1 built with MSYS2 starts in session 0 from a task without a password, as Devid's daemon runs (D-068). It saves with 128 MB of data, takes a path with a space, and keeps its data at a stop and after a kill.
+   - **Defender** finds nothing in the four files, with its cloud off, as it is on the runner. On the VPS its real-time protection was on, and it raised nothing while Valkey ran. Smart App Control was not tried.
+   - **A save doubles the memory** for a moment, since MSYS2 copies the process: 278 MB in all at the limit, for 0.5 to 1.3 seconds. On the VPS, with 2 processors and 2 GB, 96 MB of data became 192 MB for 2 to 3 seconds.
+   - **9.2 with its saving without a second process** does better: 140 MB in all, and 1.2 seconds. That is a reason to move to 9.2 once it has settled, and not enough to take it now: its last patch releases fixed crashes in exactly that part.
+   - **`-O0`,** which others use against a crash, was not needed: `-O2` passed the same checks.
+   - **Five hours of a worker** with a save every minute: still running.
+3. **Memory:** empty it takes 2.9 MB on the M1, far below the target of 11 to 26 MB.
+
+   | In all | M1 | Mac, Intel | Linux | Windows |
+   |---|---|---|---|---|
+   | Empty | 2.9 MB | 1.9 MB | 4.3 MB | 7.9 MB |
+   | 10,000 values of 40 letters | 4.9 MB | 3.9 MB | 6.0 MB | 9.6 MB |
+   | 1,000,000 values | 182 MB | 166 MB | 153 MB | 180 MB |
+   | Full, at 128 MB of data | 133 MB | 146 MB | 141 MB | 139 MB |
+   | Full, while it saves | 261 MB (see below) | 285 MB (see below) | 146 to 186 MB | 278 MB |
+
+   - **A million values take 150 MB of data,** not the 85 MB of Valkey's FAQ, so 128 MB holds about 850,000 of them.
+   - **While it saves,** Linux counts the shared memory once: 146 MB, and 186 MB when much is written meanwhile. The figures for macOS add up both processes, and may count what they share twice. How much a Mac really needs then is not settled.
+   - A save at the limit takes 0.2 seconds on the M1. Three seconds after a million values were deleted it still held 3 to 96 MB on Macs, 114 MB on Linux and 132 MB on Windows. A restart frees that.
+4. **Battery:** idle, it writes nothing to the disk.
+
+   | Idle on the M1 | Wake-ups per second | CPU per second |
+   |---|---|---|
+   | `hz 10`, Valkey's default | 11.5 | 1.49 ms |
+   | **`hz 1`** | **1.0** | **0.24 ms** |
+
+   - **What `hz 1` costs:** a stop takes 1 second instead of 0.1, except on Windows. Values past their time are gone for readers at once, but their memory is freed after 2 to 15 seconds instead of about 1. A command that waits with a limit of 1 second returns after up to 2. Laravel's worker does not wait that way by default (`block_for` is null).
+   - One change is saved by itself after 301 seconds, and with no more changes nothing is written.
+5. **Full:** 300 MB of cache went into 128 MB. Every waiting and delayed job and everything without an end date was kept, about 189,000 cache values were removed, and nothing failed.
+   - When only jobs are left, writes fail with `OOM command not allowed when used memory > 'maxmemory'`. Laravel shows it as a `RedisException`, for the cache too, and a page with a session as HTTP 500. Workers still read and take jobs, so it recovers by itself.
+   - A higher limit works at once, without a restart.
+   - **When Valkey is off,** Laravel says "Connection refused", such a page is HTTP 500, and a running `queue:work` ends with 1.
+6. **After a kill** it starts at once (0.5 seconds on Windows) with everything up to the last save, and without what came later. Killed during a save, it also starts from the last finished one. The saving process then lives on: a short save it finishes by itself, but a longer one it gives up after about a second, when it cannot report to the server any more. In 2 of 28 tries on the runners that left a `temp-*.rdb` of up to 9 MB, which Valkey never deletes. From a cut-off `dump.rdb` it does not start and ends with 1.
+7. **Laravel** 13 passes on PHP 8.3 to 8.6, on macOS with both chips, Linux and Windows: the cache, locks, tags, the queue, delayed and failing jobs, sessions and rate limits. Horizon passes on macOS and Linux; it does not run on Windows.
+   - **Two projects with the same `APP_NAME`** stay apart with a `REDIS_PREFIX` each. Without it, one project's worker ran the other's job, as the plan feared.
+   - **`cache:clear`** in one project empties the other's cache too. Jobs and sessions stay.
+   - **Horizon** ran 10 of 10 jobs in the right project, but keeps its own data under `laravel_horizon:` for everyone. With `HORIZON_PREFIX=blog:horizon:` the projects are apart.
+   - **Laravel 10** passes as well, except for emptying a tag: it begins its scan with "0", which phpredis 6.1 and newer take for the end. That happens with every server, and Laravel 13 handles it.
+8. **The names:** every name of a new project and of a Laravel 10 project got its site and kind, on every system, with the rule for sessions above. Two things for the board:
+   - **Horizon's names** are many, and would all be "Other".
+   - **Laravel's own helpers** look odd in a list: rate limits and tags have names like `5c785c03…`, and a queue has a second list, `queues:default:notify`.
+
+**D-073 holds,** with `hz 1` and `HORIZON_PREFIX` added.
+
+**Not checked:** a Mac with macOS 12, Smart App Control, Windows on an old processor, and Defender with its cloud on for a file straight from the internet.
 
 ## Milestones
 
