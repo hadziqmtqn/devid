@@ -368,3 +368,38 @@ fn a_proxy_sites_commands_get_its_port() {
     daemon.stop();
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// A linked site whose folder is away, on a disk that is not mounted, say, keeps its on-demand
+/// command (D-054) through other changes. The daemon listens for its visits even when it started
+/// without the folder, so the site wakes again once the folder is back.
+#[test]
+fn on_demand_outlives_a_folder_that_is_away() {
+    let root = temp_root("devid-away-it");
+    let home = root.join("home");
+    let (app, away) = (root.join("app"), root.join("away"));
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("package.json"), r#"{"devDependencies": {"vite": "^6"}}"#).unwrap();
+    let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
+    ok(&home, &["link", "--path", app.to_str().unwrap()]);
+    ok(&home, &["cmd", "add", "app", "dev", "--", sleeper()]);
+    ok(&home, &["cmd", "on-demand", "app", "dev", "--idle", "7"]);
+    let state = || {
+        let s = site(&home);
+        (s["on_demand"]["command"].clone(), s["on_demand"]["idle_stop"].clone())
+    };
+    assert_eq!(state(), (json!("dev"), json!(7)));
+
+    fs::rename(&app, &away).unwrap();
+    ok(&home, &["cmd", "add", "app", "other", "--", sleeper()]);
+    assert_eq!(state().0, Value::Null, "nothing to start while the folder is away");
+    daemon.stop();
+
+    let wake = home.join("run/wake.sock");
+    assert!(!wake.exists());
+    let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
+    wait_for("the daemon to listen for visits", || wake.exists());
+    fs::rename(&away, &app).unwrap();
+    assert_eq!(state(), (json!("dev"), json!(7)));
+    daemon.stop();
+    fs::remove_dir_all(&root).unwrap();
+}

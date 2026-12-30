@@ -127,13 +127,17 @@ impl Site {
 }
 
 /// D-054: forget `on_demand` (and its `idle_stop`) for sites where it no longer applies: the site
-/// is not a proxy site any more, or the command was removed. Returns the sites it changed.
+/// is not a proxy site any more, or the command was removed. A linked folder that cannot be read,
+/// such as one on a disk that is not mounted, looks like a PHP site but says nothing about the type.
+/// Returns the sites it changed.
 pub fn drop_stale_on_demand(config: &mut Config) -> Vec<String> {
-    let stale: Vec<String> = resolve(config)
-        .into_iter()
-        .filter(|s| s.on_demand.is_none() && config.apps.get(&s.name).is_some_and(|a| a.on_demand.is_some()))
-        .map(|s| s.name)
-        .collect();
+    let stale = |s: &Site| {
+        let Some(app) = config.apps.get(&s.name) else { return false };
+        let Some(command) = &app.on_demand else { return false };
+        let type_known = || app.mode.is_some() || app.preset.is_some() || fs::read_dir(&s.path).is_ok();
+        s.on_demand.is_none() && (!app.commands.iter().any(|c| c.name == *command) || type_known())
+    };
+    let stale: Vec<String> = resolve(config).into_iter().filter(|s| stale(s)).map(|s| s.name).collect();
     for name in &stale {
         if let Some(app) = config.apps.get_mut(name) {
             (app.on_demand, app.idle_stop) = (None, None);
@@ -558,6 +562,53 @@ mod tests {
         assert_eq!(names, ["api", "shop"]);
         assert_eq!(ignored_name(&root.join("parked/My_App").display().to_string()), "my-app");
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder that is away (moved, or on a disk that is not mounted) says nothing about the site's
+    /// type, so only the settings can end on-demand then.
+    #[test]
+    fn on_demand_stays_while_the_folder_is_away() {
+        use crate::config::{App, AppCommand};
+        let root = std::env::temp_dir().join(format!("devid-ondemand-away-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let web = root.join("web");
+        fs::create_dir_all(&web).unwrap();
+        fs::write(web.join("package.json"), r#"{"devDependencies": {"vite": "^6"}}"#).unwrap();
+        let app = App {
+            commands: vec![AppCommand { name: "dev".into(), run: "npm run dev".into() }],
+            on_demand: Some("dev".into()),
+            idle_stop: Some(5),
+            ..App::default()
+        };
+        let with = |app: &App| Config {
+            links: [("web".to_string(), web.display().to_string())].into(),
+            apps: [("web".to_string(), app.clone())].into(),
+            ..Config::default()
+        };
+        let on_demand = |config: &Config| resolve(config)[0].on_demand.clone();
+
+        let mut config = with(&app);
+        assert_eq!(on_demand(&config).as_deref(), Some("dev"), "a detected Vite project");
+        fs::rename(&web, root.join("away")).unwrap();
+        assert_eq!(on_demand(&config), None, "nothing to start");
+        assert!(drop_stale_on_demand(&mut config).is_empty());
+        assert_eq!(config, with(&app));
+
+        // What the settings alone decide still counts.
+        for gone in [
+            App { commands: Vec::new(), ..app.clone() },
+            App { mode: Some("static".into()), ..app.clone() },
+            App { preset: Some("laravel".into()), ..app.clone() },
+        ] {
+            assert_eq!(drop_stale_on_demand(&mut with(&gone)), ["web"], "{gone:?}");
+        }
+
+        // The folder is back: on demand as before, until it holds another kind of project.
+        fs::rename(root.join("away"), &web).unwrap();
+        assert_eq!(on_demand(&config).as_deref(), Some("dev"));
+        fs::remove_file(web.join("package.json")).unwrap();
+        assert_eq!(drop_stale_on_demand(&mut config), ["web"]);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -456,7 +456,7 @@ So Ghost is slow on that Windows, and the visitor sees Devid's "Starting" page m
 
 Found on the way, none of it new in 0.28:
 
-1. **A site whose folder is missing loses its "on demand" setting** at the next change of any setting: without the folder its type is no longer a proxy, so `drop_stale_on_demand` (D-054) forgets it. The two folders this happened to were gone before the test. For a folder that was only moved, or is on a disk that is not mounted, the setting should stay.
+1. **A site whose folder is missing loses its "on demand" setting** at the next change of any setting: without the folder its type is no longer a proxy, so `drop_stale_on_demand` (D-054) forgets it. The two folders this happened to were gone before the test. For a folder that was only moved, or is on a disk that is not mounted, the setting should stay. Fixed after 0.28.0 (D-054, amended 2026-12-30).
 2. **`devid unlink` keeps the site's settings** (`[apps.<name>]`), and `devid app reset` no longer finds the site.
 3. `devid node use own --site <name>` answers that "own" is not a series, without naming `default`, which is what takes a site's choice back.
 
