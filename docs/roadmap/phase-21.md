@@ -2,7 +2,7 @@
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
 > Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, is built and passes on the owner's M1 ("N5 results"). No released Devid has any of it
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, was merged the same day (devid#265, "N5 results"). N6, the guide, 0.28.0-rc.1 and the release, is under way ("N6"). No full release has any of it yet
 
 ## Why
 
@@ -402,7 +402,36 @@ The unit tests, the CLI tests with a stand-in Ghost-CLI, and clippy for macOS, L
 
 **Fixed on the way:** a pnpm or Yarn of the user's that does not say its version was shown as "('s launcher)". It is now named by its path.
 
-**Not checked:** Windows and Linux, which CI's end-to-end tests cover with the pull request. How long Ghost's first start takes on the Windows VPS, and why it varies there: the VPS could not be reached on 2026-12-30. Ghost has no design board of its own; its sheet follows the approved one for the other templates.
+**In the CI of its pull request** (devid#265), on GitHub's runners:
+
+| | Made in (SQLite, MySQL) | First visit | Started again |
+|---|---|---|---|
+| Ubuntu 24.04 | 17 s, 7 s | 4 s, 6 s | not measured |
+| macOS 15, Apple silicon | 22 s, 15 s | 4 s, 7 s | not measured |
+| Windows Server 2025 | 226 s, 138 s | 34 s, 66 s | 14 s, 14 s |
+
+So Ghost is slow on that Windows, and the visitor sees Devid's "Starting" page meanwhile. The guide says so.
+
+**Not checked:** how long Ghost's first start takes on a real Windows, since the VPS could not be reached on 2026-12-30, and Ghost on a Windows without the Visual C++ runtime, which GitHub's runners have. Ghost has no design board of its own; its sheet follows the approved one for the other templates.
+
+## N6: the guide, the rc and the release
+
+**The guide** is a pull request in `devid-site`, in English and Indonesian: a page for Node.js, Bun, pnpm and Yarn, Ghost and `--pm` on the New project page, the pages that say Node is the user's own, the landing page's copy of the app, and 0.28 on the roadmap. The site is live, so it is merged with 0.28.0 and not before. The README changes in the 0.28.0 pull request for the same reason.
+
+**0.28.0-rc.1** comes first, as a pre-release: `devid-latest`, `devid self-update` and every install stay on 0.27.0. The template check now makes the two Ghost sites on an Intel Mac too, where only the spike had run one.
+
+**On the owner's M1 beside nvm, on one Linux VM and on a real Windows,** with a record of the machine before and after:
+
+1. rc.1 goes over the installed 0.27.0 with `DEVID_VERSION=0.28.0-rc.1`. `devid doctor` says "all good". Sites, settings, databases and accounts are as before, and so are `node`, `npm` and the shell's startup files.
+2. `devid node` finds the user's own copies and downloads nothing. `devid node install` and `devid node use` ask first, `own` gives the terminal back, and removing all of it leaves nothing of Devid's Node.js behind.
+3. `devid new ghost` with SQLite and with MySQL 8.4: the page, an account at `/ghost`, an upload, a letter in Mail, the idle stop and the next visit. On Windows, how long the first visit takes.
+4. A Node.js project with another package manager (`--pm`), and a site whose `.nvmrc` asks for another series.
+5. The app's Node.js page and New project's Ghost.
+6. On Windows: Smart App Control, Defender with its cloud protection on, and a standard account.
+7. The owner's own try, with a Ghost site of theirs.
+8. `devid self-update` from rc.1 to 0.28.0 once that is out.
+
+**Then 0.28.0:** its version pull request with the README, the release, the guide, and the closing docs.
 
 ## Milestones
 
