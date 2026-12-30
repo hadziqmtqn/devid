@@ -48,7 +48,7 @@ const SERVERS = {
 };
 // App types (D-035), in sites::PRESETS order: [key, label].
 const PRESETS = [['laravel', 'Laravel'], ['ci4', 'CodeIgniter 4'], ['ci3', 'CodeIgniter 3'], ['symfony', 'Symfony'],
-  ['wordpress', 'WordPress'], ['php', 'PHP'], ['next', 'Next.js'], ['nuxt', 'Nuxt'], ['node', 'Node.js'], ['vite', 'Vite'], ['static', 'Static']];
+  ['wordpress', 'WordPress'], ['ghost', 'Ghost'], ['php', 'PHP'], ['next', 'Next.js'], ['nuxt', 'Nuxt'], ['node', 'Node.js'], ['vite', 'Vite'], ['static', 'Static']];
 const MODES = { php: 'PHP', static: 'Static', proxy: 'Proxy' };
 const EXT_INFO = {
   xdebug: 'Debugger; turn it on only while debugging.',
@@ -587,6 +587,7 @@ const NP_TPL = {
   sveltekit: { group: 'js', tool: 'npx sv create', port: 5173 },
   astro: { group: 'js', tool: 'npm create astro@latest', port: 4321 },
   express: { group: 'js', tool: 'package.json and server.js from Devid, then npm install express', port: 3000 },
+  ghost: { group: 'js', tool: 'npx ghost-cli@latest install local', port: 2368 },
 };
 /** Each template's logo: its brand's mark from Simple Icons 16.37.0 (CC0-1.0), in the brand's color. The marks
  *  are their owners' trademarks, shown only to name each framework. A black mark (null) takes the
@@ -607,8 +608,9 @@ const NP_LOGO = {
   sveltekit: ['#FF3E00', 'M10.354 21.125a4.44 4.44 0 0 1-4.765-1.767 4.109 4.109 0 0 1-.703-3.107 3.898 3.898 0 0 1 .134-.522l.105-.321.287.21a7.21 7.21 0 0 0 2.186 1.092l.208.063-.02.208a1.253 1.253 0 0 0 .226.83 1.337 1.337 0 0 0 1.435.533 1.231 1.231 0 0 0 .343-.15l5.59-3.562a1.164 1.164 0 0 0 .524-.778 1.242 1.242 0 0 0-.211-.937 1.338 1.338 0 0 0-1.435-.533 1.23 1.23 0 0 0-.343.15l-2.133 1.36a4.078 4.078 0 0 1-1.135.499 4.44 4.44 0 0 1-4.765-1.766 4.108 4.108 0 0 1-.702-3.108 3.855 3.855 0 0 1 1.742-2.582l5.589-3.563a4.072 4.072 0 0 1 1.135-.499 4.44 4.44 0 0 1 4.765 1.767 4.109 4.109 0 0 1 .703 3.107 3.943 3.943 0 0 1-.134.522l-.105.321-.286-.21a7.204 7.204 0 0 0-2.187-1.093l-.208-.063.02-.207a1.255 1.255 0 0 0-.226-.831 1.337 1.337 0 0 0-1.435-.532 1.231 1.231 0 0 0-.343.15L8.62 9.368a1.162 1.162 0 0 0-.524.778 1.24 1.24 0 0 0 .211.937 1.338 1.338 0 0 0 1.435.533 1.235 1.235 0 0 0 .344-.151l2.132-1.36a4.067 4.067 0 0 1 1.135-.498 4.44 4.44 0 0 1 4.765 1.766 4.108 4.108 0 0 1 .702 3.108 3.857 3.857 0 0 1-1.742 2.583l-5.589 3.562a4.072 4.072 0 0 1-1.135.499m10.358-17.95C18.484-.015 14.082-.96 10.9 1.068L5.31 4.63a6.412 6.412 0 0 0-2.896 4.295 6.753 6.753 0 0 0 .666 4.336 6.43 6.43 0 0 0-.96 2.396 6.833 6.833 0 0 0 1.168 5.167c2.229 3.19 6.63 4.135 9.812 2.108l5.59-3.562a6.41 6.41 0 0 0 2.896-4.295 6.756 6.756 0 0 0-.665-4.336 6.429 6.429 0 0 0 .958-2.396 6.831 6.831 0 0 0-1.167-5.168Z'],
   astro: ['#BC52EE', 'M8.358 20.162c-1.186-1.07-1.532-3.316-1.038-4.944.856 1.026 2.043 1.352 3.272 1.535 1.897.283 3.76.177 5.522-.678.202-.098.388-.229.608-.36.166.473.209.95.151 1.437-.14 1.185-.738 2.1-1.688 2.794-.38.277-.782.525-1.175.787-1.205.804-1.531 1.747-1.078 3.119l.044.148a3.158 3.158 0 0 1-1.407-1.188 3.31 3.31 0 0 1-.544-1.815c-.004-.32-.004-.642-.048-.958-.106-.769-.472-1.113-1.161-1.133-.707-.02-1.267.411-1.415 1.09-.012.053-.028.104-.045.165h.002zm-5.961-4.445s3.24-1.575 6.49-1.575l2.451-7.565c.092-.366.36-.614.662-.614.302 0 .57.248.662.614l2.45 7.565c3.85 0 6.491 1.575 6.491 1.575L16.088.727C15.93.285 15.663 0 15.303 0H8.697c-.36 0-.615.285-.784.727l-5.516 14.99z'],
   express: [null, 'M12.262 16.666h1.146l6.975-9.325H19.22zm9.778 1.441v.004l-4.334-5.706-.557.74 4.873 6.682H.945V4.173h9.505l5.026 6.7.574-.772-4.374-5.928h.003l-.719-.945H0v17.544h24zM10.917 8.705a3.8 3.8 0 0 0-1.292-1.183q-.796-.45-1.916-.45c-.746 0-1.37.14-1.906.424a3.76 3.76 0 0 0-1.31 1.12 4.9 4.9 0 0 0-.75 1.581 7.17 7.17 0 0 0 0 3.696c.148.567.402 1.101.75 1.573a3.5 3.5 0 0 0 1.31 1.066q.803.39 1.906.389 1.77 0 2.739-.868.966-.867 1.328-2.457h-1.139q-.271 1.084-.977 1.734-.704.651-1.952.65-.812 0-1.392-.342a3.1 3.1 0 0 1-.957-.869 3.5 3.5 0 0 1-.551-1.182 5 5 0 0 1-.17-1.133 9 9 0 0 0-.015-.286 4.5 4.5 0 0 1 .015-.829c.047-.418.147-.83.296-1.223A3.7 3.7 0 0 1 5.54 9.05a2.9 2.9 0 0 1 .922-.742q.541-.28 1.246-.28c.47 0 .869.093 1.23.28q.541.281.922.742.379.461.587 1.057t.225 1.246H5.625l.004.957h6.182a7.3 7.3 0 0 0-.18-1.924 4.9 4.9 0 0 0-.715-1.68z'],
+  ghost: [null, 'M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm.256 2.313c2.47.005 5.116 2.008 5.898 2.962l.244.3c1.64 1.994 3.569 4.34 3.569 6.966 0 3.719-2.98 5.808-6.158 7.508-1.433.766-2.98 1.508-4.748 1.508-4.543 0-8.366-3.569-8.366-8.112 0-.706.17-1.425.342-2.15.122-.515.244-1.033.307-1.549.548-4.539 2.967-6.795 8.422-7.408a4.29 4.29 0 01.49-.026Z'],
 };
-const NP_ORDER = ['laravel', 'wordpress', 'symfony', 'codeigniter', 'php', 'static', 'react', 'vue', 'svelte', 'vite', 'next', 'nuxt', 'sveltekit', 'astro', 'express'];
+const NP_ORDER = ['laravel', 'wordpress', 'symfony', 'codeigniter', 'php', 'static', 'react', 'vue', 'svelte', 'vite', 'next', 'nuxt', 'sveltekit', 'astro', 'express', 'ghost'];
 const NP_ACCOUNT_STEP = 'Making the database account'; // newproject::steps
 const npDbName = (name) => name.replace(/-/g, '_');
 const npTemplate = (np) => np.templates?.find((t) => t.template === np.tpl);
@@ -640,18 +642,22 @@ function npNameIssue(np) {
 const npLimits = (t) => (t?.limits || []).filter((l) => !l.includes('Node.js'));
 
 const NP_PM = { npm: 'npm', pnpm: 'pnpm', yarn: 'Yarn', bun: 'Bun' };
+/** The project's package manager: the template's own (Ghost's installer takes pnpm), or the one chosen. */
+const npPm = (np) => npTemplate(np)?.pm || np.pm;
+/** The settings file a job writes its database account to. */
+const NP_DB_FILE = { symfony: '.env.local', wordpress: 'wp-config.php', ghost: 'config.development.json' };
 
 /** What Create installs first (D-072): Devid's Node.js where none that fits is here, and the package manager.
  *  Yarn comes with Devid's Node.js. */
 function npGets(np) {
-  const js = NP_TPL[np.tpl]?.group === 'js', a = S.nd.avail, gets = [];
+  const js = NP_TPL[np.tpl]?.group === 'js', pm = npPm(np), a = S.nd.avail, gets = [];
   const add = (tool, series) => {
     const build = tool === 'node' ? a?.node[series] : a?.[tool];
     gets.push({ tool, series, label: ndLabel(tool, series || ''), version: build?.version, size: ndSize(tool, series),
       problem: build?.problem || (a && !build ? 'Devid has no ' + (tool === 'node' ? 'Node.js' : NP_PM[tool]) + ' for this computer.' : '') });
   };
   if (js ? !np.node : np.tpl === 'laravel' && np.kit && !np.kits) add('node', a ? a.suggested : '26');
-  if (js && np.pm !== 'npm' && !np.pms.includes(np.pm) && !(np.pm === 'yarn' && gets.length)) add(np.pm);
+  if (js && pm !== 'npm' && !np.pms.includes(pm) && !(pm === 'yarn' && gets.length)) add(pm);
   return gets;
 }
 /** Why the choice cannot be made here, or ''. */
@@ -663,16 +669,16 @@ function npTool(np) {
   if (np.tpl === 'wordpress' && np.multisite) return 'WP-CLI: core download, config create, core multisite-install';
   const tool = NP_TPL[np.tpl]?.tool || '';
   // npm runs each framework's own create tool; the chosen manager installs what it made.
-  if (np.pm === 'npm' || NP_TPL[np.tpl]?.group !== 'js') return tool;
+  if (np.pm === 'npm' || !npTemplate(np)?.pms.length) return tool;
   if (np.tpl === 'express') return tool.replace('npm install', np.pm + ' add');
   return tool + (np.tpl === 'next' ? ' --use-' + np.pm : np.tpl === 'nuxt' ? ' -- --packageManager ' + np.pm : '');
 }
 
 /** The facts on Node.js and the package manager: what is here, and what comes first. */
 function npNodeFacts(np) {
-  const js = NP_TPL[np.tpl]?.group === 'js', gets = npGets(np), missing = gets.some((g) => g.tool === np.pm), out = [];
+  const js = NP_TPL[np.tpl]?.group === 'js', gets = npGets(np), pm = npPm(np), missing = gets.some((g) => g.tool === pm), out = [];
   if (js && np.node) out.push([(np.node.by === 'Devid' ? 'Devid’s' : 'Your') + ' Node.js ' + np.node.version + (np.node.by && np.node.by !== 'Devid' ? ' (' + np.node.by + ')' : '')
-    + (missing ? '' : ' and ' + NP_PM[np.pm]), false]);
+    + (missing ? '' : ' and ' + NP_PM[pm]), false]);
   for (const g of gets) {
     const size = g.size ? ' (' + g.size + ')' : '';
     out.push([g.tool !== 'node' ? 'No ' + g.label + ' here: Devid installs ' + (g.version && g.tool !== 'yarn' ? g.label + ' ' + g.version : 'its own') + ' first' + size
@@ -686,8 +692,9 @@ function npFacts(np) {
   const st = S.status, meta = NP_TPL[np.tpl] || {}, eng = npEngine(np), out = [];
   if (meta.group === 'js') {
     out.push(...npNodeFacts(np));
-    out.push(['Dev server on a free port from ' + meta.port + ', started by the site’s first visit', false]);
-  } else if (eng) {
+    out.push([(np.tpl === 'ghost' ? 'Runs' : 'Dev server') + ' on a free port from ' + meta.port + ', started by the site’s first visit', false]);
+  }
+  if (eng) {
     const d = (st.databases || []).find((x) => x.engine === eng), label = dbLabel(eng);
     const none = !d?.installed?.length;
     out.push([d?.state === 'running' ? label + ' ' + (d.series || '') + ' runs on port ' + d.port
@@ -697,10 +704,11 @@ function npFacts(np) {
     if (np.tpl === 'wordpress') out.push(['Admin account admin, with a password shown once', false]);
     if (np.tpl === 'wordpress' && np.multisite) out.push(['A network: ', h('span.dv-mono', {}, 'wp site create --slug=shop'), ' adds ',
       h('span.dv-mono', {}, np.multisite === 'subdomain' ? 'shop.' + (np.name || 'name') + '.' + (st.tld || 'test') : (np.name || 'name') + '.' + (st.tld || 'test') + '/shop'), false]);
-  } else if (np.tpl === 'laravel' || (np.tpl === 'symfony' && npWebApp(np))) {
+  } else if (['laravel', 'ghost'].includes(np.tpl) || (np.tpl === 'symfony' && npWebApp(np))) {
     out.push(['SQLite in the project, no server to run', false]);
   }
-  if ((np.tpl === 'laravel' || (np.tpl === 'symfony' && npWebApp(np))) && st.mail?.state === 'running')
+  if (np.tpl === 'ghost') out.push(['You make your account at /ghost, once it runs', false]);
+  if ((['laravel', 'ghost'].includes(np.tpl) || (np.tpl === 'symfony' && npWebApp(np))) && st.mail?.state === 'running')
     out.push(['Mail goes to Devid’s inbox (127.0.0.1:' + st.mail.port + ')', false]);
   if (np.tpl === 'laravel' && np.kit) out.push(...npNodeFacts(np), ['npm install and the build run inside create-project', false]);
   if (['php', 'static', 'codeigniter'].includes(np.tpl)) out.push(['Opens as soon as it is made', false]);
@@ -859,7 +867,7 @@ function npForm(np) {
   };
   // The template's options, each a labelled select in one row of equal columns.
   const opt = (label, about, field) => h('div', {}, h('div.np-label', {}, label, tip(about)), field);
-  const kind = np.tpl === 'symfony' ? 'Kind' : 'Starter kit';
+  const kind = np.tpl === 'symfony' ? 'Kind' : 'Starter kit', noDbs = Object.entries(t?.no_dbs || {});
   const opts = t ? [
     meta.group !== 'js' && np.tpl !== 'static' ? opt('PHP', 'Default follows Devid’s default PHP. A version pins the site to it, as Isolate does.',
       npSelect('PHP version', np.php, phpOptions, (v) => { np.php = v; npDraw(); })) : null,
@@ -868,10 +876,11 @@ function npForm(np) {
     npSelect(kind, np.kit, [{ value: '', label: np.tpl === 'symfony' ? 'Web app' : 'None' }].concat(t.kits.map((k) =>
       ({ value: k, label: capital(k) }))),
     (v) => { np.kit = v; if (v === 'skeleton') np.db = ''; npDraw(); })) : null,
-    t.dbs.length > 1 && npWebApp(np) ? opt('Database', (t.dbs.includes('sqlite') ? 'SQLite needs no server. For the others, Devid' : 'Devid')
-      + ' makes an account and a database named after the project, writes them to ' + (np.tpl === 'symfony' ? '.env.local' : np.tpl === 'wordpress' ? 'wp-config.php' : '.env')
+    t.dbs.length + noDbs.length > 1 && npWebApp(np) ? opt('Database', (np.tpl === 'ghost' ? 'SQLite needs no server. For MySQL, Devid' : t.dbs.includes('sqlite') ? 'SQLite needs no server. For the others, Devid' : 'Devid')
+      + ' makes an account and a database named after the project, writes them to ' + (NP_DB_FILE[np.tpl] || '.env')
       + (np.tpl === 'laravel' ? ' and migrates' : '') + '. A database that is off starts first.',
-      npSelect('Database', np.db || t.dbs[0], t.dbs.map((d) => ({ value: d, label: d === 'sqlite' ? 'SQLite' : dbLabel(NP_DB[d]) || d })),
+      npSelect('Database', np.db || t.dbs[0], t.dbs.map((d) => ({ value: d, label: d === 'sqlite' ? 'SQLite' : dbLabel(NP_DB[d]) || d }))
+        .concat(noDbs.map(([d, why]) => ({ value: d, label: dbLabel(NP_DB[d]), disabled: true, title: t.label + ' ' + why + '.' }))),
         (v) => { np.db = v; npDraw(); })) : null,
     np.tpl === 'wordpress' ? opt('Sites', 'One site, or a network of sites with one install. In subfolders: name.test/shop. On subdomains: shop.name.test, which Devid serves with the site’s certificate.',
       npSelect('Sites', np.multisite, [{ value: '', label: 'One site' }, { value: 'subdir', label: 'In subfolders' },
@@ -1096,7 +1105,8 @@ function npJob(np) {
 function npReady(np) {
   const r = np.reply, acc = r.account, tld = S.status?.tld || 'test';
   const vite = (r.commands || []).find((c) => c.name === 'vite');
-  const dev = /^\S+ run \S+/.exec((r.commands || []).find((c) => c.name === 'dev')?.run || '')?.[0] || 'npm run dev';
+  const run = (r.commands || []).find((c) => c.name === 'dev')?.run || 'npm run dev', dev = /^\S+ run \S+/.exec(run)?.[0] || run;
+  const ghost = r.template === 'ghost';
   const node = r.node?.by === 'Devid' ? 'Devid’s Node.js ' + ndMajor(r.node.version) : 'your Node.js' + (r.node?.by ? ' from ' + r.node.by : '');
   const startVite = () => daemon({ cmd: 'command_start', site: r.name, cwd: '/', name: 'vite' })
     .then(() => toast('Started vite', false, 'With APP_URL=https://' + r.name + '.' + tld + ', Vite serves HTTPS with the site’s certificate.'),
@@ -1111,14 +1121,17 @@ function npReady(np) {
         row(h('span.np-k', {}, 'Folder'), h('span.dv-grow.dv-mono.dv-ellipsis.dv-select-text', { title: r.path }, r.path),
           btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in ' + OS.inTerm, () => openTarget({ what: 'terminal', path: r.path }))),
         row(h('span.np-k', {}, 'Serves'), h('span.dv-grow', {}, serves)),
-        r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, dev), ' on port ' + r.port,
-          tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with ' + node + '.'))) : null,
+        r.port ? row(h('span.np-k', {}, ghost ? 'Command' : 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, dev), ' on port ' + r.port,
+          tip('The site’s first visit starts it, and it stops after 10 minutes without use' + (ghost ? ', so a scheduled post waits for the next visit' : '') + '. It runs with ' + node + '.'))) : null,
+        ghost ? row(h('span.np-k', {}, 'Admin'), h('span.dv-grow.dv-ellipsis', {}, h('span.dv-mono', {}, r.url + '/ghost'),
+          tip('Ghost asks for your name, email address and a password on the first visit.')),
+        btn('Make your account', () => openTarget({ what: 'site', name: r.name, path: '/ghost/' }))) : null,
         vite ? row(h('span.np-k', {}, 'Command'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'vite'), ' · ', h('span.dv-mono', {}, vite.run),
           tip('Saved for the site, for hot reload while you work. Started from Devid, Vite serves HTTPS with the site’s certificate.')),
         btn('Start', startVite)) : null),
       acc ? [h('div.np-sectionh', {}, h('span', {}, 'Database')),
         card(row(h('span.np-k', {}, acc.label), h('span.dv-grow', {}, 'Account ', h('span.dv-mono', {}, acc.name), ' with its database',
-          tip('Its password is in ' + (r.template === 'symfony' ? '.env.local' : r.template === 'wordpress' ? 'wp-config.php' : '.env') + ', and Devid keeps it: Databases lists the account with the others.')),
+          tip('Its password is in ' + (NP_DB_FILE[r.template] || '.env') + ', and Devid keeps it: Databases lists the account with the others.')),
         btn('Copy password', () => copyDb(acc.engine, acc.name, true)),
         r.template === 'laravel' ? btn('Copy .env', () => copyDb(acc.engine, acc.name, false))
           : btn('Show in Databases', () => { S.np = null; closeDialog(); S.db.eng = acc.engine; go('databases'); })))] : null,

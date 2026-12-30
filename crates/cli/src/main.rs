@@ -169,7 +169,7 @@ enum Command {
     /// <name>.test. With no template, or --list: the templates and what each needs
     New {
         /// php, laravel, wordpress, symfony, codeigniter, static, react, vue, svelte, vite, next, nuxt,
-        /// sveltekit, astro or express
+        /// sveltekit, astro, express or ghost
         template: Option<String>,
         /// The project's name: its folder, and <name>.test
         name: Option<String>,
@@ -180,7 +180,7 @@ enum Command {
         #[arg(long)]
         php: Option<String>,
         /// Laravel and Symfony: sqlite (default), mysql, mariadb or pgsql; WordPress: mysql (default) or
-        /// mariadb. All but sqlite through a Devid account
+        /// mariadb; Ghost: sqlite (default) or mysql, 8.4 only. All but sqlite through a Devid account
         #[arg(long)]
         db: Option<String>,
         /// Laravel: react, vue, svelte or livewire (a starter kit, needs Node.js); Symfony: skeleton
@@ -190,8 +190,8 @@ enum Command {
         /// (<name>.test/shop)
         #[arg(long, value_parser = ["subdomain", "subdir"])]
         multisite: Option<String>,
-        /// The Node.js templates: npm (default), pnpm, yarn or bun installs the packages and runs the
-        /// dev server. Your own copy if you have one, else Devid's, which it asks to install
+        /// The Node.js templates but Ghost: npm (default), pnpm, yarn or bun installs the packages and
+        /// runs the dev server. Your own copy if you have one, else Devid's, which it asks to install
         #[arg(long, value_parser = ["npm", "pnpm", "yarn", "bun"])]
         pm: Option<String>,
         /// Open the site in the browser when it is ready
@@ -1788,6 +1788,9 @@ fn print_templates(list: &serde_json::Value) {
         println!("  {:<12} {:<14} {}", s(&t["template"]), s(&t["label"]), extra.join(" · "));
         for limit in t["limits"].as_array().into_iter().flatten() {
             println!("  {:<12} {:<14} ! {}", "", "", s(limit));
+        }
+        for (db, why) in t["no_dbs"].as_object().into_iter().flatten() {
+            println!("  {:<12} {:<14} ! --db {db} {}", "", "", s(why));
         }
     }
     let from = if cfg!(windows) { "from your PATH" } else { "nvm's default" };

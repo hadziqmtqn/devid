@@ -805,7 +805,8 @@ fn version_file(path: &Path) -> Option<String> {
 }
 
 /// What the project around `dir` asks for: the nearest `.nvmrc` or `.node-version` above it, since
-/// those name one version, else the nearest `engines.node`.
+/// those name one version, else the nearest `engines.node`. A Ghost site has it one level down, in the
+/// Ghost it runs.
 pub fn asked(dir: &Path, nvm_dir: &Path) -> Option<Asked> {
     let files = [".nvmrc", ".node-version"];
     let named = dir.ancestors().find_map(|d| {
@@ -816,7 +817,9 @@ pub fn asked(dir: &Path, nvm_dir: &Path) -> Option<Asked> {
     });
     named.or_else(|| {
         dir.ancestors().find_map(|d| {
-            let json: Value = serde_json::from_str(&fs::read_to_string(d.join("package.json")).ok()?).ok()?;
+            let ghost = crate::sites::ghost_config(d).map(|_| d.join("current/package.json"));
+            let file = ghost.unwrap_or_else(|| d.join("package.json"));
+            let json: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
             let text = json["engines"]["node"].as_str()?.trim().to_string();
             // A range Devid cannot read asks for nothing.
             let readable =
@@ -1470,6 +1473,14 @@ mod tests {
         f.put(f.root.join("sites/.nvmrc"), "22");
         f.put(f.site.join("package.json"), &engines(">=24"));
         assert_eq!(asked(&f.site, &nvm).unwrap().want, Want::Version(vec![22]));
+
+        // A Ghost site asks for what the Ghost in it needs.
+        fs::remove_file(f.root.join("sites/.nvmrc")).unwrap();
+        for (file, text) in [(".ghost-cli", "{}"), ("current/index.js", ""), ("config.development.json", "{}")] {
+            f.put(f.site.join(file), text);
+        }
+        f.put(f.site.join("current/package.json"), &engines("^26.15.1"));
+        assert_eq!(asked(&f.site, &nvm).unwrap().want, Want::Range("^26.15.1".into()));
     }
 
     #[cfg_attr(windows, ignore = "nvm is Unix-only")]

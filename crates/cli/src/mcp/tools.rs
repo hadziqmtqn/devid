@@ -136,8 +136,8 @@ const TOOLS: &[Tool] = &[
         name: "new_templates",
         title: "Project templates",
         description: "What `devid new` can create (Laravel and its starter kits, WordPress, \
-            Symfony, CodeIgniter, static, and Node.js apps such as Vite, Next.js, Nuxt, SvelteKit \
-            and Astro): each template's name, its starter kits, databases and package managers \
+            Symfony, CodeIgniter, static, Node.js apps such as Vite, Next.js, Nuxt, SvelteKit and \
+            Astro, and Ghost): each template's name, its starter kits, databases and package managers \
             (pms), and what is missing on this computer to make it. The answer's own pms are the \
             package managers that are here already.",
         input: no_input,
@@ -397,14 +397,14 @@ fn db_user_add_input() -> Value {
 
 fn new_project_input() -> Value {
     json!({"type": "object", "properties": {
-        "template": {"type": "string", "description": "A template, as new_templates lists them: laravel, wordpress, symfony, react, next…"},
+        "template": {"type": "string", "description": "A template, as new_templates lists them: laravel, wordpress, symfony, react, next, ghost…"},
         "name": {"type": "string", "description": "The project's name, which is also its site's: <name>.test"},
         "path": {"type": "string", "description": "Its folder (default: <Devid's first parked folder>/<name>)"},
         "php": {"type": "string", "description": "Pin it to a PHP version"},
         "db": {"type": "string", "description": "Its database, where the template offers one: sqlite, mysql, mariadb or pgsql"},
         "kit": {"type": "string", "description": "A starter kit, where the template offers them"},
         "multisite": {"type": "string", "enum": ["subdomain", "subdir"], "description": "WordPress only: a Multisite network"},
-        "pm": {"type": "string", "enum": ["npm", "pnpm", "yarn", "bun"], "description": "Node.js templates only: the package manager (default: npm)"},
+        "pm": {"type": "string", "enum": ["npm", "pnpm", "yarn", "bun"], "description": "Node.js templates other than Ghost: the package manager (default: npm)"},
     }, "required": ["template", "name"]})
 }
 

@@ -514,7 +514,12 @@ pub fn offer(paths: &Paths, name: &str) -> Result<Option<Offer>, String> {
     let plan = request(paths, &Request::NodePlan { tool: tool.into(), series: None, range: range.clone() })?;
     let why = match (manager, needs["found"].as_str()) {
         (Some("yarn"), _) => "There is no Yarn here; Devid's is Corepack, which gets the one a project names.".into(),
-        (Some(tool), _) => format!("There is no {tool} here."),
+        (Some(tool), _) => match progress["tool_found"]["version"].as_str() {
+            Some(found) => {
+                format!("It needs {tool} {} or later, and yours is {found}.", text(&progress["tool_found"]["needs"]))
+            }
+            None => format!("There is no {tool} here."),
+        },
         (None, Some(found)) => format!("It needs Node.js {}, and yours is {found}.", range.unwrap_or_default()),
         (None, None) => "It needs Node.js, and there is none here.".to_string(),
     };

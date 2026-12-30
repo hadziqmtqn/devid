@@ -328,6 +328,17 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
             // which has its own `error_page` so a failed retry cannot loop back here). Any other
             // answer (the Starting page, a failure) goes to the client as it is. 502 means the
             // daemon is not running.
+            // A Ghost that is starting answers 503 itself, so its visitors go to the daemon while
+            // `Paths::booting` is there (`ondemand::start`).
+            let boot = match site.boots_behind_503() {
+                false => String::new(),
+                true => format!(
+                    "\x20           error_page 418 = @devid_wake;\n\
+                     \x20           error_page 502 504 = @devid_again;\n\
+                     \x20           if (-f {}) {{ return 418; }}\n",
+                    quotable(&paths.booting(&site.name))?
+                ),
+            };
             let (log, after_again, wake) = match &site.on_demand {
                 None => (String::new(), "@devid_down", String::new()),
                 Some(_) => {
@@ -371,6 +382,7 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
                 "        recursive_error_pages on;\n\
                  {log}\
                  \x20       location / {{\n\
+                 {boot}\
                  {main}\
                  \x20       }}\n\
                  \x20       error_page 502 504 = @devid_again;\n\
@@ -646,6 +658,34 @@ mod tests {
 
         let erd = &conf[conf.find("server_name erd.test ").unwrap()..];
         assert!(!erd.contains("access_log") && !erd.contains("@devid_wake"), "only on-demand sites: {erd}");
+        assert!(!conf.contains("booting"), "only Ghost answers 503 while it starts");
+    }
+
+    #[test]
+    fn render_ghost_on_demand() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let ghost = Site {
+            mode: Mode::Proxy,
+            preset: "ghost",
+            upstream: 2368,
+            pass_host: true,
+            on_demand: Some("dev".into()),
+            ..site("blog", "/p/blog", "8.5")
+        };
+        let conf = render(&paths, &Config::high_ports(), std::slice::from_ref(&ghost));
+        let main = &conf[conf.find("location / {").unwrap()..];
+        assert!(
+            main.starts_with(
+                "location / {\n            error_page 418 = @devid_wake;\n            \
+                 error_page 502 504 = @devid_again;\n            \
+                 if (-f \"/h/.devid/run/booting-blog\") { return 418; }\n            proxy_pass "
+            ),
+            "{main}"
+        );
+        let retry = &conf[conf.find("location @devid_retry {").unwrap()..];
+        assert!(!retry[..retry.find("\n        }").unwrap()].contains("booting"), "a ready Ghost gets the request");
+        let conf = render(&paths, &Config::high_ports(), &[Site { on_demand: None, ..ghost }]);
+        assert!(!conf.contains("booting") && conf.contains("location / {\n            proxy_pass "), "{conf}");
     }
 
     #[test]
