@@ -339,6 +339,8 @@ def basics(a):
     dump = os.path.join(s.data, "dump.rdb")
     say("ok" if code == 0 else "DIFF",
         f"stopped in {t:.2f} s with exit code {code}; dump.rdb is {os.path.getsize(dump) if os.path.exists(dump) else 'missing'} bytes")
+    bad = [x for x in s.tail(400).splitlines() if re.search(r"\bfailed\b|\berror\b", x, re.I)]
+    say("DIFF" if bad else "ok", f"its log has {'no complaint' if not bad else bad}")
     t, c = s.up()
     same = (c("DBSIZE"), c("LLEN", "blog:queues:default"), c("GET", "ключ:é:日本"), c("TTL", "blog:laravel-cache-item:5") > 3000)
     say("ok" if same == (1002, 2, b"\x00\xff\x80binary", True) else "FAIL", f"after a restart its data is back: {same}")

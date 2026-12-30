@@ -12,7 +12,10 @@ in the folder it is given, on 127.0.0.1 and spare ports, and touches no other se
 - `laravel.py <valkey> <new work>` makes a new Laravel project, a copy with the same `APP_NAME` and a
   Laravel 10 project, and tries the cache, the queue, sessions and Horizon on Devid's PHP. It also
   holds the rules that tell a site and a kind from a name.
+- `vps.ps1 <valkey>` is the short check for a clean Windows without Python: Defender on, started from
+  session 0, five saves with 100 MB of data, a stop, a kill and two starts.
 
 `.github/workflows/spike-valkey.yml` runs all of it on GitHub's macOS, Ubuntu and Windows runners and,
-for Linux, in Ubuntu 22.04, Debian 12 and Arch containers. A line with `DIFF` or `FAIL` marks what
+for Linux, in Ubuntu 22.04, Debian 12 and Arch containers; the five hours on Windows only when the
+commit's message has `[long]` in it. A line with `DIFF` or `FAIL` marks what
 differs from what was expected; the run itself stays green.

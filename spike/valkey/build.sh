@@ -52,8 +52,8 @@ else
   # What valkey-windows changes too: these flags do not exist there, and the server finds its Lua
   # engine among its own exported names. FD_SETSIZE: select() is all there is, and 64 is its default.
   sed -i -e 's/-rdynamic//g' -e 's/-ldl//g' -e 's/-lrt//g' "$S/src/Makefile"
-  sed -i 's/^int ValkeyModule_OnLoad_lua(/__attribute__((dllexport)) &/' "$S/src/modules/lua/engine_lua.c"
-  grep -q dllexport "$S/src/modules/lua/engine_lua.c"
+  sed -i 's/^int ValkeyModule_On[A-Za-z]*_lua(/__attribute__((dllexport)) &/' "$S/src/modules/lua/engine_lua.c"
+  [ "$(grep -c dllexport "$S/src/modules/lua/engine_lua.c")" = 2 ] # it is loaded, and unloaded at a stop
   ARGS+=("CFLAGS=-Wno-char-subscripts -D_GNU_SOURCE -DFD_SETSIZE=4096")
 fi
 
