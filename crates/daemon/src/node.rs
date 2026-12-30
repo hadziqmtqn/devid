@@ -404,8 +404,9 @@ impl Found {
         let name = if self.tool == "node" { "Node.js" } else { self.tool };
         let version = self.version.as_ref().map_or(String::new(), |v| format!(" {v}"));
         match (self.launcher, self.by) {
+            // A launcher of nobody Devid knows is a program that does not say its version.
+            (_, "") => format!("{name}{version} ({})", self.path.display()),
             (true, by) => format!("{name}{version} ({by}'s launcher)"),
-            (false, "") => format!("{name}{version} ({})", self.path.display()),
             (false, by) => format!("{name}{version} ({by})"),
         }
     }
@@ -1594,6 +1595,9 @@ mod tests {
         let look = f.look(&[&volta, &asdf, &f.root.join("opt/bin")]);
         let found: Vec<(&str, &str, bool)> = look.find().iter().map(|o| (o.tool, o.by, o.launcher)).collect();
         assert_eq!(found, [("node", "Volta", true), ("pnpm", "asdf", true), ("yarn", "Corepack", true)]);
+        assert_eq!(look.find()[1].text(), "pnpm (asdf's launcher)");
+        let own = program(f.root.join("own/pnpm"));
+        assert_eq!(f.look(&[&f.root.join("own")]).find()[0].text(), format!("pnpm ({})", own.display()));
         assert!(!ran.exists(), "none of them ran");
     }
 
