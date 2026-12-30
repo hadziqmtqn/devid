@@ -52,9 +52,10 @@ jobs:
     # started on demand by Devid's pool, and an on-demand site's dev server wakes through the wake
     # port. W3d: the elevated step for real (the runner is an administrator, so UAC asks nothing):
     # the NRPT rule, the CA in the machine's Root store and its CRL, then uninstall. A test home, and
-    # PHP, nginx and Caddy from upstream until a runtime release carries Windows builds.
+    # PHP, nginx and Caddy from upstream until a runtime release carries Windows builds. Phase 21 N5:
+    # two Ghost sites by Ghost's own installer.
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
