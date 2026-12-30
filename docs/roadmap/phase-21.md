@@ -433,6 +433,35 @@ So Ghost is slow on that Windows, and the visitor sees Devid's "Starting" page m
 
 **Then 0.28.0:** its version pull request with the README, the release, the guide, and the closing docs.
 
+### rc.1 results (2026-12-30)
+
+0.28.0-rc.1 was published at 05:22 UTC (run 52682857698): 11 files that match `checksums.txt`, and `devid-latest` and GitHub's Latest still on 0.27.0. Before it, CI made both Ghost sites on an Intel Mac for the first time: made in 99 s (SQLite) and 81 s (MySQL 8.4), with the first page after 12 s and 19 s.
+
+**On the owner's M1** (macOS 27.3, nvm with Node 24.24.0 and 24.22.3, DBngin's MySQL and PostgreSQL running):
+
+| Step | Result |
+|---|---|
+| rc.1 over 0.27.0 | 4 s, a site away for about 0.6 s; settings, the 15 sites, databases, `node`, `npm` and the shell's startup files as before; doctor all good |
+| `devid node` | finds nvm's two versions and its pnpm, and downloads nothing |
+| `devid node install 24`, which nvm has | says so and stops without `--yes` |
+| `devid node install 26` | 31 MB; `node26` works, and `node` stays nvm's |
+| `devid node use 26` | says beforehand that nvm's folder comes first on PATH, so the terminal keeps nvm's; with `--yes`, doctor names that as a problem with its fix, and `own` clears it |
+| Ghost on SQLite | made in 11.4 s; first page after 3.4 s, after idle 1.6 s |
+| Ghost on MySQL 8.4 (3307, beside DBngin's 3306) | made in 17.2 s; first page after 7.6 s, after idle 1.5 s |
+| In both: an account at `/ghost`, signing in, an uploaded image, the letter in Mail, the idle stop | passed; 178 MB and 233 MB of memory right after use |
+| Vite with `--pm bun` | Devid's Bun installed without a question (`--yes`), first page after 0.9 s |
+| `.nvmrc` | 22, which is not there: the command says so and runs on nvm's default; 26: Devid's |
+| `devid mcp` | 14 tools, 24 with `--allow-changes`; `node_versions` answers |
+| Removing Node.js, Bun and Corepack | nothing of them is left in `~/.devid` |
+
+Found on the way, none of it new in 0.28:
+
+1. **A site whose folder is missing loses its "on demand" setting** at the next change of any setting: without the folder its type is no longer a proxy, so `drop_stale_on_demand` (D-054) forgets it. The two folders this happened to were gone before the test. For a folder that was only moved, or is on a disk that is not mounted, the setting should stay.
+2. **`devid unlink` keeps the site's settings** (`[apps.<name>]`), and `devid app reset` no longer finds the site.
+3. `devid node use own --site <name>` answers that "own" is not a series, without naming `default`, which is what takes a site's choice back.
+
+**Not checked yet:** the app's Node.js page and Ghost's sheet in the installed app, a Linux VM, and Windows.
+
 ## Milestones
 
 | # | Milestone | Done when |
