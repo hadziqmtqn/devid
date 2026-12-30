@@ -198,6 +198,25 @@ jobs:
       - run: cargo build --bin devid
       - run: scripts/db-e2e.sh target/debug/devid
 
+  node-e2e:
+    # Phase 21 N3 (D-072): Devid's Node.js, Bun and pnpm from their makers, as node-latest pins them,
+    # alone and beside a real nvm; no sudo. Arch runs the same script in its VM, in arch-e2e, and
+    # Windows has its part in windows-e2e.ps1.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: node-e2e
+      - run: cargo build --bin devid
+      - run: scripts/node-e2e.sh target/debug/devid
+
   linux-e2e:
     # Devid on Linux end to end (Phase 12 L3, D-057): the static musl build runs `devid setup` with
     # its real root step (the runner allows sudo), serves a site over HTTPS to curl and headless
@@ -283,8 +302,9 @@ jobs:
     # under QEMU/KVM, set up like a desktop install (NetworkManager, systemd-resolved off). There
     # setup turns systemd-resolved on and trusts the CA through p11-kit, and uninstall must put
     # /etc/resolv.conf and systemd-resolved back as they were. Then linux-app-e2e.sh installs a
-    # stand-in for the desktop app (Phase 19 X3), and db-e2e.sh runs the databases with the musl build
-    # (Phase 14 D5), so every pull request checks them on macOS, Ubuntu and Arch.
+    # stand-in for the desktop app (Phase 19 X3), and node-e2e.sh (Phase 21 N3) and db-e2e.sh
+    # (Phase 14 D5) run with the musl build, so every pull request checks them on macOS, Ubuntu and
+    # Arch.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -305,6 +325,8 @@ jobs:
         run: scripts/arch-vm.sh e2e target/x86_64-unknown-linux-musl/release/devid
       - name: The desktop app's install and uninstall on Arch, without WebKitGTK
         run: scripts/arch-vm.sh app-e2e target/x86_64-unknown-linux-musl/release/devid
+      - name: Node.js, Bun and pnpm on Arch
+        run: scripts/arch-vm.sh node-e2e target/x86_64-unknown-linux-musl/release/devid
       - name: MySQL, MariaDB, PostgreSQL and MongoDB on Arch
         run: scripts/arch-vm.sh db-e2e target/x86_64-unknown-linux-musl/release/devid
       - uses: actions/upload-artifact@v7

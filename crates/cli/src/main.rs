@@ -46,6 +46,7 @@ fn stdout_failed(e: std::io::Error) -> ! {
 }
 
 mod mcp;
+mod nodes;
 mod setup;
 mod shim;
 mod tui;
@@ -192,11 +193,29 @@ enum Command {
         /// Open the site in the browser when it is ready
         #[arg(long)]
         open: bool,
+        /// Install Devid's Node.js without asking, if the framework needs one that is not here
+        #[arg(long, short)]
+        yes: bool,
         /// List the templates and what each needs
         #[arg(long)]
         list: bool,
     },
-    /// Update installed PHP, nginx and Caddy to the newest versions in Devid's releases
+    /// Node.js: Devid's versions and your own, installing, choosing and removing (`devid node` lists)
+    Node {
+        #[command(subcommand)]
+        action: Option<nodes::NodeAction>,
+    },
+    /// Bun: install, choose or remove Devid's copy
+    Bun {
+        #[command(subcommand)]
+        action: Option<nodes::ToolAction>,
+    },
+    /// pnpm: install, choose or remove Devid's copy
+    Pnpm {
+        #[command(subcommand)]
+        action: Option<nodes::ToolAction>,
+    },
+    /// Update what Devid installed (PHP, the web servers, databases, Node.js…) to its newest versions
     Update {
         /// Only show what would be updated
         #[arg(long)]
@@ -834,9 +853,9 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
             })
         }
         Command::ShellPath { state } => shell_path(paths, state.as_deref()),
-        Command::New { template, name, path, php, db, kit, multisite, open, list } => match (template, name) {
+        Command::New { template, name, path, php, db, kit, multisite, open, yes, list } => match (template, name) {
             (Some(template), Some(name)) if !list => {
-                new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, open })
+                new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, open, yes })
             }
             (Some(_), None) if !list => Err("name the project: `devid new <template> <name>`".into()),
             _ => send(Request::NewTemplates).map(|v| print_templates(&v["templates"])),
@@ -861,6 +880,9 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
         }),
         Command::Mail { action } => mail(action, paths),
         Command::Db { action } => db(action, paths),
+        Command::Node { action } => nodes::node(paths, action),
+        Command::Bun { action } => nodes::tool(paths, "bun", action),
+        Command::Pnpm { action } => nodes::tool(paths, "pnpm", action),
         Command::Mcp { cwd, allow_changes, action } => match action {
             None => mcp::run(paths, cwd, allow_changes),
             Some(McpAction::Add { agent, allow_changes }) => mcp::add(paths, &agent, allow_changes),
@@ -893,6 +915,8 @@ fn shell_path(paths: &Paths, state: Option<&str>) -> Result<(), String> {
     use devid_daemon::install;
     let files = |list: &[PathBuf]| list.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" and ");
     let rcs = install::rc_files();
+    let commands: Vec<String> =
+        install::commands().into_iter().map(String::from).chain(install::linked_node(paths)).collect();
     match state {
         None => {
             let on = rcs.iter().all(|rc| install::rc_has_line(paths, rc));
@@ -902,7 +926,7 @@ fn shell_path(paths: &Paths, state: Option<&str>) -> Result<(), String> {
                 files(&rcs)
             );
             println!("folder:    {}", install::bin_dir(paths).display());
-            println!("commands:  {}", install::commands().join(", "));
+            println!("commands:  {}", commands.join(", "));
         }
         Some(state) => {
             let on = state == "on";
@@ -913,7 +937,7 @@ fn shell_path(paths: &Paths, state: Option<&str>) -> Result<(), String> {
                     println!("put {} first on PATH in {}", install::bin_dir(paths).display(), files(&changed));
                     // Windows' shells cannot read a changed PATH again.
                     let reload = if cfg!(windows) { "" } else { " (or run `exec $SHELL`)" };
-                    println!("open a new terminal{reload} to use: {}", install::commands().join(", "));
+                    println!("open a new terminal{reload} to use: {}", commands.join(", "));
                 }
                 (false, true) => println!("Devid's PATH line is not in {}", files(&rcs)),
                 (false, false) => {
@@ -1631,6 +1655,9 @@ fn print_status(v: &serde_json::Value, json: bool) {
     println!("  CA:          {}", v["ca"].as_str().unwrap_or("?"));
     println!("  sites:       {}", v["sites"]);
     println!("  default PHP: {}", v["default_php"].as_str().unwrap_or("?"));
+    if let Some(line) = nodes::status_line(&v["node"]) {
+        println!("  Node.js:     {line}");
+    }
     let app = match v["login_item"].is_string() {
         _ if !platform::APP_AT_LOGIN => "",
         true => ", app opens",
@@ -1751,7 +1778,7 @@ fn print_templates(list: &serde_json::Value) {
         }
     }
     let from = if cfg!(windows) { "from your PATH" } else { "nvm's default" };
-    println!("The Node.js templates use your own Node ({from}) and npm.");
+    println!("The Node.js templates use your own Node.js ({from}), or Devid's (`devid node`).");
 }
 
 struct NewArgs {
@@ -1763,6 +1790,7 @@ struct NewArgs {
     kit: Option<String>,
     multisite: Option<String>,
     open: bool,
+    yes: bool,
 }
 
 /// `devid new <template> <name>`: with no parked folder and no --path, offer to park ~/Sites; then
@@ -1798,6 +1826,7 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
             println!("parked {folder}");
         }
     }
+    let name = a.name.clone();
     let req = Request::NewProject {
         template: a.template,
         name: a.name,
@@ -1807,8 +1836,13 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
         kit: a.kit,
         multisite: a.multisite,
     };
-    let reply = new_with_progress(paths, req, |label| println!("  → {label}"));
-    let v = reply?;
+    let make = || new_with_progress(paths, req.clone(), |label| println!("  → {label}"));
+    let v = match make() {
+        Ok(v) => v,
+        // D-072: a framework that wants another Node.js; the job stopped before it made anything.
+        Err(e) if !nodes::offer_for_project(paths, &name, a.yes)? => return Err(e),
+        Err(_) => make()?,
+    };
     let s = |v: &serde_json::Value| v.as_str().unwrap_or("?").to_string();
     println!("\n{} is ready: {}", s(&v["name"]), s(&v["url"]));
     println!("  folder   {}", s(&v["path"]));

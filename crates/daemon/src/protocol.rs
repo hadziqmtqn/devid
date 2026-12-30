@@ -359,6 +359,50 @@ pub enum Request {
         #[serde(default)]
         delete_data: bool,
     },
+    /// D-072: Devid's Node.js, Bun and pnpm, the user's own copies, what a new terminal runs, and the
+    /// sites that choose or ask for a Node.js. It reads a new terminal's PATH, so it takes a moment.
+    NodeList,
+    /// What installing `tool` ("node", "bun" or "pnpm") would download, and the user's own copy that
+    /// makes it unnecessary. Without a `series`, the newest one that runs here and meets `range`.
+    NodePlan {
+        tool: String,
+        #[serde(default)]
+        series: Option<String>,
+        #[serde(default)]
+        range: Option<String>,
+    },
+    /// Install the newest build. The first one decides whose copy is the default: the user's own
+    /// where there is one.
+    NodeInstall {
+        tool: String,
+        #[serde(default)]
+        series: Option<String>,
+    },
+    /// Whose copy is the default: a Node.js series, "devid" for Bun and pnpm, or "own". It replies
+    /// `ask` instead of moving a terminal away from the user's copy, unless `yes`.
+    NodeUse {
+        tool: String,
+        to: String,
+        #[serde(default)]
+        yes: bool,
+    },
+    /// A site's own Node.js series; without a `series` it goes by its files and the default again.
+    NodeSite {
+        #[serde(default)]
+        series: Option<String>,
+        #[serde(default)]
+        site: Option<String>,
+        cwd: String,
+    },
+    /// Remove Devid's copy; the packages of its `npm install -g` stay. It replies `ask` when sites
+    /// are set to it, unless `yes`.
+    NodeRemove {
+        tool: String,
+        #[serde(default)]
+        series: Option<String>,
+        #[serde(default)]
+        yes: bool,
+    },
     /// D-063: the templates `devid new` offers, with what each needs that this computer lacks.
     NewTemplates,
     /// D-063: make a project with its framework's own tool, then serve it at `<name>.<tld>`. `path`

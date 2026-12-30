@@ -5,7 +5,7 @@ use crate::{HelperAction, helper, helper_plan, request};
 use devid_daemon::{
     ca,
     config::Config,
-    db, helper as h, install,
+    db, helper as h, install, node,
     paths::{Paths, user_home},
     php, phpext, platform,
     protocol::Request,
@@ -601,10 +601,50 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
         );
     }
 
+    node_checks(paths, &mut check);
+
     for (ok, what, fix) in platform::os_checks(paths) {
         check(ok, &what, &fix);
     }
     Ok(checks)
+}
+
+/// Node.js (D-072): which one a new terminal runs, and the sites that do not get what they ask for.
+/// Nothing to say on a computer without one.
+fn node_checks(paths: &Paths, check: &mut impl FnMut(bool, &str, &str)) {
+    let config = match paths.config().is_file().then(|| Config::load_or_create(&paths.config())) {
+        Some(Ok(config)) => config,
+        _ => return,
+    };
+    let report = node::report(paths, &config, &node::Look::terminal(paths));
+    for (tool, mine) in [("node", "Node.js"), ("bun", "Bun"), ("pnpm", "pnpm")] {
+        let terminal = &report["terminal"][tool];
+        let text = terminal["text"].as_str().unwrap_or_default();
+        let default = report[if tool == "node" { "default" } else { tool }].as_str().unwrap_or_default();
+        let devids = !matches!(default, "" | "own");
+        match terminal["runs"].as_str() {
+            // Devid's commands off PATH is a check of its own, above.
+            Some("nothing") if default == "own" => check(
+                false,
+                &format!("{tool} in a new terminal: none, and the setting is your own"),
+                &format!("`devid {tool}` shows what is here, and `devid {tool} use` makes Devid's the default"),
+            ),
+            Some("nothing") => {}
+            Some("own") if devids && terminal["on_path"] == true => check(
+                false,
+                &format!("{tool} in a new terminal is yours, {text}, though Devid's {mine} is the default"),
+                &format!("{}; or `devid {tool} use own` makes yours the default", platform::NODE_ORDER),
+            ),
+            _ => check(true, &format!("{tool} in a new terminal: {text}"), ""),
+        }
+    }
+    for site in report["choices"].as_array().into_iter().flatten() {
+        if let Some(problem) = site["problem"].as_str() {
+            let gets =
+                site["version"].as_str().map_or("no version of Devid's choice".into(), |v| format!("Node.js {v}"));
+            check(false, &format!("{} runs on {gets}", site["site"].as_str().unwrap_or("?")), problem);
+        }
+    }
 }
 
 pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bool) -> Result<(), String> {
@@ -696,7 +736,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool, purge: bool, delete_databases: bo
     }
     if !purge {
         println!(
-            "  kept {} (PHP, config, CA, certificates, databases); `devid uninstall --purge` removes all but the databases",
+            "  kept {} (PHP, Node.js, config, CA, certificates, databases); `devid uninstall --purge` removes all but the databases",
             paths.home.display()
         );
     }

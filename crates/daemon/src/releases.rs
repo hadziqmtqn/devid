@@ -7,6 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// D-038: the PHP, nginx and Caddy builds are the rolling `runtime-latest` release; GitHub's
@@ -22,6 +23,17 @@ pub const LATEST: &str = "latest";
 /// manifest, which Devid reads only to install or update a database (D-061).
 pub const DB_MANIFEST_URL: &str =
     "https://github.com/hadziqmtqn/devid-binaries/releases/download/db-latest/manifest.json";
+/// D-072: Node.js, Bun, pnpm and Corepack. This release holds only a manifest: the files are their
+/// makers' own, at the versions and SHA-256 it names. Read only to install or update one of them.
+pub const NODE_MANIFEST_URL: &str =
+    "https://github.com/hadziqmtqn/devid-binaries/releases/download/node-latest/manifest.json";
+/// The one place each of them may come from (D-072), which widens D-016 by exactly these.
+const MAKERS: [(&str, &str); 4] = [
+    ("node", "https://nodejs.org/dist/"),
+    ("bun", "https://github.com/oven-sh/bun/releases/download/"),
+    ("pnpm", "https://github.com/pnpm/pnpm/releases/download/"),
+    ("corepack", "https://registry.npmjs.org/corepack/-/"),
+];
 
 fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
@@ -38,6 +50,11 @@ pub fn db_manifest_url() -> String {
     std::env::var("DEVID_DB_MANIFEST_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| DB_MANIFEST_URL.into())
 }
 
+/// `DEVID_NODE_MANIFEST_URL` overrides the location of Node.js's manifest, as the two above.
+pub fn node_manifest_url() -> String {
+    std::env::var("DEVID_NODE_MANIFEST_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| NODE_MANIFEST_URL.into())
+}
+
 /// Artifacts must live where the manifest lives: the official release prefix, or for an override
 /// the override's own folder.
 fn trusted_prefix(manifest: &str) -> String {
@@ -46,6 +63,16 @@ fn trusted_prefix(manifest: &str) -> String {
     } else {
         manifest.rsplit_once('/').map(|(dir, _)| format!("{dir}/")).unwrap_or_default()
     }
+}
+
+/// Where a file of `tool` ("node-26", "bun"…) must come from: its maker, or for an override the
+/// override's own folder. Empty, which `download_under` refuses, for anything else.
+fn maker_prefix(manifest: &str, tool: &str) -> String {
+    if manifest != NODE_MANIFEST_URL {
+        return trusted_prefix(manifest);
+    }
+    let name = tool.split_once('-').map_or(tool, |(name, _)| name);
+    MAKERS.iter().find(|(maker, _)| *maker == name).map_or(String::new(), |(_, prefix)| (*prefix).into())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +109,7 @@ pub fn fetch(url: &str, dest: &Path) -> io::Result<()> {
 fn fetch_with(url: &str, dest: &Path, more: &[&str]) -> io::Result<()> {
     let local_release = manifest_url().starts_with("file://")
         || db_manifest_url().starts_with("file://")
+        || node_manifest_url().starts_with("file://")
         || release_base().starts_with("file://");
     let proto = if url.starts_with("file://") && local_release { "=file" } else { "=https" };
     curl(url, dest, &[&["--proto", proto], more].concat())
@@ -179,13 +207,23 @@ pub fn fetch_db_manifest(paths: &crate::paths::Paths) -> io::Result<Value> {
     fetch_manifest_to(paths, &db_manifest_url(), "db-manifest.json")
 }
 
+/// The manifest of Node.js, Bun, pnpm and Corepack (D-072), in a file of its own.
+pub fn fetch_node_manifest(paths: &crate::paths::Paths) -> io::Result<Value> {
+    fetch_manifest_to(paths, &node_manifest_url(), "node-manifest.json")
+}
+
 fn fetch_manifest_to(paths: &crate::paths::Paths, url: &str, file: &str) -> io::Result<Value> {
+    static FETCHES: AtomicU64 = AtomicU64::new(0);
     let dir = paths.home.join("downloads");
     fs::create_dir_all(&dir)?;
-    let dest = dir.join(file);
-    fetch(url, &dest)?;
-    let manifest: Value =
-        serde_json::from_str(&fs::read_to_string(&dest)?).map_err(|e| err(format!("bad manifest: {e}")))?;
+    // A name of its own while it arrives: a list and an update may read the same manifest at once.
+    let part = dir.join(format!("{file}.{}", FETCHES.fetch_add(1, Ordering::Relaxed)));
+    let text = fetch(url, &part).and_then(|()| fs::read_to_string(&part));
+    let _ = match text.is_ok() {
+        true => fs::rename(&part, dir.join(file)),
+        false => fs::remove_file(&part),
+    };
+    let manifest: Value = serde_json::from_str(&text?).map_err(|e| err(format!("bad manifest: {e}")))?;
     if manifest["schema"] != 1 {
         return Err(err(format!("unsupported manifest schema {}; update devid", manifest["schema"])));
     }
@@ -208,6 +246,16 @@ pub fn db_artifact(manifest: &Value, engine: &str, series: Option<&str>) -> Opti
         sha256: entry["sha256"].as_str()?.to_lowercase(),
         size: entry["size"].as_u64().unwrap_or(0),
     })
+}
+
+/// The oldest macOS this system's build of a tool in Node.js's manifest runs on ("13.5"); None on the
+/// other systems.
+pub fn macos_min(manifest: &Value, tool: &str, series: Option<&str>) -> Option<String> {
+    let slot = match series {
+        Some(s) => &manifest[tool][s],
+        None => &manifest[tool],
+    };
+    slot["arch"][crate::platform::arch_key()]["macos_min"].as_str().map(String::from)
 }
 
 /// The series of `engine` the database manifest has a build of for this system, oldest first.
@@ -272,7 +320,10 @@ fn digest_hex(path: &Path, algorithm: &'static ring::digest::Algorithm) -> io::R
 
 /// Where `download` writes `artifact`'s archive while it arrives (its size there is the progress).
 pub fn archive_path(paths: &crate::paths::Paths, artifact: &Artifact) -> PathBuf {
-    paths.home.join("downloads").join(format!("{}-{}.tar.gz", artifact.tool, artifact.version))
+    // Node's makers use other kinds of archive (D-072).
+    let kind = ["zip", "tar.xz", "tgz"].into_iter().find(|k| artifact.url.ends_with(&format!(".{k}")));
+    let kind = kind.unwrap_or("tar.gz");
+    paths.home.join("downloads").join(format!("{}-{}.{kind}", artifact.tool, artifact.version))
 }
 
 /// Download, verify and unpack `artifact`; returns the unpacked folder (deleted and recreated per call).
@@ -285,9 +336,15 @@ pub fn download_db(paths: &crate::paths::Paths, artifact: &Artifact) -> io::Resu
     download_under(paths, artifact, &trusted_prefix(&db_manifest_url()))
 }
 
+/// `download` for an artifact of Node.js's manifest, from its maker (D-072).
+pub fn download_node(paths: &crate::paths::Paths, artifact: &Artifact) -> io::Result<PathBuf> {
+    download_under(paths, artifact, &maker_prefix(&node_manifest_url(), &artifact.tool))
+}
+
 fn download_under(paths: &crate::paths::Paths, artifact: &Artifact, prefix: &str) -> io::Result<PathBuf> {
     if prefix.is_empty() || !artifact.url.starts_with(prefix) {
-        return Err(err(format!("refusing {}: not under {prefix}", artifact.url)));
+        let from = if prefix.is_empty() { "a place Devid trusts" } else { prefix };
+        return Err(err(format!("refusing {}: not under {from}", artifact.url)));
     }
     if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(err(format!("manifest has no valid sha256 for {}", artifact.url)));
@@ -296,6 +353,10 @@ fn download_under(paths: &crate::paths::Paths, artifact: &Artifact, prefix: &str
     fs::create_dir_all(&dir)?;
     let name = format!("{}-{}", artifact.tool, artifact.version);
     let archive = archive_path(paths, artifact);
+    if is_zip(&archive) {
+        // A Linux without a program for it says so now, not after the download.
+        crate::platform::unzip_command(&archive, &dir).map_err(err)?;
+    }
     fetch(&artifact.url, &archive)?;
     let actual = sha256_hex(&archive)?;
     if actual != artifact.sha256 {
@@ -308,12 +369,39 @@ fn download_under(paths: &crate::paths::Paths, artifact: &Artifact, prefix: &str
     let unpacked = dir.join(&name);
     let _ = fs::remove_dir_all(&unpacked);
     fs::create_dir_all(&unpacked)?;
-    let status = Command::new(crate::sys::tar()).arg("-xzf").arg(&archive).arg("-C").arg(&unpacked).status()?;
+    let done = unpack(&archive, &unpacked);
     let _ = fs::remove_file(&archive);
-    if !status.success() {
-        return Err(err(format!("could not unpack {}", archive.display())));
+    if done.is_err() {
+        let _ = fs::remove_dir_all(&unpacked);
     }
-    Ok(unpacked)
+    done.map(|()| unpacked)
+}
+
+fn is_zip(archive: &Path) -> bool {
+    archive.extension().is_some_and(|e| e == "zip")
+}
+
+/// Unpacks `archive` into the folder `dir`. tar sees by itself how an archive is compressed.
+fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
+    let mut cmd = match is_zip(archive) {
+        true => crate::platform::unzip_command(archive, dir).map_err(err)?,
+        false => {
+            let mut tar = Command::new(crate::sys::tar());
+            tar.arg("-xf").arg(archive).arg("-C").arg(dir);
+            tar
+        }
+    };
+    crate::sys::no_console(&mut cmd);
+    let out = cmd.output().map_err(|e| err(format!("{}: {e}", cmd.get_program().to_string_lossy())))?;
+    match out.status.success() {
+        true => Ok(()),
+        // GNU tar names the program it lacks, such as xz.
+        false => Err(err(format!(
+            "could not unpack {}: {}",
+            archive.display(),
+            String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("no reason given").trim()
+        ))),
+    }
 }
 
 /// Download one file from GitHub's Latest release (the newest devid, D-038) into ~/.devid/downloads.
@@ -411,6 +499,52 @@ mod tests {
         curl(&url, &dest, &["--proto", "=file"]).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "x");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Node.js and the rest come from their makers (D-072), each only from its own address, and only
+    /// with a checksum of ours.
+    #[test]
+    fn a_makers_download_comes_from_its_own_address() {
+        let under = |tool: &str| maker_prefix(NODE_MANIFEST_URL, tool);
+        assert_eq!(under("node-24"), "https://nodejs.org/dist/");
+        assert_eq!(under("bun"), "https://github.com/oven-sh/bun/releases/download/");
+        assert_eq!(under("pnpm"), "https://github.com/pnpm/pnpm/releases/download/");
+        assert_eq!(under("corepack"), "https://registry.npmjs.org/corepack/-/");
+        assert_eq!(under("php-8.5"), "", "nothing else");
+
+        let paths =
+            crate::paths::Paths { home: std::env::temp_dir().join(format!("devid-maker-{}", std::process::id())) };
+        let artifact = |url: &str, sha256: &str| Artifact {
+            tool: "bun".into(),
+            version: "1.5.0".into(),
+            url: url.into(),
+            sha256: sha256.into(),
+            size: 1,
+        };
+        let refused = |a: &Artifact| download_under(&paths, a, &under("bun")).unwrap_err().to_string();
+        let sum = "a".repeat(64);
+        for url in [
+            "https://nodejs.org/dist/bun.zip",
+            "https://github.com/oven-sh/bun-evil/releases/download/x.zip",
+            "http://github.com/oven-sh/bun/releases/download/x.zip",
+        ] {
+            assert!(refused(&artifact(url, &sum)).starts_with("refusing"), "{url}");
+        }
+        let url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-darwin-aarch64.zip";
+        assert!(refused(&artifact(url, "")).contains("no valid sha256"));
+        assert!(!paths.home.join("downloads").exists(), "nothing was fetched");
+    }
+
+    #[test]
+    fn a_mac_may_be_too_old_for_a_build() {
+        let arch = crate::platform::arch_key();
+        let manifest = serde_json::json!({
+            "node": {"24": {"arch": {arch: {"macos_min": "13.5"}}}}, "pnpm": {"arch": {arch: {"macos_min": "11.0"}}},
+            "corepack": {"arch": {arch: {}}}
+        });
+        assert_eq!(macos_min(&manifest, "node", Some("24")).as_deref(), Some("13.5"));
+        assert_eq!(macos_min(&manifest, "pnpm", None).as_deref(), Some("11.0"));
+        assert_eq!(macos_min(&manifest, "corepack", None), None);
     }
 
     #[test]

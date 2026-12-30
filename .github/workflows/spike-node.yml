@@ -1,0 +1,196 @@
+name: Spike Node (Phase 21 N1)
+
+# Phase 21 N1 (docs/roadmap/phase-21.md, D-072): Node.js, Bun, pnpm, Yarn and Ghost on GitHub's
+# runners, beside nvm, fnm, Volta and the computer's own Node. It runs only on its own branches and
+# publishes nothing; the scripts are in spike/node/. A green run only means that they ran: the
+# answers are the lines they print, where DIFF and FAIL mark what differs.
+
+on:
+  push:
+    branches: [phase21-plan, 'spike/node-**']
+    paths: ['spike/node/**', .github/workflows/spike-node.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: spike-node-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITHUB_TOKEN: ${{ github.token }} # fetch.py asks GitHub's API for Bun's and pnpm's newest release
+  DEVID: https://github.com/hadziqmtqn/devid-binaries/releases/latest/download
+
+jobs:
+  shims:
+    # Questions 1 to 7 on macOS and Ubuntu.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The programs
+        run: |
+          python3 -I spike/node/fetch.py "$RUNNER_TEMP/rt"
+          cd "$RUNNER_TEMP/rt"
+          for b in node-22/bin/node node-24/bin/node node-26/bin/node bun/bun pnpm/pnpm; do
+            echo "== $b: $("./$b" --version 2>&1 | tail -1)"
+            if [ "$RUNNER_OS" = Linux ]; then
+              ldd "$b" 2>&1 | sed 's/ (0x.*//' | tr -s '\t\n' ' '; echo
+              echo "newest glibc symbol: $(objdump -T "$b" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)"
+            else
+              vtool -show-build "$b" | grep minos || otool -l "$b" | grep -A3 VERSION_MIN
+            fi
+          done
+      - name: fish and zsh
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq && sudo apt-get install -y -qq fish zsh >/dev/null
+          elif [ "$RUNNER_ARCH" = ARM64 ]; then HOMEBREW_NO_AUTO_UPDATE=1 brew install -q fish >/dev/null
+          fi # Homebrew has no builds for Intel Macs any more: fish would compile for longer than this job may run
+      - name: The shims, global packages and Yarn
+        run: spike/node/shims.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims"
+      - name: The CA
+        run: spike/node/ca.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/ca"
+      - name: Beside nvm, fnm and Volta, and what is already there
+        run: INSTALL=1 spike/node/managers.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims" "$RUNNER_TEMP/managers"
+      - if: always()
+        run: tail -n 15 "$RUNNER_TEMP"/{shims,managers}/log/* || true
+
+  libraries:
+    # What a fresh Linux lacks: the runners have compilers, and with them libraries a desktop may not.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -I spike/node/fetch.py "$RUNNER_TEMP/rt"
+      - run: |
+          for image in ubuntu:24.04 ubuntu:26.04 archlinux:latest; do
+            echo "== $image"
+            docker run --rm -v "$RUNNER_TEMP/rt:/rt:ro" "$image" sh -c '
+              for b in node-22/bin/node node-24/bin/node node-26/bin/node bun/bun pnpm/pnpm; do
+                echo "$b: $(/rt/$b --version 2>&1 | tail -1); missing: $(ldd /rt/$b 2>&1 | grep "not found" | tr -s "\t\n" " ")"
+              done'
+          done
+
+  ghost:
+    # Question 8 on an Intel Mac and Ubuntu.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, devid: devid-darwin-x86_64, servers: nginx caddy apache }
+          - { os: ubuntu-24.04, devid: devid-linux-x86_64, servers: nginx caddy }
+          - { os: ubuntu-26.04, devid: devid-linux-x86_64, servers: nginx caddy }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Node.js, pnpm, Corepack, the shims and Devid's newest release
+        run: |
+          python3 -I spike/node/fetch.py "$RUNNER_TEMP/rt" node-22 node-24 node-26 pnpm corepack
+          spike/node/shims.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims" "" pick
+          mkdir "$RUNNER_TEMP/devid" && cd "$RUNNER_TEMP/devid"
+          curl -fsSLO "$DEVID/${{ matrix.devid }}" && curl -fsSLO "$DEVID/checksums.txt"
+          grep ' ${{ matrix.devid }}$' checksums.txt | shasum -a 256 -c -
+          chmod +x ${{ matrix.devid }}
+      - name: Ghost's local install
+        run: spike/node/ghost-install.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/shims" "$RUNNER_TEMP/ghost"
+      - name: In the foreground, on each Node
+        run: |
+          for n in 26 24 22; do
+            echo "== Node $n"
+            python3 -I spike/node/ghost-run.py "$RUNNER_TEMP/rt/node-$n/bin/node" "$RUNNER_TEMP/ghost/site" 23680 2 60
+          done
+      - name: As a site of Devid's
+        run: IDLE=1 spike/node/ghost-site.sh "$RUNNER_TEMP/devid/${{ matrix.devid }}" "$RUNNER_TEMP/rt/node-26/bin/node" "$RUNNER_TEMP/ghost/site" ${{ matrix.servers }}
+
+  arch:
+    # Everything on Arch Linux, whose glibc and packages are the newest; Ghost-CLI refuses root.
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 40
+    steps:
+      - run: |
+          pacman -Syu --noconfirm python rust fish zsh curl unzip perl openssl lsof sudo git which >/dev/null 2>&1
+          useradd -m u && echo 'u ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/u
+      - uses: actions/checkout@v7
+      - name: Questions 1 to 8
+        run: |
+          cp -R spike/node /home/u/node && chown -R u /home/u/node
+          cat >/home/u/all.sh <<'S'
+          set -uo pipefail; cd ~
+          python3 -I node/fetch.py rt
+          for b in node-22/bin/node node-24/bin/node node-26/bin/node bun/bun pnpm/pnpm; do echo "== $b: $("rt/$b" --version 2>&1 | tail -1)"; done
+          # Node 26 needs libatomic, which neither base nor base-devel brings
+          sudo pacman -S --noconfirm libatomic 2>&1 | tail -2; pacman -Qo /usr/lib/libatomic.so.1; echo "== node-26 again: $(rt/node-26/bin/node --version)"
+          node/shims.sh rt shims
+          node/ca.sh ~/rt ca
+          INSTALL=1 node/managers.sh rt shims managers
+          tail -n 15 shims/log/* managers/log/*
+          node/ghost-install.sh rt shims ghost
+          python3 -I node/ghost-run.py ~/rt/node-26/bin/node ~/ghost/site 23680 2 60
+          curl -fsSLO "$DEVID/devid-linux-x86_64" && curl -fsSLO "$DEVID/checksums.txt"
+          grep ' devid-linux-x86_64$' checksums.txt | sha256sum -c - && chmod +x devid-linux-x86_64
+          IDLE=1 node/ghost-site.sh ~/devid-linux-x86_64 ~/rt/node-26/bin/node ~/ghost/site nginx caddy
+          S
+          sudo -u u --preserve-env=GITHUB_TOKEN,DEVID env HOME=/home/u USER=u bash /home/u/all.sh
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [shims, managers, ghost]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: The programs
+        run: |
+          python -I spike/node/fetch.py 'C:\n1\rt'
+          cd /c/n1/rt
+          for b in node-22/node node-24/node node-26/node bun/bun pnpm/pnpm; do echo "== $b: $("./$b.exe" --version 2>&1 | tail -1)"; done
+          cat node-26/node_modules/npm/npmrc || true
+      - if: matrix.what == 'shims'
+        name: The CA
+        run: spike/node/ca.sh /c/n1/rt /c/n1/ca
+      - if: matrix.what == 'shims'
+        name: Signatures, and Defender's verdict
+        shell: pwsh
+        run: |
+          $files = 'node-22\node.exe', 'node-24\node.exe', 'node-26\node.exe', 'bun\bun.exe', 'pnpm\pnpm.exe' | ForEach-Object { "C:\n1\rt\$_" }
+          $files | ForEach-Object { $s = Get-AuthenticodeSignature $_; "$_ $($s.Status) $($s.SignerCertificate.Subject)" }
+          scripts/windows-defender-scan.ps1 -WarnOnly @files
+      - if: matrix.what != 'ghost'
+        name: Questions 2 to 6
+        run: python spike/node/windows.py 'C:\n1\rt' 'C:\n1\w' ${{ matrix.what }}
+      - if: matrix.what == 'ghost'
+        name: Ghost's local install, with and without the right to make symbolic links
+        run: |
+          python -m pip install --quiet --disable-pip-version-check psutil pywin32
+          python spike/node/windows.py 'C:\n1\rt' 'C:\n1\w' ghost
+      - if: matrix.what == 'ghost'
+        name: In the foreground, on each Node
+        run: |
+          for n in 26 24 22; do
+            echo "== Node $n"
+            python -I spike/node/ghost-run.py "C:\\n1\\rt\\node-$n\\node.exe" 'C:\n1\w\site' 23680 2 60
+          done
+      - if: matrix.what == 'ghost'
+        name: The ordinary user's Ghost, with its long path
+        run: python -I spike/node/ghost-run.py 'C:\n1\rt\node-26\node.exe' 'C:\n1\w\ordinary-user\Documents\Projects and other work\my-first-ghost-blog' 23680 2 1
+      - if: matrix.what == 'ghost'
+        name: As a site of Devid's
+        run: |
+          cd /c/n1
+          curl -fsSLO "$DEVID/devid-windows-x86_64.exe" && curl -fsSLO "$DEVID/checksums.txt"
+          grep ' devid-windows-x86_64.exe$' checksums.txt | sha256sum -c -
+          cd - && python spike/node/windows.py 'C:\n1\rt' 'C:\n1\w' site 'C:\n1\devid-windows-x86_64.exe'

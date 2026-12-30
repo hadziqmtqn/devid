@@ -263,7 +263,7 @@ pub fn app_agent_program() -> Option<String> {
 /// The user's login shell from the user database. The daemon runs under launchd, whose
 /// environment need not have SHELL; $SHELL is the fallback. DEVID_LOGIN_SHELL comes first, for the
 /// tests and for anyone whose account names a shell they do not use.
-fn login_shell() -> String {
+pub fn login_shell() -> String {
     if let Some(shell) = std::env::var("DEVID_LOGIN_SHELL").ok().filter(|s| !s.is_empty()) {
         return shell;
     }
@@ -537,6 +537,15 @@ pub fn install_binary(paths: &Paths) -> io::Result<()> {
             link_clients(paths, engine, true);
         }
     }
+    // D-072: and the commands of the Node.js, Bun and pnpm that Devid installed.
+    for name in linked_node(paths) {
+        let _ = move_aside(&command_file(paths, &name));
+    }
+    if paths.config().is_file()
+        && let Ok(config) = crate::config::Config::load_or_create(&paths.config())
+    {
+        link_node(paths, &config.node);
+    }
     // What stepped aside and does not run goes now; a running one goes at a later install.
     clean_aside(paths);
     Ok(())
@@ -559,6 +568,57 @@ pub fn link_clients(paths: &Paths, engine: crate::db::Engine, on: bool) {
 /// The database clients `~/.devid/bin` holds now.
 pub fn linked_clients(paths: &Paths) -> Vec<&'static str> {
     crate::db::CLIENTS.into_iter().filter(|c| command_file(paths, c).exists()).collect()
+}
+
+/// The Node.js, Bun and pnpm commands that Devid put in `~/.devid/bin`, as it noted them.
+pub fn linked_node(paths: &Paths) -> Vec<String> {
+    let text = fs::read_to_string(node_links(paths)).unwrap_or_default();
+    text.lines().filter(|n| command_file(paths, n).exists()).map(String::from).collect()
+}
+
+fn node_links(paths: &Paths) -> PathBuf {
+    paths.home.join("node").join("commands")
+}
+
+/// Windows programs start these by their `.cmd` name (`spawn("npm.cmd")`), as Node.js's own are.
+const CMD_NAMES: [&str; 5] = ["npm", "npx", "corepack", "pnpm", "yarn"];
+
+/// Brings the Node.js, Bun and pnpm commands in `~/.devid/bin` in line with what is installed and
+/// whose copy is the default (D-072, `node::commands`). A name it did not put there and no longer
+/// wants stays: only its own notes say what it may delete. Without an installed devid (a test
+/// daemon) nothing is linked.
+pub fn link_node(paths: &Paths, node: &crate::config::Node) {
+    let target = installed_bin(paths);
+    let wanted = match target.is_file() {
+        true => crate::node::commands(paths, node),
+        false => Default::default(),
+    };
+    let cmd = |name: &str| bin_dir(paths).join(format!("{name}.cmd"));
+    for name in linked_node(paths).iter().filter(|n| !wanted.contains(*n)) {
+        let _ = move_aside(&command_file(paths, name));
+        if cfg!(windows) {
+            let _ = fs::remove_file(cmd(name));
+        }
+    }
+    // A hard link shares its file's size and time; one that is there already stays, since Windows
+    // cannot replace it while it runs.
+    let stamp = |p: &Path| fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    for name in &wanted {
+        let link = command_file(paths, name);
+        if stamp(&link) != stamp(&target) && move_aside(&link).is_ok() {
+            let _ = fs::hard_link(&target, &link);
+        }
+        if cfg!(windows) && CMD_NAMES.contains(&name.as_str()) {
+            let _ = fs::write(cmd(name), format!("@\"%~dp0{name}.exe\" %*\r\n"));
+        }
+    }
+    let notes = node_links(paths);
+    if wanted.is_empty() {
+        let _ = fs::remove_file(notes);
+        return;
+    }
+    let _ = fs::create_dir_all(paths.home.join("node"));
+    let _ = fs::write(notes, wanted.iter().map(|n| format!("{n}\n")).collect::<String>());
 }
 
 /// Download composer.phar with its published SHA-256, if missing.
@@ -705,6 +765,35 @@ mod tests {
             .filter(|n| n.contains(".old"))
             .collect();
         assert!(left.is_empty(), "nothing runs them, so nothing is left aside: {left:?}");
+        fs::remove_dir_all(&paths.home).unwrap();
+    }
+
+    /// `~/.devid/bin` follows the Node.js settings, and Devid deletes only names it put there itself.
+    #[test]
+    fn node_commands_come_and_go_with_the_default() {
+        use crate::{config, node::Tool};
+        let paths = Paths { home: std::env::temp_dir().join(format!("devid-node-link-{}", std::process::id())) };
+        fs::create_dir_all(bin_dir(&paths)).unwrap();
+        fs::write(installed_bin(&paths), "devid").unwrap();
+        let mut node = config::Node::default();
+        link_node(&paths, &node);
+        assert!(!paths.home.join("node").exists(), "no Node.js of Devid's leaves no trace");
+
+        let tool = Tool::Node("24".into());
+        fs::create_dir_all(tool.program(&paths).parent().unwrap()).unwrap();
+        fs::write(tool.program(&paths), "").unwrap();
+        fs::write(tool.dir(&paths).join(".devid-version"), "24.24.0").unwrap();
+        let theirs = command_file(&paths, "mine");
+        fs::write(&theirs, "the user's").unwrap();
+        node.default = "24".into();
+        link_node(&paths, &node);
+        assert_eq!(linked_node(&paths), ["corepack", "node", "node24", "npm", "npx", "yarn"]);
+        assert_eq!(cfg!(windows), bin_dir(&paths).join("npm.cmd").exists());
+        node.default = config::OWN.into();
+        link_node(&paths, &node);
+        assert_eq!(linked_node(&paths), ["node24"]);
+        assert!(!command_file(&paths, "npm").exists() && !bin_dir(&paths).join("npm.cmd").exists());
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), "the user's");
         fs::remove_dir_all(&paths.home).unwrap();
     }
 

@@ -187,6 +187,9 @@ pub fn node_satisfies(v: (u32, u32, u32), range: &str) -> bool {
 /// Laravel's starter kits build with Vite+, which needs Node 22.18+, 24.11+ or 26+ (N1).
 pub const KIT_NODE: &str = "22.18+, 24.11+ or 26+";
 
+/// The same as npm writes it.
+const KIT_RANGE: &str = "^22.18 || ^24.11 || >=26";
+
 pub fn kit_node_ok(v: (u32, u32, u32)) -> bool {
     (v.0 == 22 && v >= (22, 18, 0)) || (v.0 == 24 && v >= (24, 11, 0)) || v.0 >= 26
 }
@@ -383,6 +386,8 @@ pub struct Job {
     pub steps: Vec<(String, StepState)>,
     pub error: Option<String>,
     pub done: bool,
+    /// It stopped for a Node.js that is not here (D-072): `{"range", "found"}`.
+    pub needs_node: Option<Value>,
 }
 
 impl Job {
@@ -395,6 +400,7 @@ impl Job {
             steps: steps(o).into_iter().map(|s| (s.to_string(), StepState::Pending)).collect(),
             error: None,
             done: false,
+            needs_node: None,
         }
     }
 
@@ -440,6 +446,7 @@ impl Job {
             "steps": steps,
             "done": self.done,
             "error": self.error,
+            "needs_node": self.needs_node,
         })
     }
 }
@@ -452,6 +459,11 @@ pub trait Host {
     fn add_account(&self, engine: Engine, name: &str) -> Result<String, String>;
     /// The step that starts now.
     fn step(&self, label: &str);
+    /// D-072: a Node.js that is here and meets `range`, the user's or Devid's.
+    fn node_for(&self, range: &str) -> Option<crate::node::Picked>;
+    /// The job stops because it needs a Node.js that meets `range`, which is not here; `found` is
+    /// the one that is. Whoever asked for the project can offer to install one.
+    fn needs_node(&self, range: &str, found: Option<String>);
 }
 
 /// What a finished job made, beyond the folder.
@@ -464,11 +476,14 @@ pub struct Made {
     /// Commands to save for the site (D-036): name and line.
     pub commands: Vec<(String, String)>,
     pub notes: Vec<String>,
+    /// The Node.js series the project was made on, when it is not the default one (D-072).
+    pub node: Option<String>,
 }
 
 /// Runs the tools: Devid's PHP with its ini (D-008) for Composer, WP-CLI and artisan, everything
 /// with the login shell's environment and nvm's Node (as commands get it), no stdin, and the output
 /// in the job's log.
+#[derive(Clone)]
 pub struct Runner {
     pub env: Env,
     pub log: PathBuf,
@@ -569,10 +584,51 @@ impl Runner {
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .output()
-            .map_err(|_| format!("no Node.js found ({})", crate::platform::NODE_FROM))?;
+            .map_err(|_| no_node())?;
         parse_node_version(&String::from_utf8_lossy(&out.stdout))
             .ok_or_else(|| "`node --version` printed no version".to_string())
     }
+}
+
+/// What is missing, and Devid's way to get it (D-072).
+fn no_node() -> String {
+    format!("no Node.js found ({}); `devid node install` installs one", crate::platform::NODE_FROM)
+}
+
+/// `r` on a Node.js that meets `range` (any, when empty), and its version. Where the default one
+/// does not, another that is here takes its place, for this project and its commands (D-072).
+fn on_node(
+    r: &Runner,
+    host: &dyn Host,
+    cwd: &Path,
+    who: &str,
+    range: &str,
+    made: &mut Made,
+) -> Result<(Runner, (u32, u32, u32)), String> {
+    let has = r.node(cwd);
+    let meets = |v: (u32, u32, u32)| range.is_empty() || node_satisfies(v, range);
+    if let Ok(v) = has
+        && meets(v)
+    {
+        return Ok((r.clone(), v));
+    }
+    let shown = |v: (u32, u32, u32)| format!("{}.{}.{}", v.0, v.1, v.2);
+    if let Some(node) = host.node_for(if range.is_empty() { "*" } else { range }) {
+        r.note(&format!("{who} takes Node.js {} ({}), not the default one", shown(node.version), node.by));
+        made.node = Some(node.version.0.to_string());
+        let mut r = r.clone();
+        let path = r.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(node.bin.clone()).chain(std::env::split_paths(&path)));
+        r.env.retain(|(k, _)| k != "PATH");
+        r.env.push(("PATH".into(), path.map_err(|e| e.to_string())?));
+        return Ok((r, node.version));
+    }
+    host.needs_node(range, has.as_ref().ok().map(|v| shown(*v)));
+    let v = has?;
+    let series = crate::node::SERIES.iter().rev().find(|s| s.parse().is_ok_and(|s| node_satisfies((s, 999, 0), range)));
+    let get = series.map_or(String::new(), |s| format!("; `devid node install {s}` installs one that does"));
+    let range = if range == KIT_RANGE { KIT_NODE } else { range };
+    Err(format!("{who} needs Node.js {range}; this is {}{get}", shown(v)))
 }
 
 /// `--dbpass=…` and the like, as the log shows them.
@@ -665,16 +721,16 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
             fs::write(o.dir.join(file), body).map_err(|e| e.to_string())?;
         }
         "laravel" => {
-            if !o.kit.is_empty() {
-                host.step("Checking Node.js");
-                let v = r.node(&parent)?;
-                if !kit_node_ok(v) {
-                    return Err(format!(
-                        "Laravel's starter kits need Node.js {KIT_NODE}; this is {}.{}.{}",
-                        v.0, v.1, v.2
-                    ));
+            let on_kits_node;
+            let r = match o.kit.is_empty() {
+                true => r,
+                false => {
+                    host.step("Checking Node.js");
+                    let kit = format!("Laravel's {} kit", o.kit);
+                    on_kits_node = on_node(r, host, &parent, &kit, KIT_RANGE, &mut made)?.0;
+                    &on_kits_node
                 }
-            }
+            };
             let account = account(o, host, &mut made)?;
             let package = match o.kit.as_str() {
                 "" => "laravel/laravel".to_string(),
@@ -754,18 +810,9 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
     let parent = o.dir.parent().ok_or("the project folder has no parent")?.to_path_buf();
     let folder = o.dir.file_name().map(|f| f.to_string_lossy().into_owned()).ok_or("the project folder has no name")?;
     host.step("Checking Node.js");
-    let v = r.node(&parent)?;
+    let (r, _) = on_node(r, host, &parent, app.framework, "", made)?;
     let range = r.npm(&parent, &["view", app.framework, "engines.node"])?.trim().trim_matches('\'').to_string();
-    if !range.is_empty() && !node_satisfies(v, &range) {
-        return Err(format!(
-            "{} needs Node.js {range}; this is {}.{}.{} ({})",
-            app.framework,
-            v.0,
-            v.1,
-            v.2,
-            crate::platform::NODE_NEWER
-        ));
-    }
+    let r = &on_node(&r, host, &parent, app.framework, &range, made)?.0;
     host.step(node_create_step(o.template));
     let f = folder.as_str();
     match o.template {
@@ -1083,7 +1130,7 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Val
             let kits: Vec<&str> = t.kits.iter().copied().filter(|k| !k.is_empty()).collect();
             let mut limits = Vec::new();
             if t.node.is_some() && node.is_none() {
-                limits.push(format!("needs Node.js; none found ({})", crate::platform::NODE_FROM));
+                limits.push(format!("needs Node.js; {}", no_node()));
             }
             if t.key != "static" && t.node.is_none() && !php_installed {
                 limits.push("no PHP installed; `devid php install 8.5`".to_string());
@@ -1093,7 +1140,8 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Val
                     Some(v) if kit_node_ok(v) => {}
                     Some(v) => limits
                         .push(format!("the starter kits need Node.js {KIT_NODE}; this is {}.{}.{}", v.0, v.1, v.2)),
-                    None => limits.push(format!("the starter kits need Node.js {KIT_NODE}; none found")),
+                    None => limits
+                        .push(format!("the starter kits need Node.js {KIT_NODE}; `devid node install` installs one")),
                 }
             }
             json!({"template": t.key, "label": t.label, "kits": kits, "dbs": t.dbs, "limits": limits})

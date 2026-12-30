@@ -1,11 +1,13 @@
 //! User commands (D-036, Phase 8 A4): shell lines the owner saves for a site and starts or stops
 //! from Devid. Each runs in the site's folder in its own session (on Windows, `cmd /c` in a job of
-//! its own, D-066), with the login shell's environment, nvm's Node and Devid's `php` first on PATH,
-//! and its output goes straight to its log file. Nothing starts at login and nothing restarts by
-//! itself.
+//! its own, D-066), with the login shell's environment, Devid's `php` and the site's Node.js
+//! (`node::choose`) first on PATH, and its output goes straight to its log file. Nothing starts at
+//! login and nothing restarts by itself.
 
 use crate::{
-    ca, install,
+    ca,
+    config::Config,
+    node,
     paths::Paths,
     sites::{self, Site, ViteTls},
     sys::{self, group_alive},
@@ -131,14 +133,14 @@ impl Commands {
         if let Some(old) = old {
             stop_groups(&[old.pgid]);
         }
-        let (env, warning) = self.env_for(dir);
+        let (env, warnings) = self.env_for(Some(site), dir);
         let log_path = self.paths.log_dir().join(log_name(site, name));
         let open_log = || -> io::Result<File> {
             fs::create_dir_all(self.paths.log_dir())?;
             File::create(&log_path)?;
             // O_APPEND: when the log is cut (cap_log), the command carries on at the new end.
             let mut log = OpenOptions::new().append(true).open(&log_path)?;
-            for line in [warning.as_deref(), note].into_iter().flatten() {
+            for line in warnings.iter().map(String::as_str).chain(note) {
                 writeln!(log, "devid: {line}")?;
             }
             writeln!(log, "$ {run}")?;
@@ -249,9 +251,10 @@ impl Commands {
         groups
     }
 
-    /// The environment for a command in `dir`, and a note for its log when the login shell's
-    /// could not be read.
-    pub fn env_for(&self, dir: &Path) -> (Env, Option<String>) {
+    /// The environment for a command in `dir`, of the site `site` if it is one's, and notes for its
+    /// log: that the login shell's environment could not be read, or that the Node.js the project
+    /// asks for is not here.
+    pub fn env_for(&self, site: Option<&str>, dir: &Path) -> (Env, Vec<String>) {
         let mut cached = self.env.lock().unwrap();
         let login = cached.get_or_insert_with(sys::login_environment);
         let (base, warning) = match login {
@@ -268,18 +271,16 @@ impl Commands {
         if let Some(home) = std::env::var_os("DEVID_HOME").filter(|h| !h.is_empty()) {
             vars.entry(sys::env_name("DEVID_HOME".into())).or_insert(home);
         }
-        let home = vars.get(&OsString::from("HOME")).map_or_else(crate::paths::user_home, PathBuf::from);
-        let nvm = vars.get(&OsString::from("NVM_DIR")).map_or_else(|| home.join(".nvm"), PathBuf::from);
-        // Devid's php and composer shims, then the folder's Node, then the login shell's PATH.
-        let mut path = vec![install::bin_dir(&self.paths)];
-        path.extend(nvm_bin(&nvm, dir));
-        path.extend(
-            vars.get(&OsString::from("PATH")).map(|p| std::env::split_paths(p).collect::<Vec<_>>()).unwrap_or_default(),
-        );
-        if let Ok(joined) = std::env::join_paths(path) {
+        let config = Config::load_or_create(&self.paths.config()).unwrap_or_default();
+        let look = node::Look::new(&self.paths, vars.clone().into_iter().collect());
+        let choice = node::choose(&self.paths, &config.node, site, dir, &look);
+        if let Ok(joined) = std::env::join_paths(node::command_path(&self.paths, &choice, &look)) {
             vars.insert("PATH".into(), joined);
         }
-        (vars.into_iter().collect(), warning)
+        for (name, value) in node::vars(&self.paths) {
+            vars.entry(name.into()).or_insert(value);
+        }
+        (vars.into_iter().collect(), warning.into_iter().chain(choice.problem).collect())
     }
 }
 
@@ -365,74 +366,9 @@ fn start_time(pid: i32) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// nvm's Node `bin` for a folder (D-036): the version in its `.nvmrc`, else nvm's default alias,
-/// as the highest installed `versions/node/v<…>` that matches. None without nvm or a match.
-pub fn nvm_bin(nvm_dir: &Path, folder: &Path) -> Option<PathBuf> {
-    let read = |p: PathBuf| fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let mut want = read(folder.join(".nvmrc")).or_else(|| read(nvm_dir.join("alias/default")))?;
-    // Aliases are files under alias/: default -> lts/* -> lts/jod -> v22.12.0.
-    for _ in 0..5 {
-        let safe = !want.contains("..") && want.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/*".contains(&b));
-        match read(nvm_dir.join("alias").join(&want)).filter(|_| safe) {
-            Some(next) => want = next,
-            None => break,
-        }
-    }
-    let parse =
-        |v: &str| v.trim_start_matches('v').split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
-    let wanted = match want.as_str() {
-        "node" | "stable" => Vec::new(),
-        w => parse(w)?,
-    };
-    let versions = nvm_dir.join("versions/node");
-    fs::read_dir(&versions)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            parse(&name).filter(|v| v.starts_with(&wanted)).map(|v| (v, name))
-        })
-        .max()
-        .map(|(_, name)| versions.join(name).join("bin"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg_attr(
-        windows,
-        ignore = "nvm is Unix-only, and its `lts/*` alias cannot be a Windows file name; Node comes from the user's PATH there"
-    )]
-    #[test]
-    fn nvm_picks_the_highest_matching_installed_node() {
-        let root = std::env::temp_dir().join(format!("devid-nvm-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (nvm, app) = (root.join("nvm"), root.join("app"));
-        for v in ["v20.11.1", "v22.12.0", "v22.9.0", "v24.20.0"] {
-            fs::create_dir_all(nvm.join("versions/node").join(v).join("bin")).unwrap();
-        }
-        fs::create_dir_all(nvm.join("alias/lts")).unwrap();
-        fs::create_dir_all(&app).unwrap();
-        let bin = |v: &str| Some(nvm.join("versions/node").join(v).join("bin"));
-
-        assert_eq!(nvm_bin(&nvm, &app), None, "no .nvmrc and no default alias");
-        fs::write(nvm.join("alias/default"), "24\n").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), bin("v24.20.0"), "default alias");
-        fs::write(app.join(".nvmrc"), "v22").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), bin("v22.12.0"), ".nvmrc wins; 22.12 > 22.9, numerically");
-        fs::write(app.join(".nvmrc"), "lts/*").unwrap();
-        fs::write(nvm.join("alias/lts/*"), "lts/iron").unwrap();
-        fs::write(nvm.join("alias/lts/iron"), "v20.11.1").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), bin("v20.11.1"), "aliases are followed");
-        fs::write(app.join(".nvmrc"), "node").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), bin("v24.20.0"), "node: the newest");
-        fs::write(app.join(".nvmrc"), "18").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), None, "not installed: PATH stays as it is");
-        fs::write(app.join(".nvmrc"), "../../etc/x").unwrap();
-        assert_eq!(nvm_bin(&nvm, &app), None);
-        fs::remove_dir_all(&root).unwrap();
-    }
 
     #[test]
     fn share_url_from_cloudflareds_log() {

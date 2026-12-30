@@ -333,14 +333,88 @@ pub fn login_environment() -> Result<Vec<(OsString, OsString)>, String> {
     if !out.status.success() {
         return Err(format!("{} -l failed ({})", shell.display(), out.status));
     }
-    Ok(out
-        .stdout
+    Ok(environment_of(&out.stdout))
+}
+
+/// What `env -0` printed.
+#[cfg(unix)]
+fn environment_of(output: &[u8]) -> Vec<(OsString, OsString)> {
+    output
         .split(|b| *b == 0)
         .filter_map(|kv| {
             let eq = kv.iter().position(|b| *b == b'=')?;
             Some((os_string_from_bytes(kv[..eq].to_vec()), os_string_from_bytes(kv[eq + 1..].to_vec())))
         })
-        .collect())
+        .collect()
+}
+
+/// The environment of a new terminal, through `$SHELL -l -i -c 'env -0'` (D-072). nvm and Volta are
+/// on PATH only in an interactive shell, since they write to .zshrc and .bashrc. That takes 0.2 to
+/// 0.6 s, or as long as the user's own startup files do, so it is read only when asked for. Ten
+/// seconds at most.
+///
+/// - **Clean:** the shell starts from nothing of this process's PATH, as a terminal does.
+/// - **In a session of its own,** so that it never reaches for the terminal `devid` runs in.
+/// - **Through a file in `run`,** which is made for this and deleted: what the startup files print,
+///   or leave running in the background, does not matter then.
+#[cfg(unix)]
+pub fn terminal_environment(shell: &str, home: &Path, run: &Path) -> Result<Vec<(OsString, OsString)>, String> {
+    use std::{
+        process::Stdio,
+        sync::atomic::{AtomicU32, Ordering},
+        time::{Duration, Instant},
+    };
+    static READS: AtomicU32 = AtomicU32::new(0);
+    const PATH: &str = if cfg!(target_os = "macos") {
+        "/usr/bin:/bin:/usr/sbin:/sbin"
+    } else {
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    };
+    let shell = if shell.is_empty() { "/bin/sh" } else { shell };
+    let dir = run.join(format!("terminal-{}-{}", std::process::id(), READS.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&dir).and_then(|()| set_mode(&dir, 0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dir.join("env");
+    let mut cmd = Command::new(shell);
+    cmd.args(["-l", "-i", "-c", "env -0 > \"$DEVID_TERMINAL_ENV\""])
+        .env_clear()
+        .envs(
+            ["USER", "LOGNAME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"]
+                .iter()
+                .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+        )
+        .env("HOME", home)
+        .env("SHELL", shell)
+        .env("PATH", PATH)
+        .env("TERM", "xterm-256color")
+        .env("DEVID_TERMINAL_ENV", &file)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command_child(&mut cmd);
+    let mut read = || {
+        let mut child = cmd.spawn().map_err(|e| format!("{shell}: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if Instant::now() > deadline {
+                signal_group(child.id() as i32, SIGKILL);
+                let _ = child.wait();
+                return Err(format!("{shell} -l -i took longer than 10 s"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fs::read(&file).map_err(|_| format!("{shell} -l -i did not get to a command"))
+    };
+    let output = read();
+    let _ = fs::remove_dir_all(&dir);
+    Ok(environment_of(&output?).into_iter().filter(|(k, _)| k != "DEVID_TERMINAL_ENV").collect())
+}
+
+/// Windows has no startup files that a new terminal reads before its PATH: what the computer's and
+/// the user's settings say is what it gets.
+#[cfg(windows)]
+pub fn terminal_environment(_shell: &str, _home: &Path, _run: &Path) -> Result<Vec<(OsString, OsString)>, String> {
+    login_environment()
 }
 
 /// Windows has no login shell: what a new process of this user gets from the system's and the
@@ -489,6 +563,26 @@ pub fn exec(cmd: &mut Command) -> io::Error {
         Ok(code) => std::process::exit(code),
         Err(e) => e,
     }
+}
+
+/// Runs `cmd` for a shim that has something to do after it, and returns its exit code. Ctrl+C goes to
+/// both in the terminal's group, and is the program's to handle.
+#[cfg(unix)]
+pub fn run_in_place(cmd: &mut Command) -> io::Result<i32> {
+    let mut program = cmd.spawn()?;
+    // SAFETY: SIG_IGN is a valid disposition; set after the spawn, so the program has its own.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+    }
+    let status = program.wait()?;
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    Ok(status.code().unwrap_or(128 + signal.unwrap_or(0)))
+}
+
+#[cfg(windows)]
+pub fn run_in_place(cmd: &mut Command) -> io::Result<i32> {
+    win32::run_in_place(cmd)
 }
 
 /// SIGTERM (the login service stopping the daemon), SIGINT (Ctrl+C) and SIGHUP all mean "shut

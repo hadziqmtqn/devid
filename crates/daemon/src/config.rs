@@ -41,6 +41,40 @@ pub struct Config {
     /// `devid db start` starts it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub databases: BTreeMap<String, Database>,
+    /// Node.js, Bun and pnpm (D-072): whose copy is the default, and the sites with a Node.js of
+    /// their own choice.
+    #[serde(skip_serializing_if = "Node::is_empty")]
+    pub node: Node,
+}
+
+/// `[node]` (D-072). A default that is not set yet is decided by the first install: the user's own
+/// copy where there is one, else Devid's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Node {
+    /// `OWN`, or the series ("26") that `node` in a terminal and a site's commands get.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub default: String,
+    /// `OWN` or `DEVIDS`: whose `bun` a terminal gets.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bun: String,
+    /// The same for pnpm.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pnpm: String,
+    /// Site name -> series, set with `devid node use <series> --site <name>`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sites: BTreeMap<String, String>,
+}
+
+/// The user's own copy (nvm's, Homebrew's…), which Devid leaves as it is.
+pub const OWN: &str = "own";
+/// Devid's copy of Bun or pnpm, which have no series.
+pub const DEVIDS: &str = "devid";
+
+impl Node {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[databases.<engine>]`: which series Devid runs, on which port, and whether it runs (D-061).
@@ -155,6 +189,7 @@ impl Default for Config {
             apps: BTreeMap::new(),
             mail: Mail::default(),
             databases: BTreeMap::new(),
+            node: Node::default(),
         }
     }
 }
@@ -239,6 +274,15 @@ mod tests {
         assert_eq!(dbs["mysql"], Database { series: "8.4".into(), port: 3307, enabled: true });
         Config::default().save(&path).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("databases"), "no empty [databases] table");
+
+        fs::write(&path, "[node]\ndefault = \"own\"\n[node.sites]\nshop = \"24\"\n").unwrap();
+        let read = Config::load_or_create(&path).unwrap();
+        assert_eq!((read.node.default.as_str(), read.node.sites["shop"].as_str()), (OWN, "24"));
+        read.save(&path).unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap(), read);
+        assert!(!fs::read_to_string(&path).unwrap().contains("bun"), "only what is set is written");
+        Config::default().save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("node"), "no empty [node] table");
 
         fs::write(&path, "server = [").unwrap();
         assert!(Config::load_or_create(&path).is_err(), "invalid TOML is an error, not silently replaced");
