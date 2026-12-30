@@ -43,8 +43,9 @@ const PAGE_WAIT: Duration = Duration::from_secs(5);
 /// How long any other request waits for the dev server.
 const REQUEST_WAIT: Duration = Duration::from_secs(60);
 /// How long Ghost may answer 503 before its visitors get that answer: its own maintenance mode
-/// looks the same. The slowest first start N1 saw, on Windows, took 46 s.
-const BOOT_MAX: Duration = Duration::from_secs(120);
+/// looks the same. The slowest first start seen took 199 s, on a Windows server with two processors
+/// and Defender on.
+const BOOT_MAX: Duration = Duration::from_secs(300);
 /// How often the idle check runs while an on-demand command runs.
 pub const IDLE_CHECK: Duration = Duration::from_secs(30);
 /// The request file is emptied past this size; only its modification time matters.
