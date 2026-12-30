@@ -44,6 +44,9 @@ elif [ "$OS" = linux ]; then
   printf '#!/bin/sh\nexec "%s" ranlib "$@"\n' "$ZIG" >"$WORK/zigranlib"
   chmod +x "$WORK"/zig{cc,ar,ranlib}
   export CC="$WORK/zigcc"
+  # Valkey picks its fastest code for the processor at run time, through a table that GCC's own small
+  # library has and zig's has not.
+  ARGS+=("SERVER_LDFLAGS=$(gcc -print-libgcc-file-name)")
   ARGS+=("CC=$WORK/zigcc" "AR=$WORK/zigar" "RANLIB=$WORK/zigranlib")
 else
   # What valkey-windows changes too: these flags do not exist there, and the server finds its Lua
@@ -79,7 +82,10 @@ fi
 if [ "$OS" = windows ]; then
   ldd "$OUT/bin/valkey-server.exe" "$OUT/bin/valkey-cli.exe" | awk '/\/usr\/bin\// {print $3}' | sort -u |
     while read -r dll; do cp "$dll" "$OUT/bin/"; done
-  find /usr/share/licenses /usr/share/doc -iname '*msys2-runtime*' -o -iname '*cygwin*' -o -ipath '*gcc-libs*' | head
+  # The runtime is LGPL-3 with an exception for linking; GCC's library is GPL-3 with one of its own.
+  cp /usr/share/doc/Cygwin/CYGWIN_LICENSE "$OUT/LICENSES/msys2-runtime.txt"
+  cp /usr/share/licenses/gcc-libs/COPYING3 "$OUT/LICENSES/gcc-libs.txt"
+  cp /usr/share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION "$OUT/LICENSES/gcc-libs-exception.txt"
   pacman -Q msys2-runtime gcc
 fi
 ls -l "$OUT/bin" "$OUT/LICENSES"

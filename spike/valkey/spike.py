@@ -2,7 +2,7 @@
 """Phase 22 C1 (D-073): run Valkey the way Devid would and measure it.
 
   spike/valkey/spike.py <folder with bin/valkey-server> <new work folder> [check ...] [--port 46379]
-                        [--seconds 60] [--hours 5] [--results FILE]
+                        [--seconds 60] [--hours 5] [--set name=value] [--results FILE]
 
 Checks (all but `autosave` and `long` when none is named):
   basics    start, a folder with a space, a taken port, stop with its data saved, a web page's POST
@@ -210,7 +210,8 @@ class Server:
         os.makedirs(self.data)
         self.port, self.p = a.port, None
         self.settings = {"save": "300 1", "maxmemory": "128mb", "maxmemory-policy": "volatile-lru",
-                         "stop-writes-on-bgsave-error": "no", "hz": "10", **settings}
+                         "stop-writes-on-bgsave-error": "no", "hz": "10", **settings,
+                         **dict(x.split("=", 1) for x in getattr(a, "set", None) or [])}
 
     def spawn(self):
         # Valkey on Windows is a Cygwin program: it takes C:/... with forward slashes.
@@ -562,11 +563,17 @@ def main():
     ap.add_argument("--port", type=int, default=46379)
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--hours", type=float, default=5)
+    ap.add_argument("--set", action="append", metavar="NAME=VALUE", help="another setting for every server")
     ap.add_argument("--results")
     a = ap.parse_args()
     a.home, a.work, RESULTS = os.path.abspath(a.home), os.path.abspath(a.work), a.results
     os.makedirs(a.work)
-    print(f"{platform.platform()}, {os.cpu_count()} processors", flush=True)
+    where = ""
+    if WINDOWS:
+        session = wintypes.DWORD()
+        k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session))
+        where = f", session {session.value}"
+    print(f"{platform.platform()}, {os.cpu_count()} processors{where}", flush=True)
     for name in a.checks or [n for n in checks if n not in ("autosave", "long")]:
         print(f"== {name}", flush=True)
         while True:

@@ -18,10 +18,6 @@ defaults:
   run:
     shell: bash
 
-concurrency:
-  group: spike-valkey-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   VALKEY: 9.1.5
 
@@ -145,12 +141,42 @@ jobs:
         run: |
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys|cygwin|\\Git\\' }) -join ';'
           python -I spike\valkey\spike.py 'C:\c1\valkey-${{ matrix.version }}' C:\run --seconds 30 --results C:\results.jsonl
+      - if: matrix.version == '9.2.2'
+        name: 9.2 saving without a second process
+        shell: pwsh
+        run: python -I spike\valkey\spike.py 'C:\c1\valkey-${{ matrix.version }}' C:\run2 basics memory full --set forkless-infrastructure-enabled=yes --set forkless-policy=prefer-forkless --results C:\results.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: results-windows-${{ matrix.name }}
           path: C:\results.jsonl
           if-no-files-found: ignore
+
+  windows-session0:
+    # As Devid's daemon runs it in the background (D-068): a task that needs no password and no sign-in,
+    # in session 0, without the full rights of an administrator.
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: valkey-windows-9.1-O2
+          path: dist
+      - run: mkdir -p /c/v && tar -C /c/v -xzf dist/valkey-*.tar.gz && cp spike/valkey/spike.py /c/v/
+      - shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          "this step is in session $((Get-Process -Id $PID).SessionId)"
+          $a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"`"$py`" -I C:\v\spike.py C:\v C:\run0 basics crash memory full > C:\out.txt 2>&1`""
+          $p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+          Register-ScheduledTask c1 -Action $a -Principal $p | Out-Null
+          Start-ScheduledTask c1
+          Start-Sleep 5
+          while ((Get-ScheduledTask c1).State -eq 'Running') { Start-Sleep 2 }
+          "the task ended with $((Get-ScheduledTaskInfo c1).LastTaskResult)"
+          Get-Content C:\out.txt -Encoding utf8
 
   windows-laravel:
     needs: windows-build
@@ -167,12 +193,16 @@ jobs:
           python -I spike/valkey/laravel.py 'C:\v' 'C:\l'
 
   windows-long:
-    # Five hours of a worker, with 100 MB of data and a save every minute.
+    # Five hours of a worker, with 100 MB of data and a save every minute. Only when the commit asks for
+    # it, and nothing cancels a run: a later push must not end the five hours.
+    if: contains(github.event.head_commit.message, '[long]')
     needs: windows-build
     strategy:
       fail-fast: false
       matrix:
-        name: [9.1-O2, 9.2-O2]
+        include:
+          - { name: 9.1-O2, set: '' }
+          - { name: 9.2-O2, set: '--set forkless-infrastructure-enabled=yes --set forkless-policy=prefer-forkless' }
     runs-on: windows-2025
     timeout-minutes: 340
     steps:
@@ -183,7 +213,7 @@ jobs:
           path: dist
       - run: |
           mkdir -p /c/v && tar -C /c/v -xzf dist/valkey-*.tar.gz
-          python -I spike/valkey/spike.py 'C:\v' 'C:\run' long --hours 5 --results 'C:\results.jsonl'
+          python -I spike/valkey/spike.py 'C:\v' 'C:\run' long --hours 5 ${{ matrix.set }} --results 'C:\results.jsonl'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
