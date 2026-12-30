@@ -103,6 +103,10 @@ pub fn render(paths: &Paths, config: &Config, sites: &[Site]) -> String {
          \x20   sendfile on;\n\
          \x20   gzip on;\n\
          \x20   client_max_body_size 64m;\n\
+         \x20   # The defaults are one cache line, which nginx takes to be 32 bytes on Windows: too small\n\
+         \x20   # for \"https://<name>.test:443\" from a name of 6 characters on.\n\
+         \x20   map_hash_bucket_size 256;\n\
+         \x20   server_names_hash_bucket_size 256;\n\
          \x20   client_body_temp_path {body};\n\
          \x20   fastcgi_temp_path {fastcgi};\n\
          \x20   proxy_temp_path {proxy};\n\
@@ -558,6 +562,10 @@ mod tests {
         assert!(conf.contains("proxy_pass http://localhost:5173;"));
         assert!(conf.contains("proxy_set_header Host localhost:5173;"));
         assert!(conf.contains("map $http_origin $devid_origin_erd_pro {"));
+        assert!(
+            conf.contains("map_hash_bucket_size 256;") && conf.contains("server_names_hash_bucket_size 256;"),
+            "room for a long name's origins and host"
+        );
         for own in
             ["https://erd-pro.test", "https://erd-pro.test:8443", "http://erd-pro.test", "http://erd-pro.test:8088"]
         {
