@@ -250,6 +250,7 @@ Implemented in T5:
 `daemon::sites` gives every site an app type. Details and checks are in `docs/roadmap/phase-8.md`, "A2 as built".
 - **Detection:** `sites::detect` reads marker files in a fixed order and returns a preset key, or None:
   - `artisan` with `laravel/framework`, `spark`, `system/…/CodeIgniter.php`, `bin/console` with `symfony/framework-bundle`, `wp-config.php`;
+  - then a Ghost that Ghost-CLI installed (`.ghost-cli` and `current/index.js`, D-072);
   - then any PHP marker;
   - then `package.json` dependencies (next, nuxt, express/fastify/koa/hono, vite) or a `dev`/`start` script;
   - then `index.html`.
@@ -322,6 +323,9 @@ Implemented in T5:
   - That internal redirect is a GET, but mod_proxy_http still sends the original body to the socket, so the daemon reads and drops any body (`Content-Length` or chunked) before it answers.
   - `X-Devid-Request: %{THE_REQUEST}` carries the original request line. The daemon takes the method from it and answers `307` with `Location` set to the original target (a path that starts with one `/` and has only visible ASCII, else `/`). The client then sends the request again, method and body included; browsers and `fetch` follow a 307, and curl does with `-L`.
   - `Require env REDIRECT_STATUS` refuses a client that asks for `/.devid-wake` itself. If the wake socket does not answer, Apache shows its own 503 page.
+- **Ghost (Phase 21 N5, D-072)** opens its port before it is ready and answers 503 until then. `ondemand::start` writes `run/booting-<site>` when it starts an on-demand Ghost, and a thread removes it once `HEAD /robots.txt` is no longer 503, after 120 s, or when the command is gone.
+  - While the file is there, every request goes to the wake socket as if nothing listened: nginx by `if (-f …)`, Caddy by a `file` matcher, Apache by `RewriteCond … -f`. The daemon answers "ready" only once the file is gone.
+  - `commands::site_vars` gives Ghost `url`, `server__port` and `NODE_ENV`, which it puts before its own config.
 - **No idle connections to an on-demand dev server (O4):** Caddy (`transport http { keepalive off }`) and Apache (`disablereuse=On`) close each connection to the dev server after its request, as nginx does by default. Otherwise a dev server that never closes idle connections would keep one open, which the idle check counts as an open tab.
 - **Idle stop:** a thread runs only while an on-demand command runs, every 30 s (`ondemand::tick`).
   - Requests: the web server writes a line per request of an on-demand site to `run/requests-<site>` (nginx `$msec` through `log_format devid_last`; Caddy a short JSON line through `log` with `format filter`; Apache `%{msec}t` through `CustomLog`), in every block of the site; the daemon reads the file's mtime and empties it past 64 KB, keeping the mtime. All three open it for appending, so they keep writing at the new end.

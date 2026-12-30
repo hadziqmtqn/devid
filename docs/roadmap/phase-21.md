@@ -2,7 +2,7 @@
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
 > Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"); no released Devid has it
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, is built and passes on the owner's M1 ("N5 results"). No released Devid has any of it
 
 ## Why
 
@@ -247,7 +247,7 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
      | Linux (Pss) | 232 to 236 → 182 to 187 MB | 302 to 303 → 180 MB | 265 to 271 → 183 to 187 MB | 205 MB |
      | Windows (private) | 280 → 159 MB | 392 → 169 MB | 326 → 169 MB | 406 MB |
 
-     **Idle, Ghost stays under the plan's line (MySQL's 205 to 232 MB) everywhere, on all three Nodes. Right after use it goes over it:** Node 24 on every system, 22 and 26 on Linux and Windows. Node only gives memory back after a while: the first M1 figures, taken after 12 to 15 s, said 225 MB for Node 26 and 280 MB for Node 24. The first start of all, which makes the database, took up to 324 MB on Linux and 376 MB on Windows. On demand it stops 10 minutes after the last visit by default (D-054) and then takes nothing. Per the go or no-go above, the owner decides. *Recommended: keep it in this phase, on Node 26.*
+     **Idle, Ghost stays under the plan's line (MySQL's 205 to 232 MB) everywhere, on all three Nodes. Right after use it goes over it:** Node 24 on every system, 22 and 26 on Linux and Windows. Node only gives memory back after a while: the first M1 figures, taken after 12 to 15 s, said 225 MB for Node 26 and 280 MB for Node 24. The first start of all, which makes the database, took up to 324 MB on Linux and 376 MB on Windows. On demand it stops 10 minutes after the last visit by default (D-054) and then takes nothing. Per the go or no-go above, the owner decides. *Recommended: keep it in this phase, on Node 26.* The owner kept it on 2026-12-30.
 
 **Not tried in N1:** Smart App Control on Windows 11, where the unsigned `pnpm.exe` may be stopped; Defender with its cloud protection on; fish on an Intel Mac; and Gatekeeper with files that a browser downloaded, which Devid's own downloads are not. The first two, and a standard Windows account, belong to N3 and to the rc's checks in N6.
 
@@ -364,6 +364,45 @@ The weekly template check runs the six `--pm` projects too.
 **Not checked:** Windows and Linux, beyond a clippy run of the daemon and the CLI for both, and the page's own wording for them; their end-to-end tests run in CI with the pull request. The app was built as a test copy for the owner's try, and its window opens on the Node.js page and talks to its daemon; what it draws was checked only in WebKit without the window around it.
 
 **Left:** the owner's try of the app's page.
+
+## N5 results (2026-12-30)
+
+`devid new ghost` makes a Ghost site, on SQLite or with `--db mysql`, in the CLI, the TUI, the app and `devid mcp`. A folder that Ghost-CLI installed is recognized as Ghost. The owner had asked for the milestone after the question whether Ghost stays in this phase, so it stays.
+
+**What was checked, on the owner's M1, with Ghost 6.85.2, Ghost-CLI 1.35.1 and Node.js 26.15.1:**
+
+| Check | Result |
+|---|---|
+| `scripts/new-e2e.sh ghost ghost-mysql`, on a home without Node.js | both sites are made (33 s with Devid's Node.js and pnpm downloaded first, then 21 s) and answer 200, 4 s after the first visit, with no 503 before it; an account, a login and an uploaded image work on both |
+| Requests all through a start, with nginx, Caddy and Apache | none got Ghost's 503 page |
+| One minute idle | the site stops, and the next visit gets its page in 1.8 s |
+| Mail | Ghost's welcome letter and its password reset arrive in Devid's Mail |
+| The same Ghost under another name (`devid link`) | every link on its page has the new address |
+| Devid's MySQL at 9.7 | `--db mysql` is refused before anything is made, and says how to switch; the lists show why |
+| A pnpm 10.2.0 of the user's | Ghost gets Devid's pnpm; without one, Devid offers it and says why |
+| The app's New project sheet in WebKit, against a real daemon, light and dark | a SQLite and a MySQL site made from the page |
+
+The unit tests, the CLI tests with a stand-in Ghost-CLI, and clippy for macOS, Linux and Windows pass. The weekly template check has both Ghost sites, and `scripts/windows-e2e.ps1` makes both on Windows and prints how long the first visit took.
+
+**Decided while building:**
+
+- **The first visitor waits for Ghost,** as for any other sleeping site. Ghost's own 503 cannot be told from its maintenance mode, so Devid does not judge the visitor's answer. While an on-demand Ghost starts, a file `run/booting-<site>` sends its requests to the daemon, and the daemon asks Ghost for `/robots.txt` until that is no longer 503. After 120 s visitors get Ghost's own answer.
+- **The address and the port come from Devid at every start,** as environment variables, which Ghost puts before its config. So a new link name, another HTTPS port and an existing `localhost:2368` Ghost all work without editing its files.
+- **MySQL 8.4 only,** as Ghost supports. MariaDB and PostgreSQL are not offered.
+- **The password never goes on a command line.** Ghost is installed on SQLite, and Devid then writes the MySQL account into `config.development.json`.
+- **No `--pm`:** Ghost installs itself with pnpm, version 11.10.0 or later.
+- **Mail always goes to Devid's Mail port,** also while Mail is off; Devid then says how to turn it on.
+
+**For the guide (N6):**
+
+- The account is made at `/ghost`.
+- Scheduled posts wait while the site sleeps. `devid cmd on-demand <name> dev --idle 0` keeps it running.
+- A theme's edits show at once; a new file needs a restart.
+- **Moving or renaming the folder breaks a Ghost,** since Ghost writes absolute paths into its config and its `current` link. A new name comes from `devid link`.
+
+**Fixed on the way:** a pnpm or Yarn of the user's that does not say its version was shown as "('s launcher)". It is now named by its path.
+
+**Not checked:** Windows and Linux, which CI's end-to-end tests cover with the pull request. How long Ghost's first start takes on the Windows VPS, and why it varies there: the VPS could not be reached on 2026-12-30. Ghost has no design board of its own; its sheet follows the approved one for the other templates.
 
 ## Milestones
 
