@@ -189,6 +189,30 @@ assert(shown.textContent.includes('Node.js 26DefaultDevid’s 26.15.1') && !show
 assert(!labels(shown).includes('Yarn actions') && labels(shown).includes('Node.js 26 actions'), 'Yarn goes with Devid’s last Node.js');
 assert(drawnNode({ ...switched, terminal: { ...own.terminal, node: { ...own.terminal.node, on_path: false } } }).textContent.includes('Devid’s commands are not on your PATH'));
 
+// Devid's commands off PATH: each copy of Devid's that a terminal would find by them offers Add to PATH, and says
+// so unless the page already does. One line in the startup files is not there yet, or it would not help.
+const bun = { tool: 'bun', series: null, label: 'Bun', version: '1.5.0', default: true, dir: '/Users/me/.devid/bun' };
+const pnpm = { ...bun, tool: 'pnpm', label: 'pnpm', version: '12.31.0', default: false, dir: '/Users/me/.devid/pnpm' };
+const offPath = (list) => ({ ...list, terminal: { ...list.terminal, node: { ...list.terminal.node, on_path: false } } });
+const tools = { ...both, installed: [devids('26', '26.15.1'), bun, pnpm, corepack] };
+/** The entries of the ⋯ menu of `label`'s row; entry('Bun', …) is the one with that name. */
+const entries = (el, label) => { button(el, label + ' actions').onclick({ currentTarget: new Element() }); const m = run('menuOpen.m'); run('closeMenu()'); return all(m, (k) => k.attrs.role === 'menuitem'); };
+const entry = (el, label, name) => entries(el, label).find((k) => k.textContent === name);
+run('fresh.terminal.on = false; S.nd.list = { ...list }; S.status = { ...S.status, terminal: fresh.terminal, node: { ...S.status.node, default: "own" } }');
+shown = drawnNode(offPath(tools));
+assert(shown.textContent.includes('Devid’s 26.15.1 · not on PATH') && shown.textContent.includes('Devid’s 1.5.0 · not on PATH'), shown.textContent);
+assert.equal(entry(shown, 'Bun', 'Add to PATH').dataset.hint, 'Lets a terminal run bun, like Devid’s other commands. Adds one line to ~/.zshenv and ~/.zshrc.');
+assert.match(entry(shown, 'Node.js 26', 'Add to PATH').dataset.hint, /run node26, /);
+assert(!entry(shown, 'pnpm', 'Add to PATH') && entry(shown, 'pnpm', 'Use Devid’s in the terminal') && !shown.textContent.includes('12.31.0 · not on PATH'),
+  'the terminal’s pnpm is the user’s own, on PATH or not');
+shown = drawnNode({ ...offPath(tools), default: '26' });
+assert(shown.textContent.includes('Devid’s commands are not on your PATH') && !shown.textContent.includes('· not on PATH') && entry(shown, 'Bun', 'Add to PATH'), 'said once');
+assert.match(entry(shown, 'Node.js 26', 'Add to PATH').dataset.hint, /run node, /);
+assert(!entry(drawnNode(tools), 'Bun', 'Add to PATH'), 'on PATH already');
+run('fresh.terminal.on = true');
+assert(!entry(drawnNode(offPath(tools)), 'Bun', 'Add to PATH') && !drawnNode(offPath(tools)).textContent.includes('· not on PATH'), 'the line is there: adding it again changes nothing');
+run('S.nd.list = list; S.status = { ...S.status, node: { ...S.status.node, default: "26" } }');
+
 // The sites that ask: what each gets, or what to install; none is offered where Devid has none.
 const site = (name, more) => ({ ...nothing.usual, site: name, set: null, version: '26.15.1', by: 'Devid', ...more });
 const missing = { file: '.nvmrc', text: '22' };
@@ -250,6 +274,36 @@ await answer('Use Devid’s');
 assert.deepEqual(asked('node_use').map((r) => r.yes), [false, true]);
 assert.deepEqual(toasts(), ['Devid’s Node.js 26 is the defaultOpen a new terminal to use it.']);
 assert(shows('A new terminal runs Devid’s, 26.15.1.') && ids.nav.textContent.includes('Node.js26'));
+
+// Add to PATH, from Bun's menu: the daemon writes the line, and the page asks what a terminal finds now.
+const [wasList, wasNow] = [list, now];
+list = offPath({ ...tools, default: 'own' });
+now = { ...now, terminal: { ...status.terminal, on: false }, node: { ...now.node, default: 'own' } };
+replies.shell_path = ({ enabled }) => {
+  now = { ...now, terminal: { ...now.terminal, on: enabled } };
+  list = tools;
+  return { changed: ['/Users/me/.zshrc'], terminal: now.terminal };
+};
+await run('refresh(true)');
+assert(shows('Devid’s 1.5.0 · not on PATH'));
+sent.length = ids.toasts.kids.length = 0;
+entry(ids.page, 'Bun', 'Add to PATH').onclick();
+await settle();
+assert.deepEqual(asked('shell_path'), [{ enabled: true }]);
+assert.deepEqual(toasts(), ['Devid\'s commands are on PATH. Open a new terminal window to use them.']);
+assert(shows('Devid’s 1.5.0') && !shows('not on PATH') && !entry(ids.page, 'Bun', 'Add to PATH'));
+// Installing it, or choosing it for the terminal, while Devid's commands are off PATH points there.
+for (const [cmd, code, says] of [['node_install', 'installNode("bun")', 'Installed Bun 1.5.0'], ['node_use', 'useTool("bun", "devid")', 'The terminal uses Devid’s Bun']]) {
+  const had = replies[cmd];
+  now = { ...now, terminal: { ...now.terminal, on: false } };
+  list = offPath(tools);
+  replies[cmd] = () => ({ version: '1.5.0', own: false, first: true, terminal: { ...terminal('nothing', ''), on_path: false } });
+  await start(code);
+  assert.deepEqual(toasts(), [says + 'Add to PATH in its menu lets a terminal find it.']);
+  replies[cmd] = had;
+}
+[list, now] = [wasList, wasNow];
+await run('refresh(true)');
 
 // Removing the default says what takes over, and which sites were set to it.
 page.list = { ...list, sites: { shop: '26' } };

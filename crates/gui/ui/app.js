@@ -2545,6 +2545,12 @@ function followNode(dl, what, show) {
   return () => clearInterval(timer);
 }
 
+/** Whether new terminals miss Devid's commands and its PATH line is not there yet, so Add to PATH helps. */
+const ndOffPath = (list) => !list.terminal.node.on_path && S.status.terminal?.on === false;
+/** When a terminal finds Devid's copy, from a reply's `terminal`. */
+const ndFinds = (t) => t.on_path ? 'Open a new terminal to use it.'
+  : ndOffPath(S.nd.list) ? 'Add to PATH in its menu lets a terminal find it.' : 'A terminal finds it once Devid’s commands are on your PATH.';
+
 /** Installs Devid's copy; where the user's own does the same job, asks first. */
 async function installNode(tool, series) {
   if (S.busy || !S.nd.list) return;
@@ -2558,7 +2564,7 @@ async function installNode(tool, series) {
     await act('Installing ' + label + '…', () => daemon({ cmd: 'node_install', tool, series: series || null }).then(nodeChanged), (r) => {
       toast('Installed ' + (tool === 'node' ? 'Node.js ' + r.version : tool === 'yarn' ? 'Yarn (Corepack ' + r.version + ')' : label + ' ' + r.version), false,
         r.own ? (tool === 'node' ? 'Your own stays the default; node' + series + ' runs this one.' : 'Your own ' + label + ' stays the default.')
-          : !r.first ? '' : (tool === 'node' ? 'It is the default. ' : '') + (r.terminal.on_path ? 'Open a new terminal to use it.' : 'A terminal finds it once Devid’s commands are on your PATH.'));
+          : !r.first ? '' : (tool === 'node' ? 'It is the default. ' : '') + ndFinds(r.terminal));
     });
   } finally {
     stop();
@@ -2597,7 +2603,7 @@ async function useNode(to) {
 }
 
 const useTool = (tool, to) => act('Switching…', () => daemon({ cmd: 'node_use', tool, to, yes: true }).then(nodeChanged),
-  () => { toast('The terminal uses ' + (to === 'own' ? 'your own ' : 'Devid’s ') + ndLabel(tool), false, 'Open a new terminal to use it.'); });
+  (r) => { toast('The terminal uses ' + (to === 'own' ? 'your own ' : 'Devid’s ') + ndLabel(tool), false, to === 'own' ? 'Open a new terminal to use it.' : ndFinds(r.terminal)); });
 
 async function removeNode(tool, series) {
   const list = S.nd.list, label = ndLabel(tool, series), tld = S.status.tld;
@@ -2643,7 +2649,11 @@ function ndRow(d, tool, series) {
   const copy = (who, what, path) => h('span', { title: path }, h('span.nd-who', {}, who), ' ' + what);
   const offer = tool === 'node' ? d.avail?.node[series] : d.avail?.[tool], size = ndSize(tool, series);
   const offered = tool !== 'node' || list.series.includes(series);
+  // Devid's `bun` is there only while it is the terminal's; `node26` always is.
+  const offPath = mine && (tool === 'node' || mine.default) && ndOffPath(list);
   const actions = mine ? [
+    offPath && { label: 'Add to PATH', title: 'Lets a terminal run ' + (tool !== 'node' ? tool : list.default === series ? 'node' : 'node' + series)
+      + ', like Devid’s other commands. Adds one line to ' + pathFiles(S.status.terminal) + '.', run: () => setShellPath(true) },
     tool === 'node' && { label: 'Make default', disabled: list.default === series, run: () => useNode(series) },
     tool !== 'node' && !mine.default && { label: 'Use Devid’s in the terminal', run: () => useTool(tool, 'devid') },
     tool !== 'node' && mine.default && own.length && { label: 'Use yours in the terminal', run: () => useTool(tool, 'own') },
@@ -2654,7 +2664,8 @@ function ndRow(d, tool, series) {
     h('div.dv-grow', {}, h('div.dv-line', {}, h('span.dv-strong', {}, label),
       tool === 'node' && ndDefault(list, list) === series ? h('span.dv-chip.accent', {}, 'Default') : null),
     h('div.dv-sub.nd-copies', {},
-      mine ? copy('Devid’s', tool === 'yarn' ? '· the version each project names' : mine.version, homeTilde(mine.dir)) : null,
+      // With Devid's Node.js as the default, the Default card says it for all of them (ndTerminalRows).
+      mine ? copy('Devid’s', (tool === 'yarn' ? '· the version each project names' : mine.version) + (offPath && !ndIsDevids(list.default) ? ' · not on PATH' : ''), homeTilde(mine.dir)) : null,
       own.length ? copy('Yours', yours, [...new Set(own.map((o) => homeTilde(o.path)))].join('\n')) : null,
       mine || own.length ? null : h('span', {}, 'Not installed' + (offer?.problem ? ' · ' + offer.problem : size ? ' · ' + size : '')))),
     !mine && offered && !offer?.problem ? btn('Install', () => installNode(tool, series), '', { 'aria-label': 'Install ' + label + (size ? ', ' + size : '') }) : null,
@@ -3029,9 +3040,11 @@ function switchRow(id, label, sub, on, change) {
 const setShellPath = (on) => act(on ? 'Adding…' : 'Removing…', () => daemon({ cmd: 'shell_path', enabled: on }),
   on ? 'Devid\'s commands are on PATH. Open a new terminal window to use them.' : 'Removed from PATH. New terminal windows no longer find Devid\'s commands.', 'path');
 
-/** D-053: Devid's commands on PATH for new terminals; Add to PATH writes one line per startup file. */
+/** The startup files Add to PATH writes its line to, one line each. */
+const pathFiles = (t) => t.files.map((f) => homeTilde(f.file)).join(' and ');
+/** D-053: Devid's commands on PATH for new terminals. */
 function terminalRows(t) {
-  const files = t.files.map((f) => homeTilde(f.file)).join(' and ');
+  const files = pathFiles(t);
   return [
     row(text('Devid\'s commands in ' + OS.term, t.on
       ? 'On PATH in ' + files + '. A terminal window opened before this needs reopening.'

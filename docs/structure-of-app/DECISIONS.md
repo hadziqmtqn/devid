@@ -1734,4 +1734,5 @@ See ARCHITECTURE, "PHP runtime".
   - **Removing one of Devid's series** clears the setting of the sites set to it, unless the user has that series too.
   - **The app installs what a new project lacks** (Node.js, the package manager) as part of Create, after naming it with its size. The CLI and the TUI ask.
   - **Without a Node.js of Devid's,** a site whose `.nvmrc` asks for a version nvm does not have runs on nvm's default. Before, it got no Node.js at all.
+  - **Add to PATH in the ⋯ menu** of each of Devid's versions and tools, while terminals miss Devid's commands (the owner, 2026-12-30). It is D-053's one line for all of Devid's commands, not one per tool. Devid does not put the user's own copies on PATH.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.
