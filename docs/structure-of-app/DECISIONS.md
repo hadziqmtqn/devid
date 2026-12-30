@@ -1,7 +1,7 @@
 # Decisions
 
 > Scope: decisions that constrain Devid's design
-> Verified against: 2026-12-28
+> Verified against: 2026-12-30
 > Status: current
 
 Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx`.
@@ -45,6 +45,7 @@ Never delete an entry. When a decision is replaced, mark it `superseded by D-xxx
 | D-035 | 2026-11-08 | accepted (Phase 8); amended by D-072 | Each site has a serving mode (`php`, `static`, `proxy`), filled in by a detected preset (Laravel, CodeIgniter, Node, Vite …); the user can change both |
 | D-036 | 2026-11-08 | accepted (Phase 8) | A site can have named user commands that the daemon starts and stops, one by one or all at once; never at login, never by themselves |
 | D-037 | 2026-11-08 | accepted (Phase 8; schedules D-011's deferred share/tunnel) | A site can also be served on a local port for tunnels; "Share" runs a Cloudflare quick tunnel on demand |
+| D-073 | 2026-12-30 | accepted 2026-12-30 (Phase 22; extends D-058 and D-061) | Valkey 9.1, compatible with Redis, as a fifth engine built from source, off until started, on 127.0.0.1 without accounts, with at most 128 MB of data saved to disk within 5 minutes; and a viewer of its contents in the app for people without technical knowledge |
 | D-072 | 2026-12-28 | accepted 2026-12-28 (Phase 21; follows D-060; amends D-016 and D-035); done in 0.28.0 2026-12-30 | Devid installs Node.js 22, 24 and 26, Bun and pnpm from their makers, checked against a manifest of ours, and Yarn through Corepack; the user's own Node stays the default where there is one; `devid new ghost` makes a Ghost site on them |
 | D-071 | 2026-12-26 | accepted 2026-12-26 (Phase 20; extends D-058 and D-061); K1 confirmed it the same day; done in 0.27.0 2026-12-27 | MariaDB as a fourth database engine next to MySQL: the LTS series 11.8 and 12.3, the official Linux and Windows builds mirrored and macOS built from source, since MariaDB publishes no macOS build; its own server, port, data and accounts, off until started |
 | D-070 | 2026-12-23 | accepted 2026-12-23 (builds on D-043) | Devid's three repositories are copied to GitLab by one GitHub Actions workflow in `devid`: every branch and tag, not releases, issues or pull requests; GitHub stays the source |
@@ -1750,3 +1751,29 @@ See ARCHITECTURE, "PHP runtime".
   - **nginx's `map` and server name hashes have 256-byte buckets.** On Windows the default of 32 bytes refused every Vite-like site with a name of 6 characters or more, in every release since 0.25.0.
 - **Released (2026-12-30):** 0.28.0, release run 52720570308, is GitHub's Latest, and `devid-latest` carries it. rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS before it. The guide went live the same day (`phase-21.md`, "rc.1 results" and "0.28.0 results").
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"); N1 to N6 done and released in 0.28.0 on 2026-12-30.
+
+## D-073: Valkey, and a viewer of what is in it (proposed and accepted 2026-12-30, Phase 22)
+
+- **Context:**
+  - Laravel can keep its cache, queue and sessions in Redis, and Devid's PHP has phpredis compiled in, but Devid has no such server. D-061, D-071 and D-072 each left it for later.
+  - On 2026-12-28 the owner asked about Redis, and then for a GUI client that is easy for ordinary people to understand.
+  - Valkey is the BSD-licensed fork of Redis 7.2. It publishes source and archives for Ubuntu, and nothing for macOS or Windows: "There is no official support for Windows builds."
+- **Decision:**
+  - **A fifth engine,** `valkey` (also `redis`), under D-061's rules: 127.0.0.1 only, 6379 or the next free port, off until started, its data kept by `uninstall --purge`. DBngin's and other servers are never touched.
+  - **One series,** 9.1, supported until 2029, with security fixes until 2031.
+  - **Built from the official source** in D-058's release track, without TLS: macOS on both chips, Linux, and Windows with MSYS2.
+  - **At most 128 MB of data** by default. When it is full, what has an end date goes first, so waiting jobs are never removed.
+  - **Saved to disk** within 5 minutes of a change and at every stop.
+  - **No accounts and no password** from this computer, unlike the other engines.
+  - **`devid db env valkey <site>`** gives each site a `REDIS_PREFIX` of its own. Without it, two Laravel projects with the same `APP_NAME` would run each other's jobs.
+  - **`devid new laravel --valkey`,** off by default. `devid mcp` can start the server and give the `.env` lines, but does not read its contents.
+  - **The viewer,** in the app only: browse and search by site and kind, values as readable tables, the time left, and deleting one at a time after a question that says what happens. No editing. A board that the owner approves comes first (D-026).
+  - **A spike first** (C1). If the Windows build cannot save reliably or Defender blocks it, Valkey ships on macOS and Linux first.
+- **Costs:** a few MB of RAM while it runs empty and up to the limit in use (to be measured in C1), at least 10 wake-ups a second while it is on, a database release for every Valkey fix, and a Windows build that Valkey itself does not test.
+- **Not chosen:**
+  - **Redis 8:** the AGPL is one of its licenses, but its minor series get fixes for months rather than years.
+  - **For Windows:** others' builds (D-058), Microsoft's Garnet (another server, and it needs .NET 10), Memurai (closed source), the old native port (Redis 5, no fixes since 2022) and WSL (a VM).
+  - **Start on demand,** for D-061's reason.
+- **Plan:** `docs/roadmap/phase-22.md`, milestones C1 to C5, towards 0.29.0, with the owner's answers of 2026-12-30.
+- **Owner's answer (2026-12-30):** "Setuju semua saran, teruskan ke sesi Phase 22", for all seven recommendations in the plan.
+- **Status:** accepted on 2026-12-30. Nothing is built: C1, the spike, comes next, and the viewer waits for its board (D-026).
