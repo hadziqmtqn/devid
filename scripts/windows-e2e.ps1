@@ -408,6 +408,15 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     Set-Content (Join-Path $app 'package.json') '{"name": "app", "scripts": {"dev": "node server.js"}}'
     Devid link app --path $app | Write-Host
     Devid app set app --preset node --upstream 3456 | Write-Host
+    # nginx refused its config for a Vite site with a name of 6 characters or more (32-byte hash buckets).
+    $long = 'a-name-that-has-32-characters-in'
+    Devid link $long --path $app | Write-Host
+    Devid app set $long --preset vite --upstream 3456 | Write-Host
+    if (-not (Select-String -Quiet -SimpleMatch "https://$long.test" (Join-Path $env:DEVID_HOME 'nginx\conf\nginx.conf'))) {
+        Fail "nginx does not serve $long.test"
+    }
+    Devid unlink $long | Write-Host
+    Write-Host 'ok: nginx takes a Vite site with a long name'
     # Quoted: PowerShell takes a bare -- as the end of its own parameters and drops it.
     Devid cmd add app dev '--' node server.js | Write-Host
     Devid cmd on-demand app dev | Write-Host

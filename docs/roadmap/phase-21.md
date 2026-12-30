@@ -2,7 +2,7 @@
 
 > Scope: Devid installs and picks Node.js, Bun, pnpm and Yarn on macOS, Linux and Windows, in the daemon, the CLI, the TUI, the app and `devid mcp`, and `devid new ghost` makes a Ghost site on them (D-072)
 > Verified against: 2026-12-28 (Devid 0.27.0, main 98015f4; nodejs.org's release index and schedule; the releases of Bun, pnpm, Yarn and Corepack; the source of Ghost-CLI's main branch, 1.35.1 on npm, and the npm packages of Ghost 6.85.2 and better-sqlite3 13.2.0). The plan was read from those, not run; what was run since is in "N1 results" (2026-12-29: the owner's M1, and GitHub's runners for Linux, Windows and Intel Macs)
-> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published; no released Devid reads it. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, was merged the same day (devid#265, "N5 results"). N6, the guide, 0.28.0-rc.1 and the release, is under way ("N6"). No full release has any of it yet
+> Status: accepted 2026-12-28 (D-072), with the owner's answers in "Owner's answers". N1, the spike, passed on macOS, Linux and Windows by 2026-12-29. N2, the pins, was merged the same day (devid-binaries#36), and `node-latest` is published. N3, the daemon and the CLI, is built and passes on macOS with both chips, Ubuntu, Arch and Windows (devid#263, "N3 results"). N4, the TUI, the app, `devid mcp` and `--pm`, was merged on 2026-12-30 (devid#264, "N4 results"). N5, Ghost, was merged the same day (devid#265, "N5 results"). N6, the guide, 0.28.0-rc.1 and the release, is under way: rc.1 passed on the owner's M1, an Ubuntu VM and the Windows VPS on 2026-12-30 ("N6", "rc.1 results"). 0.28.0 is the first release with it
 
 ## Why
 
@@ -386,7 +386,7 @@ The unit tests, the CLI tests with a stand-in Ghost-CLI, and clippy for macOS, L
 
 **Decided while building:**
 
-- **The first visitor waits for Ghost,** as for any other sleeping site. Ghost's own 503 cannot be told from its maintenance mode, so Devid does not judge the visitor's answer. While an on-demand Ghost starts, a file `run/booting-<site>` sends its requests to the daemon, and the daemon asks Ghost for `/robots.txt` until that is no longer 503. After 120 s visitors get Ghost's own answer.
+- **The first visitor waits for Ghost,** as for any other sleeping site. Ghost's own 503 cannot be told from its maintenance mode, so Devid does not judge the visitor's answer. While an on-demand Ghost starts, a file `run/booting-<site>` sends its requests to the daemon, and the daemon asks Ghost for `/robots.txt` until that is no longer 503. After 300 s visitors get Ghost's own answer (120 s in rc.1; the owner raised it on 2026-12-30, after the rc's check on the VPS).
 - **The address and the port come from Devid at every start,** as environment variables, which Ghost puts before its config. So a new link name, another HTTPS port and an existing `localhost:2368` Ghost all work without editing its files.
 - **MySQL 8.4 only,** as Ghost supports. MariaDB and PostgreSQL are not offered.
 - **The password never goes on a command line.** Ghost is installed on SQLite, and Devid then writes the MySQL account into `config.development.json`.
@@ -432,6 +432,73 @@ So Ghost is slow on that Windows, and the visitor sees Devid's "Starting" page m
 8. `devid self-update` from rc.1 to 0.28.0 once that is out.
 
 **Then 0.28.0:** its version pull request with the README, the release, the guide, and the closing docs.
+
+### rc.1 results (2026-12-30)
+
+0.28.0-rc.1 was published at 05:22 UTC (run 52682857698): 11 files that match `checksums.txt`, and `devid-latest` and GitHub's Latest still on 0.27.0. Before it, CI made both Ghost sites on an Intel Mac for the first time: made in 99 s (SQLite) and 81 s (MySQL 8.4), with the first page after 12 s and 19 s.
+
+**On the owner's M1** (macOS 27.3, nvm with Node 24.24.0 and 24.22.3, DBngin's MySQL and PostgreSQL running):
+
+| Step | Result |
+|---|---|
+| rc.1 over 0.27.0 | 4 s, a site away for about 0.6 s; settings, the 15 sites, databases, `node`, `npm` and the shell's startup files as before; doctor all good |
+| `devid node` | finds nvm's two versions and its pnpm, and downloads nothing |
+| `devid node install 24`, which nvm has | says so and stops without `--yes` |
+| `devid node install 26` | 31 MB; `node26` works, and `node` stays nvm's |
+| `devid node use 26` | says beforehand that nvm's folder comes first on PATH, so the terminal keeps nvm's; with `--yes`, doctor names that as a problem with its fix, and `own` clears it |
+| Ghost on SQLite | made in 11.4 s; first page after 3.4 s, after idle 1.6 s |
+| Ghost on MySQL 8.4 (3307, beside DBngin's 3306) | made in 17.2 s; first page after 7.6 s, after idle 1.5 s |
+| In both: an account at `/ghost`, signing in, an uploaded image, the letter in Mail, the idle stop | passed; 178 MB and 233 MB of memory right after use |
+| Vite with `--pm bun` | Devid's Bun installed without a question (`--yes`), first page after 0.9 s |
+| `.nvmrc` | 22, which is not there: the command says so and runs on nvm's default; 26: Devid's |
+| `devid mcp` | 14 tools, 24 with `--allow-changes`; `node_versions` answers |
+| Removing Node.js, Bun and Corepack | nothing of them is left in `~/.devid` |
+
+Found on the way, none of it new in 0.28:
+
+1. **A site whose folder is missing loses its "on demand" setting** at the next change of any setting: without the folder its type is no longer a proxy, so `drop_stale_on_demand` (D-054) forgets it. The two folders this happened to were gone before the test. For a folder that was only moved, or is on a disk that is not mounted, the setting should stay.
+2. **`devid unlink` keeps the site's settings** (`[apps.<name>]`), and `devid app reset` no longer finds the site.
+3. `devid node use own --site <name>` answers that "own" is not a series, without naming `default`, which is what takes a site's choice back.
+
+**On an Ubuntu VM** (24.04.5 on GNOME, 4 GB, with no Devid, Node.js, curl or git before; `curl` and `libnss3-tools` installed as the guide says):
+
+| Step | Result |
+|---|---|
+| 0.27.0 with its app, then rc.1 over it | 38 s, then 5 s; one failed request in 47; settings, site, `.bashrc` and `.profile` as before; doctor all good |
+| `devid node` on a computer with no Node.js | says so, names `devid node install`, and downloads nothing |
+| `devid node install 24` | 32 MB, no question where there is no Node.js to keep; `node`, `npm` and `npx` work in a new terminal; `own` and `remove` leave a terminal without `node`, as before |
+| `devid new ghost` with no Node.js, no terminal and no `--yes` | stops, and names `devid node install` |
+| The same with `--yes`, on SQLite | 58 s with Node.js 26 and pnpm; first page after 11 s, after idle 4.7 s |
+| Ghost on MySQL 8.4, which Devid installed in 22 s | made in 21 s; first page after 24 s, right behind the other one's start, after idle 5.2 s |
+| In both: an account, signing in, an uploaded image, the letter in Mail, the idle stop | passed; 297 MB and 308 MB of memory right after use |
+| Vite with `--pm bun`; `.nvmrc` | made in 15 s, first page after 0.5 s; 22, which is not there, is said and runs on 26; 26 is Devid's |
+| The installed app, on a virtual screen (Xvfb) | the Node.js page and Ghost's sheet are right, and **Ghost was made from the app**; it was finished although the app was closed after 3 s |
+| `devid mcp` | 14 tools, 24 with `--allow-changes` |
+| `devid uninstall --purge --delete-databases` | nothing of Devid's is left; `.bashrc` and `.profile` are byte-identical to before |
+
+**On the Windows VPS** (Server 2025, now with 2 processors and 2 GB, Defender on with its cloud protection, no Visual C++ runtime, no Node.js; Devid's MySQL, PostgreSQL and MongoDB running):
+
+| Step | Result |
+|---|---|
+| rc.1 over 0.27.0 | 77 s; settings, sites, databases and PATH as before; doctor all good. The site was away for 63 s, 60 s of which the old MySQL took to be ended: it had started while the VPS's clock ran 15 hours ahead, as in phase 20 |
+| `devid node install 24`, `use`, `own`, `remove` | 38 MB in 16 s; `node`, `npm` and `node24` work, and PATH is as before afterwards |
+| Ghost on SQLite, with Node.js and pnpm | made in 25 minutes; Ghost's first start took 199 s, after idle 28 s |
+| Ghost on MySQL 8.4 | made in 20 minutes; first page after 235 s |
+| In both: an account, signing in, an uploaded image, the letter in Mail | passed, so better-sqlite3 and sharp run without the Visual C++ runtime; 245 MB and 216 MB of memory |
+| The idle stop | passed, tried with SQLite |
+| Vite with `--pm bun` | **failed** with the name `rc28-vite`, see 4 below; with `vbun` made in 56 s, first page after 16 s |
+| `.nvmrc` | 22, which is not there, is said and runs on 26; 26 is Devid's |
+| Defender | no detection. It used about 84% of the processors while Ghost's tens of thousands of files were written |
+
+Found there:
+
+4. **nginx on Windows refused every proxied site with a name of 6 characters or more** that is not passed its own Host: Vite, React and the like. Devid gives such a site a map with `https://<name>.test:443` as a key, and nginx's hash buckets are one cache line by default, which its Windows build takes to be 32 bytes. The whole new config was refused, so the site could not be made or linked. Not new in 0.28: every Devid for Windows has it. The end-to-end test's site is called `app`, so it never showed. Linux and Intel Macs have 64 bytes, by calculation enough for 28 characters. **Fixed for 0.28.0:** both hashes have 256-byte buckets, tried with nginx itself on the VPS with names of up to 32 characters, and the Windows end-to-end test links a site with a name that long.
+5. **The Starting page ended after 120 s,** and a Ghost that needs 199 s then showed its own 503 page, which does not reload. **Raised to 300 s for 0.28.0,** on the owner's word.
+6. **A new site cannot be opened for the first 0.3 to 0.8 s** after Devid says that it is ready: nginx for Windows takes that long to take over the new config, and the browser's handshake fails meanwhile. Loading the page again is enough. Not changed.
+
+Both machines are as they were, but for rc.1, which stays on the VPS for the update to 0.28.0, and Ubuntu's own update of `libcurl`.
+
+**Not checked:** the app on the VPS, a standard Windows account, and Smart App Control, which Windows Server does not have. 4 and 5 came after rc.1, so the build for 0.28.0 is to be tried on the VPS before it is released, with `devid new vite` and a long name. The guide's figures for Ghost on Windows (2 to 4 minutes) need the VPS's next to them.
 
 ## Milestones
 
