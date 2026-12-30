@@ -6,9 +6,10 @@
 # proxy, and stops after the check. The `--pm` projects (D-072) have pnpm, Yarn and Bun install and
 # run them, with Devid's copy where the computer has none. new-templates.yml runs it every week on
 # macOS and Ubuntu, so a create tool whose options change shows within a week. No sudo; the system
-# is left alone.
+# is left alone. Ghost makes no visitor wait on its own 503 page: the first answer has to be the site.
 #   scripts/new-e2e.sh <path to devid> [project ...]
 # The projects are the names in CASES; given names, only those run.
+# Mail stays off, and its port is none that a real Devid's Mail has: a new Ghost sends a letter.
 # SPARE_PORTS=1 keeps the databases and the dev servers off their usual ports (3306, 5432, 3000,
 # 4321, 5173), for a computer whose own servers use them. It moves each dev server with `devid app
 # set`, which also makes the daemon listen for on-demand visits, so only a run without it shows
@@ -60,6 +61,8 @@ CASES=(
   "next-yarn|next --pm yarn --yes|200|/_next/|node"
   "nuxt-pnpm|nuxt --pm pnpm --yes|200|/_nuxt/|node"
   "express-bun|express --pm bun --yes|200|Hello from Express|node"
+  "ghost|ghost --yes|200|content=\"Ghost |ghost sqlite3"
+  "ghost-mysql|ghost --db mysql --yes|200|content=\"Ghost |ghost mysql"
 )
 
 fail() {
@@ -105,7 +108,8 @@ visit() {
 # reaches its database, whose version has the text), wp [text] (WordPress's URL and login page, and
 # the text in its database's version), network <kind> (a WordPress network, D-065: a
 # second site, its page and its admin, which sends the visitor to its login page), node (stop the
-# dev server again).
+# dev server again), ghost <database> (the first visit got the site and no 503, and through the web
+# server an account is made, signs in and uploads an image; then stop it).
 more() {
   local name="$1" dir="$2" check="$3"
   case "$check" in
@@ -132,8 +136,36 @@ more() {
       visit "$host" 200 "Shop2" "$base/" || { echo "the second site: $VISIT"; return 1; }
       visit "$host" 200 user_login "$base/wp-admin/" || { echo "its admin: $VISIT"; return 1; }
       ;;
+    ghost\ *) ghost_admin "$name" "$dir" "${check#ghost }" && more "$name" "$dir" node || return 1 ;;
     node) "$DEVID" cmd stop "$name" dev >/dev/null || { echo "devid cmd stop $name dev failed"; return 1; } ;;
   esac
+}
+
+# ghost_admin <name> <dir> <database>: what a person does first in a new Ghost, over its admin API.
+ghost_admin() {
+  local name="$1" dir="$2" url="https://$1.test:$HTTPS" pass code image
+  [ "$first" = "${first#*503}" ] || { echo "the first visit got $first"; return 1; }
+  grep -q "\"client\": \"$3\"" "$dir/config.development.json" || { echo "it is not on $3"; return 1; }
+  visit "$name" 200 'name="application-name" content="Ghost"' /ghost/ || { echo "/ghost/: $VISIT"; return 1; }
+  pass="$(openssl rand -hex 12)"
+  api() {
+    curl -sk --max-time 30 --resolve "$name.test:$HTTPS:127.0.0.1" -H "Origin: $url" -H 'Accept-Version: v6.0' \
+      -b "$T/jar-$name" -c "$T/jar-$name" "$@"
+  }
+  local json=(-o "$T/page" -w '%{http_code}' -H 'Content-Type: application/json')
+  cat >"$T/setup.json" <<EOF
+{"setup": [{"name": "Test", "email": "test@example.com", "password": "$pass", "blogTitle": "$name"}]}
+EOF
+  code="$(api "${json[@]}" -d @"$T/setup.json" "$url/ghost/api/admin/authentication/setup/")"
+  [ "$code" = 201 ] || { echo "making an account: $code $(head -c 300 "$T/page")"; return 1; }
+  echo "{\"username\": \"test@example.com\", \"password\": \"$pass\"}" >"$T/login.json"
+  code="$(api "${json[@]}" -d @"$T/login.json" "$url/ghost/api/admin/session/")"
+  [ "$code" = 201 ] || { echo "signing in: $code $(head -c 300 "$T/page")"; return 1; }
+  base64 -d >"$T/dot.png" <<<iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+  image="$(api -F "file=@$T/dot.png;type=image/png" -F purpose=image "$url/ghost/api/admin/images/upload/" | grep -oE "https:[^\"]+png" | head -1)"
+  [ "${image#"$url"/}" != "$image" ] || { echo "the uploaded image is at '$image'"; return 1; }
+  code="$(api -o /dev/null -w '%{http_code}' "$image")"
+  [ "$code" = 200 ] || { echo "the uploaded image: $code"; return 1; }
 }
 
 # A real install's binary, and its shims: projects' own scripts run `php` and `composer` (D-053).
@@ -146,6 +178,9 @@ http_port = 18088
 https_port = $HTTPS
 dns_port = 15353
 update_check_minutes = 0
+
+[mail]
+port = 12525
 EOF
 if [ -n "${SPARE_PORTS:-}" ]; then
   printf '\n[databases.%s]\nport = %s\n' mysql 13306 mariadb 13307 postgresql 15432 >>"$DEVID_HOME/config.toml"
@@ -185,7 +220,7 @@ for case in "${CASES[@]}"; do
   fi
   made=$((SECONDS - start))
   limit=60
-  if [ "$check" = node ]; then
+  if [[ "$check" == node || "$check" == ghost\ * ]]; then
     limit=240
     if [ -n "${SPARE_PORTS:-}" ]; then
       "$DEVID" app set "$name" --upstream "$port" >/dev/null
@@ -199,7 +234,7 @@ for case in "${CASES[@]}"; do
     echo "the page: $(head -c 600 "$T/page")"
     ROWS+=("| $name | \`$args\` | $made s | $VISIT | failed: the page |")
     FAILED+=("$name")
-    [ "$check" != node ] || "$DEVID" cmd stop "$name" dev >/dev/null 2>&1 || true
+    "$DEVID" cmd stop "$name" dev >/dev/null 2>&1 || true
     continue
   fi
   first="$VISIT"

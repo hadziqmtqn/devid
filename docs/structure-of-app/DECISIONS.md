@@ -1735,4 +1735,9 @@ See ARCHITECTURE, "PHP runtime".
   - **The app installs what a new project lacks** (Node.js, the package manager) as part of Create, after naming it with its size. The CLI and the TUI ask.
   - **Without a Node.js of Devid's,** a site whose `.nvmrc` asks for a version nvm does not have runs on nvm's default. Before, it got no Node.js at all.
   - **Add to PATH in the ⋯ menu** of each of Devid's versions and tools, while terminals miss Devid's commands (the owner, 2026-12-30). It is D-053's one line for all of Devid's commands, not one per tool. Devid does not put the user's own copies on PATH.
+- **N5 (2026-12-30):** Ghost stays in this phase, by the owner's word to go on with N5 after N1's memory figures. `devid new ghost` and the `ghost` preset are built (`phase-21.md`, "N5 results"). Decided while building:
+  - **A starting Ghost's visitors wait at the daemon,** by a file that the web server looks for (`run/booting-<site>`), instead of a rule that catches every 503: Ghost's maintenance mode answers 503 too.
+  - **Devid gives Ghost its address and port at every start,** as environment variables, so its config needs no edit when the site's name or port changes.
+  - **MySQL only at 8.4,** checked before anything is made. No MariaDB or PostgreSQL, and no `--pm`, since Ghost itself installs with pnpm.
+  - **The database password** is written into Ghost's config after the install and is never on a command line.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.

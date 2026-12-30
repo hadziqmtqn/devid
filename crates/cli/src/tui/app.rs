@@ -137,7 +137,7 @@ pub enum NewField {
     Db,
     /// D-065: WordPress only: one site, or a network in subfolders or on subdomains.
     Network,
-    /// D-072: the Node.js templates: an index into `newproject::Pm::ALL`.
+    /// D-072: the Node.js templates but Ghost: an index into `newproject::Pm::ALL`.
     Manager,
     Create,
 }
@@ -212,7 +212,7 @@ impl NewView {
         if self.template().key == "wordpress" {
             fields.push(NewField::Network);
         }
-        if self.template().node.is_some() {
+        if self.template().takes_pm() {
             fields.push(NewField::Manager);
         }
         fields.push(NewField::Create);
@@ -248,7 +248,7 @@ impl NewView {
                 .then(|| NETWORKS[self.network % NETWORKS.len()].0)
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
-            pm: (t.node.is_some() && self.manager() != newproject::Pm::Npm).then(|| self.manager().name().to_string()),
+            pm: (t.takes_pm() && self.manager() != newproject::Pm::Npm).then(|| self.manager().name().to_string()),
         }
     }
 }
@@ -2112,7 +2112,7 @@ mod tests {
             if s == "blog" && options[0] == "Use detected (Laravel)" && options[1] == "Laravel  ✓"));
         assert_eq!(daemon_json(app.handle_key(key(KeyCode::Enter)))["cmd"], "app_reset", "option 0 follows detection");
         menu(&mut app, 'y');
-        for _ in 0..10 {
+        for _ in 0..=sites::PRESETS.iter().position(|p| p.key == "vite").unwrap() {
             app.handle_key(key(KeyCode::Down));
         }
         let v = daemon_json(app.handle_key(key(KeyCode::Enter)));
@@ -2863,6 +2863,16 @@ mod tests {
         v.cycle(1);
         let Request::NewProject { pm, .. } = v.request() else { panic!() };
         assert_eq!(pm.as_deref(), Some("pnpm"));
+        // Ghost has a database to choose, and its installer takes pnpm only.
+        let mut v =
+            NewView { template: TEMPLATES.iter().position(|t| t.key == "ghost").unwrap(), ..Default::default() };
+        assert_eq!(v.fields(), [NewField::Template, NewField::Name, NewField::Db, NewField::Create]);
+        let Request::NewProject { db, pm, .. } = v.request() else { panic!() };
+        assert_eq!((db, pm), (None, None), "SQLite, the default, is left out");
+        v.field = NewField::Db;
+        v.cycle(1);
+        let Request::NewProject { db, .. } = v.request() else { panic!() };
+        assert_eq!(db.as_deref(), Some("mysql"));
         // ← on the template wraps around the list; esc closes.
         let mut app = with_sites();
         app.handle_key(ch('n'));

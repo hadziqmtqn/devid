@@ -11,6 +11,7 @@ use crate::{
     paths::Paths,
     sites::{self, Site, ViteTls},
     sys::{self, group_alive},
+    webserver,
 };
 use serde_json::{Value, json};
 use std::{
@@ -67,11 +68,19 @@ pub fn valid_name(name: &str) -> bool {
 pub const SHARE: &str = ".share";
 
 /// What Devid sets on a site's commands: `PORT` for a proxy site (D-041), and for a Laravel site
-/// whose `APP_URL` is on its host, Vite's certificate variables with the site's own (D-056).
+/// whose `APP_URL` is on its host, Vite's certificate variables with the site's own (D-056). Ghost
+/// gets its address and port, which it takes over those in its config: a Ghost that was at
+/// `localhost:2368`, or whose site has a new name, works at its `.test` address (D-072).
 pub fn site_vars(paths: &Paths, site: &Site) -> Vec<(String, String)> {
     let mut vars = Vec::new();
     if let Some(port) = site.dev_port() {
         vars.push(("PORT".to_string(), port.to_string()));
+    }
+    if let Some((_, env)) = sites::ghost_config(&site.path).filter(|_| site.preset == "ghost") {
+        let config = Config::load_or_create(&paths.config()).unwrap_or_default();
+        vars.push(("url".to_string(), webserver::site_url(&config, paths, &site.host)));
+        vars.push(("server__port".to_string(), site.upstream.to_string()));
+        vars.push(("NODE_ENV".to_string(), env.to_string()));
     }
     let (key, cert) = (ca::site_key(paths, &site.host), ca::site_cert(paths, &site.host));
     if sites::vite_tls(site) == Some(ViteTls::Devid) && key.is_file() && cert.is_file() {
@@ -431,6 +440,22 @@ mod tests {
         assert_eq!(site_vars(&paths, &proxy), [("PORT".to_string(), "4321".to_string())]);
         fs::write(app.join(".env"), "APP_URL=http://localhost:8000\n").unwrap();
         assert!(site_vars(&paths, &site).is_empty(), "APP_URL on another host");
+
+        // Ghost gets its site's address and port, whatever its own config says.
+        fs::create_dir_all(app.join("current")).unwrap();
+        for (file, text) in [(".ghost-cli", "{}"), ("current/index.js", ""), ("config.development.json", "{}")] {
+            fs::write(app.join(file), text).unwrap();
+        }
+        fs::write(paths.config(), "http_port = 18088\nhttps_port = 18443\n").unwrap();
+        let ghost = Site { preset: "ghost", upstream: 2369, ..proxy };
+        let want = [
+            ("PORT", "2369"),
+            ("url", "https://shop.test:18443"),
+            ("server__port", "2369"),
+            ("NODE_ENV", "development"),
+        ];
+        assert_eq!(site_vars(&paths, &ghost), want.map(|(k, v)| (k.to_string(), v.to_string())));
+        assert_eq!(names(site_vars(&paths, &Site { preset: "node", ..ghost })), ["PORT"], "only as Ghost");
         fs::remove_dir_all(&root).unwrap();
     }
 }

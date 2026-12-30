@@ -100,7 +100,7 @@ fn node_tool(name: &str) -> String {
 
 const VITE: NodeApp = NodeApp { framework: "vite", preset: "vite", port: 5173, dev_args: "--port $PORT --strictPort" };
 
-pub const TEMPLATES: [Template; 15] = [
+pub const TEMPLATES: [Template; 16] = [
     Template { key: "php", label: "PHP (blank)", kits: &[], dbs: &[], node: None },
     Template {
         key: "laravel",
@@ -159,7 +159,37 @@ pub const TEMPLATES: [Template; 15] = [
         dbs: &[],
         node: Some(NodeApp { framework: "express", preset: "node", port: 3000, dev_args: "" }),
     },
+    Template {
+        key: "ghost",
+        label: "Ghost",
+        kits: &[],
+        dbs: &["sqlite", "mysql"],
+        node: Some(NodeApp { framework: "ghost", preset: "ghost", port: 2368, dev_args: "" }),
+    },
 ];
+
+impl Template {
+    /// Whether `--pm` picks what installs its packages. Ghost's own installer takes pnpm only.
+    pub fn takes_pm(&self) -> bool {
+        self.node.is_some() && self.key != "ghost"
+    }
+
+    /// Whether its site runs on this series of `engine`: Ghost supports MySQL 8 and no other.
+    pub fn check_series(&self, engine: Engine, series: &str) -> Result<(), String> {
+        match self.key == "ghost" && engine == Engine::Mysql && series != GHOST_MYSQL {
+            true => Err(format!(
+                "Ghost runs on MySQL {GHOST_MYSQL}, and Devid's MySQL is {series}; leave out --db for SQLite, or \
+                 switch with `devid db use mysql {GHOST_MYSQL}` (each series has its own data)"
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+const GHOST_MYSQL: &str = "8.4";
+
+/// Ghost-CLI's own minimum: an older pnpm cannot install the version that Ghost names.
+const GHOST_PNPM: &str = "11.10.0";
 
 const DBS: &[&str] = &["sqlite", "mysql", "mariadb", "pgsql"];
 
@@ -258,6 +288,8 @@ pub struct Options {
     pub url: String,
     /// Mail's SMTP port while Mail is on.
     pub mail: Option<u16>,
+    /// The same, on or off: Ghost would send real mail otherwise.
+    pub mail_port: u16,
     /// A Node.js template's dev port: a free one from its framework's usual port.
     pub port: Option<u16>,
     /// D-065: WordPress Multisite, "subdomain" or "subdir"; None for one site.
@@ -327,7 +359,8 @@ pub fn multisite(t: &Template, value: Option<&str>) -> Result<Option<&'static st
 pub fn package_manager(t: &Template, value: Option<&str>) -> Result<Pm, String> {
     match value {
         None => Ok(Pm::default()),
-        Some(_) if t.node.is_none() => Err(format!("{} takes no --pm; that is for the Node.js templates", t.label)),
+        Some(_) if t.key == "ghost" => Err("Ghost takes no --pm; its installer uses pnpm".into()),
+        Some(_) if !t.takes_pm() => Err(format!("{} takes no --pm; that is for the Node.js templates", t.label)),
         Some(v) => Pm::ALL.into_iter().find(|pm| pm.name() == v).ok_or_else(|| {
             let known: Vec<&str> = Pm::ALL.iter().map(|pm| pm.name()).collect();
             format!("--pm takes {}, not {v}", known.join(", "))
@@ -388,6 +421,16 @@ pub fn steps(o: &Options) -> Vec<String> {
         "codeigniter" => {
             steps.push("Creating CodeIgniter 4 (composer create-project)");
             steps.push("Setting .env: environment and base URL");
+        }
+        "ghost" => {
+            steps.push("Checking Node.js and pnpm");
+            if o.db.is_some() {
+                steps.push("Making the database account");
+            }
+            steps.push("Installing Ghost (ghost install local)");
+            if o.db.is_some() {
+                steps.push("Setting config.development.json: database");
+            }
         }
         t if find(t).is_ok_and(|t| t.node.is_some()) => {
             steps.push(&check);
@@ -451,6 +494,8 @@ pub struct Job {
     pub needs_node: Option<Value>,
     /// It stopped for a package manager that is not here: "pnpm", "yarn" or "bun".
     pub needs_tool: Option<&'static str>,
+    /// The one that is here and too old: its version, and the oldest that will do.
+    pub tool_found: Option<(String, &'static str)>,
 }
 
 impl Job {
@@ -465,6 +510,7 @@ impl Job {
             done: false,
             needs_node: None,
             needs_tool: None,
+            tool_found: None,
         }
     }
 
@@ -512,6 +558,7 @@ impl Job {
             "error": self.error,
             "needs_node": self.needs_node,
             "needs_tool": self.needs_tool,
+            "tool_found": self.tool_found.as_ref().map(|(found, needs)| json!({"version": found, "needs": needs})),
         })
     }
 }
@@ -529,8 +576,11 @@ pub trait Host {
     /// The job stops because it needs a Node.js that meets `range`, which is not here; `found` is
     /// the one that is. Whoever asked for the project can offer to install one.
     fn needs_node(&self, range: &str, found: Option<String>);
-    /// The same for the package manager it was asked for.
-    fn needs_tool(&self, pm: Pm);
+    /// The same for the package manager it was asked for; `found` is one that is too old, and the
+    /// oldest that will do.
+    fn needs_tool(&self, pm: Pm, found: Option<(String, &'static str)>);
+    /// The folder of Devid's pnpm, when it is installed.
+    fn devids_pnpm(&self) -> Option<PathBuf>;
 }
 
 /// What a finished job made, beyond the folder.
@@ -646,6 +696,16 @@ impl Runner {
         self.run(cwd, &program, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
     }
 
+    /// The same with `dir` first on the PATH.
+    fn with(&self, dir: &Path) -> Result<Self, String> {
+        let mut r = self.clone();
+        let path = r.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path)));
+        r.env.retain(|(k, _)| k != "PATH");
+        r.env.push(("PATH".into(), path.map_err(|e| e.to_string())?));
+        Ok(r)
+    }
+
     /// A line of Devid's own in the log.
     pub fn note(&self, line: &str) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.log) {
@@ -698,12 +758,7 @@ fn on_node(
     if let Some(node) = host.node_for(if range.is_empty() { "*" } else { range }) {
         r.note(&format!("{who} takes Node.js {} ({}), not the default one", shown(node.version), node.by));
         made.node = Some(node.version.0.to_string());
-        let mut r = r.clone();
-        let path = r.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
-        let path = std::env::join_paths(std::iter::once(node.bin.clone()).chain(std::env::split_paths(&path)));
-        r.env.retain(|(k, _)| k != "PATH");
-        r.env.push(("PATH".into(), path.map_err(|e| e.to_string())?));
-        return Ok((r, node.version));
+        return Ok((r.with(&node.bin)?, node.version));
     }
     host.needs_node(range, has.as_ref().ok().map(|v| shown(*v)));
     let v = has?;
@@ -878,6 +933,7 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
             fs::write(o.dir.join(".env"), set_env(&template, &pairs, EnvStyle::Spaced)).map_err(|e| e.to_string())?;
         }
         "wordpress" => wordpress(o, r, host, &mut made)?,
+        "ghost" => ghost(o, r, host, &mut made)?,
         t if find(t).is_ok_and(|t| t.node.is_some()) => node_project(o, r, host, &mut made)?,
         other => return Err(format!("no template {other:?}")),
     }
@@ -897,7 +953,7 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
     let r = &on_node(&r, host, &parent, app.framework, &range, made)?.0;
     if o.pm != Pm::Npm {
         if r.find(o.pm.name()).is_none() {
-            host.needs_tool(o.pm);
+            host.needs_tool(o.pm, None);
             return Err(no_pm(o.pm));
         }
         // It may be too old for this Node.js, or a launcher that has to download it first.
@@ -1012,6 +1068,121 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
     }
     made.commands.push(("dev".into(), dev));
     Ok(())
+}
+
+/// A local Ghost from its own installer, Ghost-CLI (D-072, N1's options): without a prompt, and without
+/// starting it, since Devid runs it (`sites::GHOST_COMMAND`).
+fn ghost(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Result<(), String> {
+    let parent = o.dir.parent().ok_or("the project folder has no parent")?.to_path_buf();
+    host.step(&node_check_step(Pm::Pnpm));
+    let (r, _) = on_node(r, host, &parent, "Ghost", "", made)?;
+    let engines = r.npm(&parent, &["view", "ghost", "engines", "--json"])?;
+    let engines: Value = serde_json::from_str(&engines).map_err(|e| format!("what npm says Ghost needs: {e}"))?;
+    let range = |of: &str| engines[of].as_str().unwrap_or_default().to_string();
+    let (r, _) = on_node(&r, host, &parent, "Ghost", &range("node"), made)?;
+    let r = &ghost_pnpm(&r, host, &parent)?;
+    let account = account(o, host, made)?;
+    host.step("Installing Ghost (ghost install local)");
+    let new = !o.dir.exists();
+    fs::create_dir_all(&o.dir).map_err(|e| format!("{}: {e}", o.dir.display()))?;
+    let (port, mail) = (o.port.ok_or("no port for Ghost")?.to_string(), o.mail_port.to_string());
+    let args = [
+        "install",
+        "local",
+        "--url",
+        &o.url,
+        "--port",
+        &port,
+        "--pname",
+        &o.name,
+        "--no-start",
+        "--no-prompt",
+        "--no-stack",
+        "--mail",
+        "SMTP",
+        "--mailhost",
+        "127.0.0.1",
+        "--mailport",
+        &mail,
+    ];
+    let own = r.find("ghost").filter(|ghost| {
+        let version = r.run(&o.dir, ghost, &["--version".into()]).ok().and_then(|out| ghost_cli_version(&out));
+        version.is_some_and(|v| node_satisfies(v, &range("cli")))
+    });
+    let done = match own {
+        Some(ghost) => r.run(&o.dir, &ghost, &args.map(String::from)),
+        None => r.npx(&o.dir, &[&["--yes", "ghost-cli@latest"], &args[..]].concat()),
+    };
+    if done.is_err() && new {
+        // Ghost-CLI empties the folder when it fails; this leaves one that is not empty alone.
+        let _ = fs::remove_dir(&o.dir);
+    }
+    done?;
+    let Some((config, _)) = crate::sites::ghost_config(&o.dir) else {
+        return Err(format!("Ghost-CLI made no Ghost in {}; see {}", o.dir.display(), r.log.display()));
+    };
+    if let Some(a) = &account {
+        // Not through Ghost-CLI's --dbpass, which every process list would show.
+        host.step("Setting config.development.json: database");
+        let failed = |e: String| format!("{}: {e}", config.display());
+        let text = fs::read_to_string(&config).map_err(|e| failed(e.to_string()))?;
+        let text = ghost_on_mysql(&text, a, &db_name(&o.name)).map_err(failed)?;
+        fs::write(&config, text).map_err(|e| failed(e.to_string()))?;
+    }
+    made.notes.push(format!("make your account at {}/ghost/", o.url));
+    made.notes.push(format!(
+        "it stops when idle, and scheduled posts wait for the next visit; `devid cmd on-demand {} dev --idle 0` \
+         keeps it running",
+        o.name
+    ));
+    if o.mail.is_none() {
+        made.notes.push("its mail goes to Devid's Mail, which is off; `devid mail on` turns it on".into());
+    }
+    made.commands.push(("dev".into(), crate::sites::GHOST_COMMAND.into()));
+    Ok(())
+}
+
+/// `r` with a pnpm that Ghost-CLI can use: the user's, or Devid's where theirs is missing or too old.
+fn ghost_pnpm(r: &Runner, host: &dyn Host, cwd: &Path) -> Result<Runner, String> {
+    let enough = |v: (u32, u32, u32)| node_satisfies(v, &format!(">={GHOST_PNPM}"));
+    let version = |r: &Runner| r.pm(cwd, Pm::Pnpm, &["--version"]).ok().and_then(|v| parse_node_version(&v));
+    let found = r.find("pnpm").and_then(|_| version(r));
+    if found.is_some_and(enough) {
+        return Ok(r.clone());
+    }
+    if let Some(dir) = host.devids_pnpm() {
+        let r = r.with(&dir)?;
+        if version(&r).is_some_and(enough) {
+            r.note("Ghost takes Devid's pnpm");
+            return Ok(r);
+        }
+    }
+    let found = found.map(|(a, b, c)| format!("{a}.{b}.{c}"));
+    host.needs_tool(Pm::Pnpm, found.clone().map(|v| (v, GHOST_PNPM)));
+    Err(match found {
+        Some(v) => {
+            format!("Ghost needs pnpm {GHOST_PNPM} or later; this is {v}; `devid pnpm install` installs Devid's")
+        }
+        None => no_pm(Pm::Pnpm),
+    })
+}
+
+/// "Ghost-CLI version: 1.35.1", the first line of `ghost --version`.
+fn ghost_cli_version(text: &str) -> Option<(u32, u32, u32)> {
+    parse_node_version(text.lines().find_map(|l| l.strip_prefix("Ghost-CLI version:"))?)
+}
+
+/// Ghost's config with a Devid account in the place of its SQLite file.
+fn ghost_on_mysql(config: &str, a: &Account, name: &str) -> Result<String, String> {
+    let mut config: Value = serde_json::from_str(config).map_err(|e| e.to_string())?;
+    let all = config.as_object_mut().ok_or("not a JSON object")?;
+    all.insert(
+        "database".into(),
+        json!({"client": "mysql", "connection": {
+            "host": "127.0.0.1", "port": a.port, "user": name, "password": a.password, "database": name,
+        }}),
+    );
+    Ok(serde_json::to_string_pretty(&config).map_err(|e| e.to_string())? + "\n")
 }
 
 /// `pnpm install`. Since version 11 it fails on a package whose build script nobody approved (esbuild
@@ -1237,7 +1408,12 @@ RewriteRule . index.php [L]
 /// What `devid new --list` shows: each template, its kits and databases, and why it cannot run here.
 ///
 /// `node` is the Node.js a new project gets, and `for_kits` the one Laravel's starter kits get.
-pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>, for_kits: Option<(u32, u32, u32)>) -> Value {
+pub fn templates_json(
+    php_installed: bool,
+    node: Option<(u32, u32, u32)>,
+    for_kits: Option<(u32, u32, u32)>,
+    mysql: &str,
+) -> Value {
     let list: Vec<Value> = TEMPLATES
         .iter()
         .map(|t| {
@@ -1257,8 +1433,20 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>, for_ki
                         .push(format!("the starter kits need Node.js {KIT_NODE}; `devid node install` installs one")),
                 }
             }
-            let pms: Vec<&str> = Pm::ALL.iter().filter(|_| t.node.is_some()).map(|pm| pm.name()).collect();
-            json!({"template": t.key, "label": t.label, "kits": kits, "dbs": t.dbs, "pms": pms, "limits": limits})
+            // A database it can take, but not in the series that Devid runs, and why.
+            let mut dbs = t.dbs.to_vec();
+            let mut no_dbs = serde_json::Map::new();
+            if t.check_series(Engine::Mysql, mysql).is_err() {
+                dbs.retain(|db| *db != "mysql");
+                no_dbs.insert("mysql".into(), format!("needs MySQL {GHOST_MYSQL}; Devid's is {mysql}").into());
+            }
+            let pms: Vec<&str> = Pm::ALL.iter().filter(|_| t.takes_pm()).map(|pm| pm.name()).collect();
+            // What it installs with, where that is not a choice.
+            let pm = (t.key == "ghost").then_some(Pm::Pnpm.name());
+            json!({
+                "template": t.key, "label": t.label, "kits": kits, "dbs": dbs, "no_dbs": no_dbs, "pms": pms, "pm": pm,
+                "limits": limits,
+            })
         })
         .collect();
     json!(list)
@@ -1389,6 +1577,7 @@ mod tests {
             host: "shop.test".into(),
             url: "https://shop.test".into(),
             mail: Some(2525),
+            mail_port: 2525,
             port: None,
             multisite: None,
             pm: Pm::Npm,
@@ -1413,6 +1602,44 @@ mod tests {
         assert_eq!(line("react", Pm::Bun), format!("bun run dev --port {port} --strictPort"));
         assert_eq!(line("express", Pm::Npm), "npm run dev");
         assert_eq!(line("express", Pm::Yarn), "yarn run dev");
+    }
+
+    #[test]
+    fn ghost_takes_pnpm_and_mysql_8_4() {
+        let ghost = find("ghost").unwrap();
+        assert!(package_manager(ghost, Some("npm")).unwrap_err().contains("Ghost takes no --pm"));
+        assert_eq!(choose(ghost, None, None).unwrap(), (String::new(), None, true));
+        assert_eq!(choose(ghost, None, Some("mysql")).unwrap().1, Some(Engine::Mysql));
+        assert!(choose(ghost, None, Some("mariadb")).unwrap_err().contains("sqlite, mysql, not mariadb"));
+        assert!(ghost.check_series(Engine::Mysql, "8.4").is_ok());
+        assert!(ghost.check_series(Engine::Mysql, "9.7").unwrap_err().contains("8.4"));
+        assert!(find("laravel").unwrap().check_series(Engine::Mysql, "9.7").is_ok());
+
+        let first = ["Checking Node.js and pnpm", "Installing Ghost (ghost install local)", "Serving the site"];
+        assert_eq!(steps(&options("ghost", "", None)), first);
+        let labels = steps(&options("ghost", "", Some(Engine::Mysql)));
+        assert_eq!((labels.len(), labels[1].as_str()), (5, "Making the database account"));
+        assert_eq!(labels[3], "Setting config.development.json: database");
+
+        assert_eq!(ghost_cli_version("Ghost-CLI version: 1.35.1\nGhost version: 6.85.2\n"), Some((1, 35, 1)));
+        assert_eq!(ghost_cli_version("ghost 3"), None);
+    }
+
+    #[test]
+    fn ghosts_config_gets_the_account() {
+        let config = r#"{"url": "https://shop.test", "server": {"port": 2368},
+            "database": {"client": "sqlite3", "connection": {"filename": "/x/ghost.db"}}}"#;
+        let account = Account { engine: Engine::Mysql, series: "8.4".into(), port: 3307, password: "a\"b\\c".into() };
+        let text = ghost_on_mysql(config, &account, "my_shop").unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((&v["url"], &v["server"]["port"]), (&json!("https://shop.test"), &json!(2368)), "the rest stays");
+        assert_eq!(
+            v["database"],
+            json!({"client": "mysql", "connection": {
+                "host": "127.0.0.1", "port": 3307, "user": "my_shop", "password": "a\"b\\c", "database": "my_shop",
+            }})
+        );
+        assert!(ghost_on_mysql("[]", &account, "x").is_err() && ghost_on_mysql("", &account, "x").is_err());
     }
 
     #[test]
@@ -1514,16 +1741,21 @@ mod tests {
 
     #[test]
     fn the_list_says_what_is_missing() {
-        let v = templates_json(true, Some((20, 19, 0)), None);
+        let v = templates_json(true, Some((20, 19, 0)), None, "8.4");
         let get = |k: &str| v.as_array().unwrap().iter().find(|t| t["template"] == k).unwrap().clone();
         assert!(get("laravel")["limits"][0].as_str().unwrap().contains("22.18+"));
         assert_eq!(get("php")["limits"], json!([]));
-        let fits = templates_json(true, Some((20, 19, 0)), Some((26, 15, 1)));
+        let fits = templates_json(true, Some((20, 19, 0)), Some((26, 15, 1)), "9.7");
         assert_eq!(fits[0]["limits"], json!([]), "the kits get another one that is here");
         assert_eq!(get("wordpress")["dbs"], json!(["mysql", "mariadb"]), "the first is the default");
         assert_eq!(get("vue")["pms"], json!(["npm", "pnpm", "yarn", "bun"]));
         assert_eq!(get("laravel")["pms"], json!([]));
-        let none = templates_json(false, None, None);
+        assert_eq!((&get("ghost")["pms"], &get("ghost")["pm"]), (&json!([]), &json!("pnpm")), "not a choice");
+        assert_eq!((&get("ghost")["dbs"], &get("ghost")["no_dbs"]), (&json!(["sqlite", "mysql"]), &json!({})));
+        let ghost = fits.as_array().unwrap().iter().find(|t| t["template"] == "ghost").unwrap();
+        assert_eq!(ghost["dbs"], json!(["sqlite"]));
+        assert_eq!(ghost["no_dbs"]["mysql"], "needs MySQL 8.4; Devid's is 9.7");
+        let none = templates_json(false, None, None, "8.4");
         assert!(none.as_array().unwrap()[0]["limits"][0].as_str().unwrap().contains("no PHP"));
         assert_eq!(none.as_array().unwrap().iter().find(|t| t["template"] == "static").unwrap()["limits"], json!([]));
     }

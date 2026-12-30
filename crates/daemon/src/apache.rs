@@ -295,9 +295,22 @@ fn on_demand(paths: &Paths, site: &Site) -> Option<String> {
     let requests = quotable(&paths.last_request(&site.name))?;
     let wake = paths.wake_socket();
     quotable_without(&wake, &['|'])?;
+    // A Ghost that is starting answers 503 itself, so its visitors go to the daemon while
+    // `Paths::booting` is there (`ondemand::start`). The redirect that follows passes here again.
+    let boot = match site.boots_behind_503() {
+        false => String::new(),
+        true => format!(
+            "\x20   RewriteEngine on\n\
+             \x20   RewriteCond {} -f\n\
+             \x20   RewriteCond %{{REQUEST_URI}} !=/.devid-wake\n\
+             \x20   RewriteRule ^ - [R=503,L]\n",
+            quotable_without(&paths.booting(&site.name), &['%'])?
+        ),
+    };
     // timeout=75: the daemon waits up to 60 s for a command that starts slowly.
     Some(format!(
-        "\x20   CustomLog {requests} \"%{{msec}}t\"\n\
+        "{boot}\
+         \x20   CustomLog {requests} \"%{{msec}}t\"\n\
          \x20   ProxyPass /.devid-wake \"unix:{wake}|http://localhost/\" retry=0 timeout=75\n\
          \x20   <Location /.devid-wake>\n\
          \x20       Require env REDIRECT_STATUS\n\
@@ -416,6 +429,30 @@ mod tests {
         assert!(xfh < conf.find("RequestHeader set Host").unwrap(), "the visitor's Host, before the rewrite");
         assert!(conf.contains("ErrorDocument 503 \"Nothing answers on localhost:5173"));
         assert!(!conf.contains("devid-wake") && !conf.contains("CustomLog"), "no on-demand");
+    }
+
+    /// D-072: while the daemon's file says that Ghost still starts, every request waits at the daemon.
+    #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]
+    #[test]
+    fn render_ghost_on_demand() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let ghost = Site {
+            name: "blog".into(),
+            host: "blog.test".into(),
+            path: "/p/blog".into(),
+            mode: Mode::Proxy,
+            preset: "ghost",
+            upstream: 2368,
+            pass_host: true,
+            on_demand: Some("dev".into()),
+            ..Site::default()
+        };
+        let conf = render(&paths, &Config::high_ports(), std::slice::from_ref(&ghost));
+        let rule = "RewriteCond \"/h/.devid/run/booting-blog\" -f\n    \
+                    RewriteCond %{REQUEST_URI} !=/.devid-wake\n    RewriteRule ^ - [R=503,L]\n";
+        assert_eq!(conf.matches(rule).count(), 2, "https and http: {conf}");
+        let conf = render(&paths, &Config::high_ports(), &[Site { on_demand: None, ..ghost }]);
+        assert!(!conf.contains("booting"), "{conf}");
     }
 
     #[cfg_attr(windows, ignore = "Apache does not run on Windows (D-066)")]

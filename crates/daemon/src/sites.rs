@@ -57,12 +57,13 @@ const fn preset(
 }
 
 /// In detection order (`detect`). "php" is also the fallback when nothing matches.
-pub const PRESETS: [Preset; 11] = [
+pub const PRESETS: [Preset; 12] = [
     preset("laravel", "Laravel", Mode::Php, 3000, "."),
     preset("ci4", "CodeIgniter 4", Mode::Php, 3000, "."),
     preset("ci3", "CodeIgniter 3", Mode::Php, 3000, "."),
     preset("symfony", "Symfony", Mode::Php, 3000, "."),
     preset("wordpress", "WordPress", Mode::Php, 3000, "."),
+    preset("ghost", "Ghost", Mode::Proxy, 2368, "."),
     preset("php", "PHP", Mode::Php, 3000, "."),
     preset("next", "Next.js", Mode::Proxy, 3000, "out"),
     preset("nuxt", "Nuxt", Mode::Proxy, 3000, ".output/public"),
@@ -92,11 +93,12 @@ pub struct Site {
     /// What detection found, whatever the owner chose.
     pub detected: Option<&'static str>,
     pub mode: Mode,
-    /// Proxy: dev server port (override, else `PORT=` in `.env`, else the preset's).
+    /// Proxy: dev server port (override, else `PORT=` in `.env` or Ghost's own config, else the
+    /// preset's).
     pub upstream: u16,
     /// Static: unknown paths load /index.html.
     pub spa: bool,
-    /// Proxy: send the .test Host and Origin unchanged.
+    /// Proxy: send the .test Host and Origin unchanged. On for Ghost, whose login refuses any other.
     pub pass_host: bool,
     /// Also served on http://127.0.0.1:<port> (D-037). The daemon drops it from the web server's
     /// config while another program listens there.
@@ -115,6 +117,12 @@ impl Site {
     /// D-041: the `PORT` a proxy site's commands get, its dev server port ("Forward to").
     pub fn dev_port(&self) -> Option<u16> {
         (self.mode == Mode::Proxy).then_some(self.upstream)
+    }
+
+    /// D-072: Ghost opens its port before it is ready and answers 503 until then. On demand, its
+    /// visitors wait for that too (`ondemand::start`).
+    pub fn boots_behind_503(&self) -> bool {
+        self.preset == "ghost" && self.on_demand.is_some()
     }
 }
 
@@ -164,6 +172,9 @@ pub fn detect(dir: &Path) -> Option<&'static str> {
     if has("wp-config.php") || has("wp-load.php") {
         return Some("wordpress");
     }
+    if ghost_config(dir).is_some() {
+        return Some("ghost");
+    }
     if has("composer.json") || has("index.php") || has("public/index.php") {
         return Some("php");
     }
@@ -191,6 +202,22 @@ pub fn detect(dir: &Path) -> Option<&'static str> {
         return Some("static");
     }
     None
+}
+
+/// The config of a Ghost that Ghost-CLI installed in `dir` (D-072), and the `NODE_ENV` that has Ghost
+/// read it: a local install's is `config.development.json`.
+pub fn ghost_config(dir: &Path) -> Option<(PathBuf, &'static str)> {
+    if !dir.join(".ghost-cli").is_file() || !dir.join("current/index.js").is_file() {
+        return None;
+    }
+    let config = |env: &str| dir.join(format!("config.{env}.json"));
+    ["development", "production"].into_iter().map(|env| (config(env), env)).find(|(file, _)| file.is_file())
+}
+
+/// The port in a Ghost's own config, which it listens on.
+fn ghost_port(dir: &Path) -> Option<u16> {
+    let config: serde_json::Value = serde_json::from_str(&fs::read_to_string(ghost_config(dir)?.0).ok()?).ok()?;
+    config["server"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
 /// D-065: whether `wp-config.php` makes a WordPress network in subfolders: `MULTISITE` on and
@@ -274,7 +301,9 @@ fn url_host(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-/// A web root override must stay inside the project: relative, without `..`.
+/// Ghost in the foreground, on every system.
+pub const GHOST_COMMAND: &str = "node current/index.js";
+
 /// Commands a site could run (D-036), as (name, shell line): package.json scripts named dev*,
 /// start* or watch*, with the package manager its lockfile shows, and Laravel's workers. Only
 /// suggestions: nothing runs until the owner saves one and starts it.
@@ -291,6 +320,10 @@ pub fn suggest_commands(dir: &Path, preset: &str) -> Vec<(String, String)> {
         .filter(|s| ["dev", "start", "watch"].iter().any(|p| s.starts_with(p)))
         .map(|s| (s.clone(), format!("{pm} run {s}")))
         .collect();
+    if preset == "ghost" {
+        // Not `ghost start`, which leaves the terminal: Devid could neither see nor stop it (D-072).
+        out.push(("dev".into(), GHOST_COMMAND.into()));
+    }
     if preset == "laravel" {
         out.push(("queue".into(), "php artisan queue:work".into()));
         out.push(("schedule".into(), "php artisan schedule:work".into()));
@@ -301,6 +334,7 @@ pub fn suggest_commands(dir: &Path, preset: &str) -> Vec<(String, String)> {
     out
 }
 
+/// A web root override must stay inside the project: relative, without `..`.
 pub fn safe_root(root: &str) -> bool {
     !root.is_empty() && Path::new(root).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
@@ -371,7 +405,11 @@ pub fn resolve(config: &Config) -> Vec<Site> {
             // Here `.env` is read only for proxy sites, and only its PORT line (`vite_tls` reads
             // APP_URL for a PHP site's commands, D-056).
             let upstream = match mode {
-                Mode::Proxy => app.and_then(|a| a.upstream).or_else(|| env_port(&path)).unwrap_or(preset.upstream),
+                Mode::Proxy => app
+                    .and_then(|a| a.upstream)
+                    .or_else(|| env_port(&path))
+                    .or_else(|| (preset.key == "ghost").then(|| ghost_port(&path)).flatten())
+                    .unwrap_or(preset.upstream),
                 _ => app.and_then(|a| a.upstream).unwrap_or(preset.upstream),
             };
             Site {
@@ -386,7 +424,7 @@ pub fn resolve(config: &Config) -> Vec<Site> {
                 mode,
                 upstream,
                 spa: app.and_then(|a| a.spa).unwrap_or(preset.key == "vite"),
-                pass_host: app.and_then(|a| a.pass_host).unwrap_or(false),
+                pass_host: app.and_then(|a| a.pass_host).unwrap_or(preset.key == "ghost"),
                 port: app.and_then(|a| a.port),
                 on_demand: app
                     .and_then(|a| a.on_demand.clone())
@@ -401,9 +439,9 @@ pub fn resolve(config: &Config) -> Vec<Site> {
 }
 
 /// D-042: a proxy site Devid has nothing saved for (no `[apps.<site>]` in `known`) and no `PORT`
-/// in `.env` forwards to its type's default port. When another site already forwards there, it
-/// gets the next port no site uses and `busy` does not report, saved as its upstream so it never
-/// moves again. Older folders keep the default, so a new project never moves an existing one.
+/// in `.env`, nor a port in Ghost's own config, forwards to its type's default port. When another
+/// site already forwards there, it gets the next port no site uses and `busy` does not report, saved
+/// as its upstream so it never moves again. Older folders keep the default, so a new project never moves an existing one.
 /// Returns the sites it moved.
 pub fn spread_ports(known: &Config, config: &mut Config, busy: impl Fn(u16) -> bool) -> Vec<(String, u16)> {
     let sites = resolve(config);
@@ -412,6 +450,7 @@ pub fn spread_ports(known: &Config, config: &mut Config, busy: impl Fn(u16) -> b
             && !known.apps.contains_key(&s.name)
             && config.apps.get(&s.name).and_then(|a| a.upstream).is_none()
             && env_port(&s.path).is_none()
+            && (s.preset != "ghost" || ghost_port(&s.path).is_none())
     };
     let mut taken: BTreeSet<u16> = sites
         .iter()
@@ -683,6 +722,57 @@ mod tests {
         let lara: Vec<String> = suggest_commands(&root.join("p/lara"), "laravel").into_iter().map(|(n, _)| n).collect();
         assert_eq!(lara, ["queue", "schedule"], "reverb only when the app requires laravel/reverb");
         assert!(suggest_commands(&root.join("p/rust"), "php").is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ghost_is_found_by_its_install() {
+        let root = std::env::temp_dir().join(format!("devid-ghost-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |site: &str, port: u16| {
+            let dir = root.join(site);
+            fs::create_dir_all(dir.join("current")).unwrap();
+            fs::write(dir.join("current/index.js"), "").unwrap();
+            fs::write(dir.join(".ghost-cli"), "{}").unwrap();
+            let config = format!(r#"{{"url": "http://localhost:{port}", "server": {{"port": {port}}}}}"#);
+            fs::write(dir.join("config.development.json"), config).unwrap();
+            dir
+        };
+        let blog = put("blog", 2368);
+        put("news", 2368);
+        put("shop", 2371);
+        let known = Config { parked: vec![root.display().to_string()], ..Config::default() };
+        let get = |config: &Config, name: &str| resolve(config).into_iter().find(|s| s.name == name).unwrap();
+
+        let shop = get(&known, "shop");
+        assert_eq!((shop.preset, shop.detected, shop.mode), ("ghost", Some("ghost"), Mode::Proxy));
+        assert_eq!(shop.upstream, 2371, "the port in its own config");
+        assert!(shop.pass_host, "its login refuses another Host");
+        assert!(!shop.boots_behind_503(), "nobody waits for a Ghost that Devid does not start");
+        assert_eq!(suggest_commands(&blog, "ghost"), [("dev".to_string(), GHOST_COMMAND.to_string())]);
+
+        // Devid never moves a Ghost off the port that its own config names.
+        let mut config = known.clone();
+        assert!(spread_ports(&known, &mut config, |_| false).is_empty());
+
+        config.apps.insert(
+            "blog".into(),
+            App { upstream: Some(2400), pass_host: Some(false), on_demand: Some("dev".into()), ..App::default() },
+        );
+        config
+            .apps
+            .get_mut("blog")
+            .unwrap()
+            .commands
+            .push(crate::config::AppCommand { name: "dev".into(), run: GHOST_COMMAND.into() });
+        let site = get(&config, "blog");
+        assert_eq!((site.upstream, site.pass_host, site.boots_behind_503()), (2400, false, true));
+
+        assert_eq!(ghost_config(&blog).unwrap(), (blog.join("config.development.json"), "development"));
+        fs::rename(blog.join("config.development.json"), blog.join("config.production.json")).unwrap();
+        assert_eq!(ghost_config(&blog).unwrap().1, "production");
+        fs::remove_file(blog.join(".ghost-cli")).unwrap();
+        assert_eq!(detect(&blog), None, "a theme's folder, or Ghost's own source, is no Ghost site");
         fs::remove_dir_all(&root).unwrap();
     }
 

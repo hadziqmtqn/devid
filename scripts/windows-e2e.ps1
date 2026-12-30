@@ -13,9 +13,10 @@
 # servers, also PostgreSQL, which runs with a restricted token since it refuses an administrator's
 # (the runner's daemon is one), `devid new laravel` makes a project with Composer, and
 # `devid new wordpress` one with WP-CLI on MariaDB. Devid's own Node.js, Bun and pnpm (D-072) come from
-# their makers next to the runner's Node.js, which stays the default until a switch. Last, sign-out:
-# the messages Windows sends then reach the daemon's hidden window, which answers only once
-# everything, the databases included, has stopped.
+# their makers next to the runner's Node.js, which stays the default until a switch, and `devid new
+# ghost` makes a site on SQLite and one on MySQL, whose first visitor waits for Ghost and never gets
+# its own 503 page. Last, sign-out: the messages Windows sends then reach the daemon's hidden window,
+# which answers only once everything, the databases included, has stopped.
 #
 #   pwsh -File scripts/windows-e2e.ps1 target\debug\devid.exe
 param([Parameter(Mandatory = $true)][string]$Devid)
@@ -338,6 +339,31 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     foreach ($tool in 'bun', 'pnpm') { Devid $tool remove | Write-Host }
     Want 'what is left in bin' 'devid.exe' ((Get-ChildItem $bin | Where-Object Name -notlike '*.old*').Name -join ' ')
     Want 'whose Node.js is the default again' 'own' (NodeList).default
+
+    Step 'devid new ghost, on SQLite and on MySQL'
+    foreach ($db in 'sqlite', 'mysql') {
+        $site = "ghost-$db"
+        $folder = Join-Path $work "sites\$site"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Devid new ghost $site --db $db --yes --path $folder | Where-Object { $_ -notmatch 'password' } | Write-Host
+        $made = [int]$watch.Elapsed.TotalSeconds
+        $client = if ($db -eq 'mysql') { 'mysql' } else { 'sqlite3' }
+        $config = Get-Content (Join-Path $folder 'config.development.json') -Raw | ConvertFrom-Json
+        if ($config.database.client -ne $client) { Fail "$site is on $($config.database.client)" }
+        $watch.Restart()
+        do {
+            $page = TryPage "$site.test" '/' 'https'
+            if ($page -match 'be right back') { Fail "$site.test showed Ghost's own page for its start" }
+            if ($watch.Elapsed.TotalSeconds -gt 240) { Fail "$site.test after 240 s: $page" }
+        } until ($page -match 'name="generator" content="Ghost ')
+        $first = $watch.Elapsed.TotalSeconds.ToString('0.0')
+        if ((Page "$site.test" '/ghost/' 'https') -notmatch 'name="application-name" content="Ghost"') { Fail "$site.test/ghost/" }
+        Devid cmd stop $site dev | Write-Host
+        $watch.Restart()
+        if ((Page "$site.test" '/' 'https') -notmatch 'content="Ghost ') { Fail "$site.test did not start again" }
+        Write-Host "ok: $site made in $made s, its first page after $first s, and after $($watch.Elapsed.TotalSeconds.ToString('0.0')) s on its second start"
+        Devid cmd stop $site dev | Write-Host
+    }
 
     Step 'the elevated step: the NRPT rule, the CA and the shutdown service'
     Devid helper install | Write-Host

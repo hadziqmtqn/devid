@@ -1,6 +1,6 @@
 //! The active web server (D-005: one at a time; D-015: nginx by default), behind one interface.
 
-use crate::{apache, caddy, config::Config, nginx, paths::Paths, sites::Site, supervisor::Spec};
+use crate::{apache, ca, caddy, config::Config, helper, nginx, paths::Paths, sites::Site, supervisor::Spec};
 use std::{
     ffi::OsString,
     io,
@@ -24,6 +24,27 @@ pub fn check(name: &str) -> Result<(), String> {
         return Err(format!("unknown web server {name:?}; choose one of {}", SERVERS.join(", ")));
     }
     crate::platform::unavailable_server(name).map_or(Ok(()), Err)
+}
+
+/// True when the helper's redirect for these ports (pf, or nftables on Linux) is installed, so URLs
+/// need no port.
+pub fn standard_ports(config: &Config, paths: &Paths) -> bool {
+    let plan = helper::Plan {
+        tld: config.tld.clone(),
+        dns_port: config.dns_port,
+        http_port: config.http_port,
+        https_port: config.https_port,
+        ca_cert: ca::ca_cert(paths),
+    };
+    crate::platform::redirect_installed(&plan)
+}
+
+/// A host's HTTPS address, with the port unless 443 reaches Devid.
+pub fn site_url(config: &Config, paths: &Paths, host: &str) -> String {
+    match standard_ports(config, paths) {
+        true => format!("https://{host}"),
+        false => format!("https://{host}:{}", config.https_port),
+    }
 }
 
 pub fn installed(paths: &Paths, name: &str) -> bool {

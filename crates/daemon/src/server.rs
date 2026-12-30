@@ -5,7 +5,7 @@ use crate::{
     commands::{self, Commands},
     config::{App, AppCommand, Config},
     db::{self, Engine},
-    dns, helper, install, logs, mail, newproject, nginx, node,
+    dns, install, logs, mail, newproject, nginx, node,
     ondemand::{self, OnDemand},
     paths::Paths,
     php, phpext, ports,
@@ -56,7 +56,7 @@ struct State {
     /// Sites whose local port another program holds: site name -> that program ("php (pid 38571)").
     busy_ports: Mutex<BTreeMap<String, String>>,
     /// The owner's commands (D-036) started from Devid.
-    commands: Commands,
+    commands: Arc<Commands>,
     /// D-054: wake-ups and the idle check of on-demand commands.
     on_demand: OnDemand,
     /// The last check that port 80 reaches the web server (D-047): when, and the answer.
@@ -244,7 +244,7 @@ impl State {
             if (changed || reissued) && self.supervisor.spawned(server) {
                 reload = Some(webserver::reload(&self.paths, server));
             }
-            let redirected = standard_ports(config, &self.paths);
+            let redirected = webserver::standard_ports(config, &self.paths);
             wanted.insert(server.into(), webserver::spec(&self.paths, server, config.http_port, redirected));
         }
         // Mail (D-049): Mailpit while it is on, and PHP's mail() into it.
@@ -484,7 +484,7 @@ fn on_demand_state(state: &State, site: &Site) -> Value {
             let since = run["since"].as_u64().unwrap_or(0);
             let last = state.on_demand.last_use(&state.paths, &site.name, since);
             idle_for = SystemTime::now().duration_since(last).unwrap_or_default().as_secs().into();
-            if ports::in_use(site.upstream) { "running" } else { "starting" }
+            if ondemand::answers(&state.paths, site) { "running" } else { "starting" }
         }
         Some("exited") => "failed",
         _ => "sleeping",
@@ -534,6 +534,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
     fs::create_dir_all(paths.run_dir())?;
     let listener = bind(&paths)?;
     db::remove_run_files(&paths);
+    ondemand::forget_boots(&paths);
     timing::took("socket", stage);
     let stage = Instant::now();
     if ca::ensure_ca(&paths, &config.tld)? {
@@ -557,7 +558,7 @@ pub fn run(paths: Paths) -> io::Result<()> {
         listen_crl(&paths);
         timing::took("CRL", stage);
     }
-    let commands = Commands::new(paths.clone());
+    let commands = Arc::new(Commands::new(paths.clone()));
     let state = Arc::new(State {
         dns,
         supervisor: Supervisor::new(),
@@ -759,7 +760,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                 "dns_port": config.dns_port,
                 "dns": state.dns,
                 "tld": config.tld,
-                "standard_ports": standard_ports(&config, &state.paths),
+                "standard_ports": webserver::standard_ports(&config, &state.paths),
                 "standard_ports_ok": standard_ports_ok(state, &config),
                 "ca": ca::ca_cert(&state.paths).display().to_string(),
                 "sites": sites::resolve(&config).len(),
@@ -1254,7 +1255,12 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             let versions = (any.map(|(v, _)| v), kits.map(|(v, _)| v));
             Ok(json!({
                 "ok": true,
-                "templates": newproject::templates_json(!php::installed(paths).is_empty(), versions.0, versions.1),
+                "templates": newproject::templates_json(
+                    !php::installed(paths).is_empty(),
+                    versions.0,
+                    versions.1,
+                    &db_series_in_use(state, Engine::Mysql),
+                ),
                 "node": shown(any),
                 "kits_node": shown(kits),
                 // The package managers that need no install first.
@@ -1351,18 +1357,10 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                         .collect();
                     json!({
                         "name": s.name,
-                        "url": if standard_ports(&config, &state.paths) {
-                            format!("https://{}", s.host)
-                        } else {
-                            format!("https://{}:{}", s.host, config.https_port)
-                        },
+                        "url": webserver::site_url(&config, &state.paths, &s.host),
                         "http_url": format!("http://{}:{}", s.host, config.http_port),
                         // D-065: one level of subdomains reaches the site too.
-                        "subdomains": if standard_ports(&config, &state.paths) {
-                            format!("https://*.{}", s.host)
-                        } else {
-                            format!("https://*.{}:{}", s.host, config.https_port)
-                        },
+                        "subdomains": webserver::site_url(&config, &state.paths, &format!("*.{}", s.host)),
                         "wp_network": s.wp_subdir.then_some("subdir"),
                         "path": s.path.display().to_string(),
                         "docroot": s.docroot.display().to_string(),
@@ -1652,14 +1650,17 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             };
             let warning = port_warning(state, &site);
             let config = state.config.lock().unwrap().clone();
-            let vars = sites::resolve(&config)
-                .into_iter()
-                .find(|s| s.name == site)
-                .map(|s| commands::site_vars(&state.paths, &s))
-                .unwrap_or_default();
+            let resolved = sites::resolve(&config).into_iter().find(|s| s.name == site);
+            let vars = resolved.as_ref().map(|s| commands::site_vars(&state.paths, s)).unwrap_or_default();
+            let start = |c: &AppCommand| match &resolved {
+                Some(s) if s.on_demand.as_ref() == Some(&c.name) => {
+                    ondemand::start(&state.commands, &state.paths, s, c, None)
+                }
+                _ => state.commands.start(&site, &c.name, &c.run, &dir, &vars, None),
+            };
             let results: Vec<Value> = chosen
                 .iter()
-                .map(|c| match state.commands.start(&site, &c.name, &c.run, &dir, &vars, None) {
+                .map(|c| match start(c) {
                     Ok(pid) => {
                         json!({"name": c.name, "ok": true, "pid": pid, "log": commands::log_name(&site, &c.name)})
                     }
@@ -1712,7 +1713,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             let run = format!(
                 "{} tunnel --no-autoupdate --url http://127.0.0.1:{} --http-host-header {site}.{}",
                 sys::shell_program(&bin),
-                share_origin(local, standard_ports(&config, &state.paths), config.http_port),
+                share_origin(local, webserver::standard_ports(&config, &state.paths), config.http_port),
                 config.tld
             );
             state.commands.start(&site, commands::SHARE, &run, &dir, &[], None)?;
@@ -1926,26 +1927,13 @@ fn php_list(state: &State) -> Value {
     json!(versions)
 }
 
-/// True when the helper's redirect for these ports (pf, or nftables on Linux) is installed, so URLs
-/// need no port.
-fn standard_ports(config: &Config, paths: &Paths) -> bool {
-    let plan = helper::Plan {
-        tld: config.tld.clone(),
-        dns_port: config.dns_port,
-        http_port: config.http_port,
-        https_port: config.https_port,
-        ca_cert: ca::ca_cert(paths),
-    };
-    crate::platform::redirect_installed(&plan)
-}
-
 /// Whether ports 80/443 really reach the running web server through pf (D-047). Another app can
 /// switch pf off on loopback (`skip on lo0`, set by macOS Internet Sharing when OrbStack, Docker or
 /// UTM adds a VM network), and then every site stops answering. None when there is no redirect or
 /// the server is not running. Cached for 15 s, since the app and the TUI poll status.
 fn standard_ports_ok(state: &State, config: &Config) -> Option<bool> {
     let running = matches!(state.supervisor.state().get(&config.server), Some(ProcState::Running(_)));
-    if !running || !standard_ports(config, &state.paths) {
+    if !running || !webserver::standard_ports(config, &state.paths) {
         return None;
     }
     let mut last = state.redirect_check.lock().unwrap();
@@ -2436,10 +2424,15 @@ impl newproject::Host for JobHost<'_> {
         }
     }
 
-    fn needs_tool(&self, pm: newproject::Pm) {
+    fn needs_tool(&self, pm: newproject::Pm, found: Option<(String, &'static str)>) {
         if let Some(job) = self.state.new_job.lock().unwrap().as_mut() {
-            job.needs_tool = Some(pm.name());
+            (job.needs_tool, job.tool_found) = (Some(pm.name()), found);
         }
+    }
+
+    fn devids_pnpm(&self) -> Option<PathBuf> {
+        let tool = node::Tool::Pnpm;
+        tool.installed(&self.state.paths).then(|| tool.dir(&self.state.paths))
     }
 }
 
@@ -2468,6 +2461,9 @@ fn new_project(
     let multisite = newproject::multisite(t, choices.multisite)?;
     let pm = newproject::package_manager(t, choices.pm)?;
     let config = state.config.lock().unwrap().clone();
+    if let Some(engine) = engine {
+        t.check_series(engine, &db_series_in_use(state, engine))?;
+    }
     if let Some(s) = sites::resolve(&config).into_iter().find(|s| s.name == name) {
         return Err(format!("a site named {name} exists already ({}); pick another name", s.path.display()));
     }
@@ -2505,11 +2501,7 @@ fn new_project(
         }
     }
     let host_name = format!("{name}.{}", config.tld);
-    let url = if standard_ports(&config, &state.paths) {
-        format!("https://{host_name}")
-    } else {
-        format!("https://{host_name}:{}", config.https_port)
-    };
+    let url = webserver::site_url(&config, &state.paths, &host_name);
     let options = newproject::Options {
         template: t.key,
         name: name.to_string(),
@@ -2521,6 +2513,7 @@ fn new_project(
         host: host_name,
         url: url.clone(),
         mail: config.mail.enabled.then_some(config.mail.port),
+        mail_port: config.mail.port,
         port: match t.node {
             Some(app) => Some(free_dev_port(&config, app.port)?),
             None => None,

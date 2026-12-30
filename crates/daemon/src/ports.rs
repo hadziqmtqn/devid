@@ -1,7 +1,7 @@
 //! Local ports for sites (D-037, Phase 8 A3): whether a port is taken, by whom, and a free one.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     net::{SocketAddr, TcpStream},
     time::Duration,
 };
@@ -23,6 +23,23 @@ pub fn greets(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut conn) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return false };
     conn.set_read_timeout(Some(Duration::from_secs(1))).is_ok() && conn.read_exact(&mut [0]).is_ok()
+}
+
+/// The status an HTTP server on `port` answers to a small request; None if it does not answer within
+/// two seconds.
+pub fn http_status(port: u16) -> Option<u16> {
+    let connect = |ip: &str| {
+        let addr: SocketAddr = format!("{ip}:{port}").parse().expect("a valid loopback address");
+        TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()
+    };
+    let mut conn = connect("127.0.0.1").or_else(|| connect("[::1]"))?;
+    conn.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    // As the web server sends it: Ghost redirects a request that did not come by HTTPS.
+    let ask = "HEAD /robots.txt HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n";
+    conn.write_all(ask.as_bytes()).ok()?;
+    let mut line = [0; 12];
+    conn.read_exact(&mut line).ok()?;
+    std::str::from_utf8(&line).ok()?.strip_prefix("HTTP/1.")?.get(2..)?.parse().ok()
 }
 
 /// "php (pid 38571)" for the program listening on `port`, from lsof; None if lsof cannot tell.
@@ -89,6 +106,29 @@ mod tests {
         assert!(greets(port));
         server.join().unwrap();
         assert!(!greets(port), "nothing listens any more");
+    }
+
+    #[test]
+    fn a_web_servers_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for answer in ["HTTP/1.1 503 Service Unavailable\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", "SSH-2.0-x\r\n"] {
+                let mut conn = listener.accept().unwrap().0;
+                let mut asked = Vec::new();
+                while !asked.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    conn.read_exact(&mut byte).unwrap();
+                    asked.push(byte[0]);
+                }
+                conn.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        assert_eq!(http_status(port), Some(503));
+        assert_eq!(http_status(port), Some(200));
+        assert_eq!(http_status(port), None, "no web server");
+        server.join().unwrap();
+        assert_eq!(http_status(port), None, "nothing listens");
     }
 
     #[test]

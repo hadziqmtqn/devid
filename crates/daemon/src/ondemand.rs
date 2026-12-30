@@ -16,6 +16,9 @@
 //!   GET and may still pass its body. It sends the original request line in `X-Devid-Request`,
 //!   and the daemon answers 307 to the same URL, which the client follows with its method and
 //!   body. A body Apache passes is read and dropped first.
+//!
+//! Ghost (D-072) opens its port before it is ready and answers 503 until then. While it starts, the
+//! file `run/booting-<site>` is here, and the web server asks the daemon as if nothing listened yet.
 
 use crate::{
     commands::{self, Commands},
@@ -30,7 +33,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -39,6 +42,9 @@ use std::{
 const PAGE_WAIT: Duration = Duration::from_secs(5);
 /// How long any other request waits for the dev server.
 const REQUEST_WAIT: Duration = Duration::from_secs(60);
+/// How long Ghost may answer 503 before its visitors get that answer: its own maintenance mode
+/// looks the same. The slowest first start N1 saw, on Windows, took 46 s.
+const BOOT_MAX: Duration = Duration::from_secs(120);
 /// How often the idle check runs while an on-demand command runs.
 pub const IDLE_CHECK: Duration = Duration::from_secs(30);
 /// The request file is emptied past this size; only its modification time matters.
@@ -272,11 +278,68 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Start `command` for `site` unless it runs, and wait until its port accepts (`Reply::ready`),
-/// it exits, or the wait for this kind of request is over. `started` runs once the command runs.
+/// Start a site's on-demand command unless it runs, and for Ghost have its visitors wait until it is
+/// ready.
+pub fn start(
+    commands: &Arc<Commands>,
+    paths: &Paths,
+    site: &Site,
+    command: &AppCommand,
+    note: Option<&str>,
+) -> Result<u32, String> {
+    let runs = commands.running_group(&site.name, &command.name).is_some();
+    let vars = commands::site_vars(paths, site);
+    let pid = commands.start(&site.name, &command.name, &command.run, &site.path, &vars, note)?;
+    if !runs && site.boots_behind_503() {
+        // Before Ghost can open its port, which takes it half a second or more.
+        let _ = fs::write(paths.booting(&site.name), "");
+        let (commands, paths, site, name) = (Arc::clone(commands), paths.clone(), site.clone(), command.name.clone());
+        thread::spawn(move || wait_for_boot(&commands, &paths, &site, &name, pid as i32));
+    }
+    Ok(pid)
+}
+
+/// Remove a site's `Paths::booting` once its Ghost, the process group `pgid`, is ready, has answered
+/// 503 for `BOOT_MAX`, or is gone.
+fn wait_for_boot(commands: &Commands, paths: &Paths, site: &Site, name: &str, pgid: i32) {
+    let mut open: Option<Instant> = None;
+    loop {
+        match commands.running_group(&site.name, name) {
+            Some((now, _)) if now == pgid => {}
+            // Started again meanwhile: the file is that one's.
+            Some(_) => return,
+            None => break,
+        }
+        if ports::in_use(site.upstream) {
+            let since = *open.get_or_insert_with(Instant::now);
+            if ports::http_status(site.upstream).is_some_and(|code| code != 503) || since.elapsed() >= BOOT_MAX {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = fs::remove_file(paths.booting(&site.name));
+}
+
+/// Forget the starts a crashed daemon was waiting for; it also stops the commands it finds.
+pub fn forget_boots(paths: &Paths) {
+    for entry in fs::read_dir(paths.run_dir()).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("booting-") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether the site's dev server answers: its port accepts, and Ghost is past its start.
+pub fn answers(paths: &Paths, site: &Site) -> bool {
+    ports::in_use(site.upstream) && !paths.booting(&site.name).exists()
+}
+
+/// Start `command` for `site` unless it runs, and wait until it answers (`Reply::ready`), it exits,
+/// or the wait for this kind of request is over. `started` runs once the command runs.
 pub fn wake(
     od: &OnDemand,
-    commands: &Commands,
+    commands: &Arc<Commands>,
     paths: &Paths,
     site: &Site,
     command: &AppCommand,
@@ -291,14 +354,7 @@ pub fn wake(
     };
     let result = {
         let _one = od.start.lock().unwrap();
-        commands.start(
-            &site.name,
-            &command.name,
-            &command.run,
-            &site.path,
-            &commands::site_vars(paths, site),
-            Some(&note),
-        )
+        start(commands, paths, site, command, Some(&note))
     };
     if let Err(e) = result {
         return failed(site, command, &format!("could not start: {e}"), "", page);
@@ -307,7 +363,7 @@ pub fn wake(
     let waited = Instant::now();
     let limit = if page { PAGE_WAIT } else { REQUEST_WAIT };
     loop {
-        if ports::in_use(site.upstream) {
+        if answers(paths, site) {
             return Reply::ready(req);
         }
         let state = commands.state(&site.name, &command.name);
@@ -488,6 +544,69 @@ mod tests {
 
     fn wake_request(site: &str, page: bool, head: bool) -> WakeRequest {
         WakeRequest { site: site.into(), page, head, redirect: None, body: Body::None }
+    }
+
+    /// A visitor of a starting Ghost waits until it is past its 503s, or gone.
+    #[test]
+    fn ghosts_visitors_wait_for_its_start() {
+        let root = std::env::temp_dir().join(format!("devid-boot-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths { home: root.join("home") };
+        for dir in [paths.run_dir(), paths.log_dir(), root.join("blog")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let commands = Arc::new(Commands::new(paths.clone()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = Site {
+            name: "blog".into(),
+            host: "blog.test".into(),
+            path: root.join("blog"),
+            preset: "ghost",
+            mode: crate::sites::Mode::Proxy,
+            upstream: listener.local_addr().unwrap().port(),
+            on_demand: Some("dev".into()),
+            ..Site::default()
+        };
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_ready = Arc::clone(&ready);
+        thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let _ = conn.read(&mut [0; 512]);
+                let code = if is_ready.load(std::sync::atomic::Ordering::SeqCst) { 200 } else { 503 };
+                let _ = conn.write_all(format!("HTTP/1.1 {code} x\r\nConnection: close\r\n\r\n").as_bytes());
+            }
+        });
+        let until = |what: &str, cond: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !cond() {
+                assert!(Instant::now() < end, "timed out: {what}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let run = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "exec sleep 60" };
+        let command = AppCommand { name: "dev".into(), run: run.into() };
+        let booting = paths.booting("blog");
+
+        start(&commands, &paths, &site, &command, None).unwrap();
+        thread::sleep(Duration::from_millis(400));
+        assert!(booting.exists() && !answers(&paths, &site), "its port is open, and it answers 503");
+        ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        until("the start to end", &|| answers(&paths, &site));
+        start(&commands, &paths, &site, &command, None).unwrap();
+        assert!(!booting.exists(), "it runs already");
+
+        // Stopped, or crashed, before it was ready; and what a crashed daemon left.
+        commands.stop("blog", None);
+        ready.store(false, std::sync::atomic::Ordering::SeqCst);
+        start(&commands, &paths, &site, &command, None).unwrap();
+        assert!(booting.exists());
+        commands.stop("blog", None);
+        until("the file to go with its Ghost", &|| !booting.exists());
+        fs::write(&booting, "").unwrap();
+        forget_boots(&paths);
+        assert!(!booting.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

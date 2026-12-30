@@ -166,7 +166,28 @@ fn site_body(paths: &Paths, site: &Site) -> Option<String> {
                 None => format!("\thandle_errors 502 {{\n\t\trespond \"{message}\" 502\n\t}}\n"),
                 Some(_) => on_demand(paths, site, &message)?,
             };
-            format!("{origin}{}{down}", proxy(site, 1))
+            // A Ghost that is starting answers 503 itself, so its visitors go to the daemon while
+            // `Paths::booting` is there (`ondemand::start`).
+            let boot = match site.boots_behind_503() {
+                false => String::new(),
+                true => {
+                    quote(&paths.booting(&site.name))?;
+                    format!(
+                        "\t@devid_booting file {{\n\
+                         \t\troot {run}\n\
+                         \t\ttry_files /booting-{name}\n\
+                         \t}}\n\
+                         \thandle @devid_booting {{\n\
+                         {ask}\
+                         \t}}\n",
+                        run = quote(&paths.run_dir())?,
+                        name = site.name,
+                        ask = ask_daemon(paths, site, 2)?,
+                    )
+                }
+            };
+            // `handle` is ordered before `reverse_proxy`, so what it takes goes no further.
+            format!("{origin}{boot}{}{down}", proxy(site, 1))
         }
     })
 }
@@ -202,11 +223,6 @@ fn proxy(site: &Site, tabs: usize) -> String {
 ///   client gets an empty 502.
 fn on_demand(paths: &Paths, site: &Site, message: &str) -> Option<String> {
     let requests = quote(&paths.last_request(&site.name))?;
-    // The daemon's wake socket, or on Windows its port (D-066).
-    let wake = match cfg!(windows) {
-        true => format!("127.0.0.1:{}", crate::ondemand::wake_port()),
-        false => quote(Path::new(&format!("unix/{}", paths.wake_socket().display())))?,
-    };
     Some(format!(
         "\tlog {{\n\
          \t\toutput file {requests} {{\n\
@@ -220,22 +236,36 @@ fn on_demand(paths: &Paths, site: &Site, message: &str) -> Option<String> {
          \thandle_errors 502 {{\n\
          \t\t@devid_refused vars_regexp {{http.error.message}} \"^dial \"\n\
          \t\thandle @devid_refused {{\n\
-         \t\t\treverse_proxy {wake} {{\n\
-         \t\t\t\tmethod GET\n\
-         \t\t\t\theader_up X-Devid-Site {name}\n\
-         \t\t\t\theader_up X-Devid-Method {{method}}\n\
-         \t\t\t\t@devid_ready status 418\n\
-         \t\t\t\thandle_response @devid_ready {{\n\
-         {retry}\
-         \t\t\t\t}}\n\
-         \t\t\t}}\n\
+         {ask}\
          \t\t}}\n\
          \t\thandle {{\n\
          \t\t\trespond \"{message}\" 502\n\
          \t\t}}\n\
          \t}}\n",
+        ask = ask_daemon(paths, site, 3)?,
+    ))
+}
+
+/// The wake-up itself, indented by `tabs`; None if the socket's path cannot be quoted.
+fn ask_daemon(paths: &Paths, site: &Site, tabs: usize) -> Option<String> {
+    // The daemon's wake socket, or on Windows its port (D-066).
+    let wake = match cfg!(windows) {
+        true => format!("127.0.0.1:{}", crate::ondemand::wake_port()),
+        false => quote(Path::new(&format!("unix/{}", paths.wake_socket().display())))?,
+    };
+    Some(format!(
+        "{t}reverse_proxy {wake} {{\n\
+         {t}\tmethod GET\n\
+         {t}\theader_up X-Devid-Site {name}\n\
+         {t}\theader_up X-Devid-Method {{method}}\n\
+         {t}\t@devid_ready status 418\n\
+         {t}\thandle_response @devid_ready {{\n\
+         {retry}\
+         {t}\t}}\n\
+         {t}}}\n",
+        t = "\t".repeat(tabs),
         name = site.name,
-        retry = proxy(site, 5),
+        retry = proxy(site, tabs + 2),
     ))
 }
 
@@ -365,6 +395,29 @@ mod tests {
         assert_eq!(conf.matches("redir @wpms_admin {path}/ 301").count(), 2);
         let block = &conf[conf.find("https://net.test").unwrap()..];
         assert!(block.find(rules).unwrap() < block.find("php_fastcgi").unwrap(), "before php_fastcgi");
+    }
+
+    /// D-072: while the daemon's file says that Ghost still starts, every request waits at the daemon.
+    #[test]
+    fn render_ghost_on_demand() {
+        let paths = Paths { home: PathBuf::from("/h/.devid") };
+        let ghost = Site {
+            mode: Mode::Proxy,
+            preset: "ghost",
+            upstream: 2368,
+            pass_host: true,
+            on_demand: Some("dev".into()),
+            ..site("blog", "/p/blog", "8.5")
+        };
+        let conf = render(&paths, &Config::high_ports(), std::slice::from_ref(&ghost));
+        let matcher = "\t@devid_booting file {\n\t\troot \"/h/.devid/run\"\n\t\ttry_files /booting-blog\n\t}\n";
+        assert_eq!(conf.matches(matcher).count(), 2, "https and http: {conf}");
+        let block = &conf[conf.find("https://blog.test:8443").unwrap()..];
+        let asks = block.find("handle @devid_booting {").unwrap();
+        assert!(asks < block.find("reverse_proxy localhost:2368").unwrap(), "{block}");
+        assert!(block[asks..].contains("header_up X-Devid-Site blog"), "{block}");
+        let conf = render(&paths, &Config::high_ports(), &[Site { on_demand: None, ..ghost }]);
+        assert!(!conf.contains("booting"), "{conf}");
     }
 
     #[test]

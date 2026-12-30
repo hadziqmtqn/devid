@@ -126,6 +126,11 @@ for (const { template, dbs } of templates) {
   }
 }
 
+// Every template has its place and its look in the sheet, and every app type its entry in a site's Type.
+assert.deepEqual([...run('NP_ORDER')].sort(), templates.map((t) => t.template).sort());
+for (const { template } of templates) assert(run(`NP_TPL['${template}'] && NP_LOGO['${template}']`), template);
+assert.equal(run('PRESETS.map((p) => p.join("=")).join(",")'), process.argv[5]);
+
 // The Databases page: a tab per engine, with the port of a server that runs.
 status = { ...status, databases: engines.map((engine, i) => ({ engine, state: i < 2 ? 'running' : 'off', port: 3306 + i, installed: [] })) };
 page.fresh = status;
@@ -353,6 +358,44 @@ wizard('laravel', {}, here({}));
 assert.equal(gets(), '', 'Laravel without a kit needs no Node.js');
 wizard('php', { pm: 'bun' }, here({}));
 assert.equal(gets(), '');
+
+// Ghost's installer takes pnpm, whatever was chosen for another template.
+wizard('ghost', { pm: 'bun' }, here({}));
+assert.equal(gets(), 'Node.js 26 32 MB, pnpm 1 MB'.replace('1 MB', run('ndSize("pnpm")')));
+assert.equal(run('npTool(S.np)'), 'npx ghost-cli@latest install local');
+wizard('ghost', { pm: 'bun', users: {} }, here({ node: theirs, pms: ['npm', 'pnpm'] }));
+assert.equal(facts(), 'Your Node.js 24.24.0 (nvm) and pnpm');
+const all_facts = () => run('npFacts(S.np).map((f) => f.slice(0, -1).map((x) => x.textContent ?? x).join("")).join(" | ")');
+run('S.status = { ...now, tld: "test", databases: [{ engine: "mysql", state: "running", series: "8.4", port: 3307, installed: ["8.4"] }], mail: { state: "running", port: 2525 } }');
+assert.equal(all_facts(), 'Your Node.js 24.24.0 (nvm) and pnpm | Runs on a free port from 2368, started by the site’s first visit | '
+  + 'SQLite in the project, no server to run | You make your account at /ghost, once it runs | Mail goes to Devid’s inbox (127.0.0.1:2525)');
+run('S.np.db = "mysql"');
+assert(all_facts().includes('MySQL 8.4 runs on port 3307 | A MySQL account and database web'), all_facts());
+// The form offers no manager, and says why a MySQL that Ghost does not run on is not to be had.
+run('npDraw()');
+assert(!dialog().includes('Package manager') && dialog().includes('Database'), dialog());
+assert(all(ids.overlay, (k) => k.attrs['aria-label']?.includes('writes them to config.development.json')).length === 1);
+const old_mysql = templates.map((t) => t.template === 'ghost' ? { ...t, dbs: ['sqlite'], no_dbs: { mysql: 'needs MySQL 8.4; Devid’s is 9.7' } } : t);
+wizard('ghost', { users: {} }, here({ templates: old_mysql, node: theirs, pms: ['npm', 'pnpm'] }));
+run('S.status = { ...now, tld: "test" }; npDraw()');
+assert(!dialog().includes('Can’t make it here') && button(ids.overlay, 'Create project'), dialog());
+all(ids.overlay, (k) => k.attrs['aria-label'] === 'Database')[0].onclick({ currentTarget: all(ids.overlay, (k) => k.attrs['aria-label'] === 'Database')[0] });
+const no = all(run('menuOpen.m'), (k) => k.onclick && k.textContent === 'MySQL')[0];
+assert.deepEqual([no?.disabled, no?.dataset.hint], [true, 'Ghost needs MySQL 8.4; Devid’s is 9.7.']);
+run('closeMenu()');
+// What it made: its admin, where the account is made, and its command as it is.
+replies.new_project = () => ({ name: 'web', url: 'https://web.test', path: '/s/web', port: 2368, template: 'ghost', log: '/l', node: theirs,
+  account: { engine: 'mysql', name: 'web', label: 'MySQL' }, commands: [{ name: 'dev', run: 'node current/index.js' }] });
+replies.new_project_progress = () => ({ progress: null });
+replies.new_templates = () => here({ node: theirs, pms: ['npm', 'pnpm'] });
+sent.length = 0;
+wizard('ghost', { pm: 'bun', db: 'mysql', users: {} }, here({ node: theirs, pms: ['npm', 'pnpm'] }));
+await start('npCreate(S.np)');
+assert.deepEqual(asked('new_project').map((r) => [r.template, r.db, r.pm]), [['ghost', 'mysql', null]]);
+assert(dialog().includes('node current/index.js on port 2368') && dialog().includes('https://web.test/ghost') && button(ids.overlay, 'Make your account'), dialog());
+assert(all(ids.overlay, (k) => k.attrs['aria-label']?.includes('Its password is in config.development.json')).length === 1);
+run('S.np = null; closeDialog(); S.status = now');
+sent.length = 0;
 
 // Create installs what is missing first, then makes the project with the chosen manager.
 replies.node_install = ({ tool }) => ({ version: '1', first: true, own: false, terminal: own.terminal.node, tool });

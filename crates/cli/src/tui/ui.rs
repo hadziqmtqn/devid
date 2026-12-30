@@ -875,6 +875,7 @@ fn draw_new(frame: &mut Frame, app: &App, v: &NewView) {
     };
     lines.push(hint(place));
     let about = match (t.node.is_some(), t.key) {
+        (_, "ghost") => " Needs Node.js and pnpm, yours or Devid's; you make your account at /ghost",
         (true, _) => " Your own Node.js, or Devid's; the dev server starts on the site's first visit",
         (_, "wordpress") if v.network == 1 => {
             " Each site at <name>.test/<site>; `wp site create --slug=<site>` adds one"

@@ -186,7 +186,8 @@ fn new_projects_from_the_php_templates() {
 /// Node, npm and npx in `<DEVID_HOME>/bin`, which comes first on the PATH Devid gives tools: the
 /// create tools make a package.json like the framework's, `npm install` a node_modules folder,
 /// and `npm view` answers with Vite's `engines.node`, or what `<DEVID_HOME>/vite-engines` says.
-/// pnpm refuses to install until the packages' build scripts are approved, as version 12 does.
+/// pnpm refuses to install until the packages' build scripts are approved, as version 12 does. npx
+/// plays Ghost-CLI too, and pnpm is the version that `<DEVID_HOME>/pnpm-version` says.
 #[cfg(unix)]
 const FAKE_NODE: &str = "#!/bin/sh\necho v24.22.3\n";
 #[cfg(unix)]
@@ -195,6 +196,15 @@ echo "$(basename "$0") $*" >> "$DEVID_HOME/calls"
 case "$(basename "$0") $1" in
   "pnpm install") [ -f approved ] || { echo "[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: esbuild"; exit 1; } ;;
   "pnpm approve-builds") touch approved ;;
+  "pnpm --version") cat "$DEVID_HOME/pnpm-version" 2>/dev/null || echo 12.31.0; exit 0 ;;
+esac
+case "$*" in
+  "view ghost engines --json") echo '{"cli": "^1.29.1", "node": "^22.24.0 || ^24.22.3"}'; exit 0 ;;
+  "--yes ghost-cli@latest install local "*)
+    [ "$(basename "$PWD")" != broken ] || { echo "fake ghost-cli: the network is down" >&2; exit 1; }
+    mkdir -p current && touch current/index.js && echo '{}' > .ghost-cli
+    echo "{\"url\": \"$6\", \"server\": {\"port\": $8}}" > config.development.json
+    exit 0 ;;
 esac
 case "$1" in
   view) cat "$DEVID_HOME/vite-engines" 2>/dev/null || echo '^20.19.0 || >=22.12.0' ;;
@@ -299,6 +309,36 @@ fn new_node_projects_are_proxied_and_start_on_demand() {
     assert!(commands.contains(&format!("pnpm run dev --port {port} --strictPort")), "{commands}");
     ok(&home, &["new", "express", "lean", "--pm", "pnpm"]);
     assert!(fs::read_to_string(home.join("calls")).unwrap().contains("pnpm add express"));
+
+    // Ghost, by its own installer, in the site's folder. A pnpm that Ghost-CLI would refuse stops the job
+    // before anything is made, and so does a MySQL that Ghost does not run on.
+    assert!(fails(&home, &["new", "ghost", "blog", "--pm", "npm"]).contains("Ghost takes no --pm"));
+    fs::write(home.join("pnpm-version"), "10.2.0\n").unwrap();
+    let err = fails(&home, &["new", "ghost", "blog"]);
+    assert!(err.contains("Ghost needs pnpm 11.10.0 or later; this is 10.2.0"), "{err}");
+    let progress = request_json(&home, r#"{"cmd":"new_project_progress"}"#)["progress"].clone();
+    assert_eq!(progress["needs_tool"], "pnpm", "{progress}");
+    assert_eq!(progress["tool_found"], json!({"version": "10.2.0", "needs": "11.10.0"}), "{progress}");
+    assert!(!sites.join("blog").exists());
+    fs::remove_file(home.join("pnpm-version")).unwrap();
+    let out = ok(&home, &["new", "ghost", "blog"]);
+    let url = format!("https://blog.test:{TEST_HTTPS_PORT}");
+    assert!(out.contains(&format!("make your account at {url}/ghost/")), "{out}");
+    assert!(out.contains("Devid's Mail, which is off"), "{out}");
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains(&format!("npx --yes ghost-cli@latest install local --url {url} --port 23")), "{calls}");
+    assert!(calls.contains("--pname blog --no-start --no-prompt --no-stack --mail SMTP"), "{calls}");
+    let full = request_json(&home, r#"{"cmd":"sites"}"#);
+    let blog = site(&full["sites"], "blog");
+    assert_eq!((&blog["preset"], &blog["mode"]), (&json!("ghost"), &json!("proxy")), "{blog}");
+    assert_eq!(blog["app"]["on_demand"], "dev", "{blog}");
+    assert!(blog["commands"].to_string().contains("node current/index.js"), "{blog}");
+    let config: Value = serde_json::from_slice(&fs::read(sites.join("blog/config.development.json")).unwrap()).unwrap();
+    assert_eq!(config["server"]["port"], blog["upstream"]);
+    // Ghost-CLI empties the folder when it fails, and Devid leaves none behind.
+    let err = fails(&home, &["new", "ghost", "broken"]);
+    assert!(err.contains("the network is down"), "{err}");
+    assert!(!sites.join("broken").exists());
 
     // A Node.js that the framework's engines leave out stops the job before anything is created.
     // No computer's own Node.js would do instead (D-072).

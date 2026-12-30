@@ -67,6 +67,12 @@ impl Paths {
         self.run_dir().join(format!("requests-{site}"))
     }
 
+    /// D-072: here while an on-demand Ghost starts and answers every request with 503. The web server
+    /// then asks the daemon instead, as when nothing listens (`ondemand::start`).
+    pub fn booting(&self, site: &str) -> PathBuf {
+        self.run_dir().join(format!("booting-{site}"))
+    }
+
     pub fn log_dir(&self) -> PathBuf {
         self.home.join("log")
     }

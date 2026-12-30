@@ -267,6 +267,25 @@ fn npm(args: &[String]) {
         fs::write(Path::new(dir).join("package.json"), json).expect("package.json");
     };
     match args.get(1).map(String::as_str) {
+        Some("--version") if args[0] == "pnpm" => {
+            let version = fs::read_to_string(home().join("pnpm-version"));
+            println!("{}", version.as_deref().unwrap_or("12.31.0").trim())
+        }
+        Some("view") if args[2] == "ghost" => {
+            println!(r#"{{"cli": "^1.29.1", "node": "^22.24.0 || ^24.22.3"}}"#)
+        }
+        // npx --yes ghost-cli@latest install local --url <url> --port <port> …
+        Some("--yes") if args[2] == "ghost-cli@latest" => {
+            if env::current_dir().expect("the site").ends_with("broken") {
+                eprintln!("fake ghost-cli: the network is down");
+                exit(1)
+            }
+            fs::create_dir_all("current").expect("current");
+            fs::write("current/index.js", "").expect("Ghost");
+            fs::write(".ghost-cli", "{}").expect(".ghost-cli");
+            let config = format!(r#"{{"url": "{}", "server": {{"port": {}}}}}"#, args[6], args[8]);
+            fs::write("config.development.json", config).expect("the config");
+        }
         Some("view") => {
             let engines = fs::read_to_string(home().join("vite-engines"));
             println!("{}", engines.as_deref().unwrap_or("^20.19.0 || >=22.12.0").trim())
