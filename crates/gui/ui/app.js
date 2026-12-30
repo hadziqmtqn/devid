@@ -14,7 +14,7 @@ const OS = WIN ? {
   here: 'this PC', files: 'Explorer', inFiles: '', key: 'Ctrl+', icon: 'notification-area icon', iconIn: 'the notification area',
   app: 'Devid.app', theApp: 'Devid.app',
   term: 'a terminal', Term: 'A terminal window', inTerm: 'Terminal', admin: 'Windows asks for an administrator', path: 'your PATH as Windows keeps it',
-  fpm: 'php-cgi', builds: 'The PHP project\'s own Windows builds.', extFor: 'Windows', nodeFrom: 'node on your PATH', node: 'the Node.js on your PATH',
+  fpm: 'php-cgi', builds: 'The PHP project\'s own Windows builds.', extFor: 'Windows', managers: 'nvm, fnm, Volta',
   portsLost: 'Another program holds port 80 or 443. The health check in Settings names it.',
   notify: 'A Windows notification with the sender and the subject. Turn Devid\'s notifications off or on in Windows Settings › System › Notifications.',
   notifyOn: 'Notifications are on',
@@ -22,7 +22,7 @@ const OS = WIN ? {
   here: 'this computer', files: 'the file manager', inFiles: '', key: 'Ctrl+', icon: '', iconIn: '',
   app: 'Devid app', theApp: 'the Devid app',
   term: 'a terminal', Term: 'A terminal window', inTerm: 'terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
-  fpm: 'php-fpm', builds: 'Static builds for x86_64 Linux.', extFor: 'Linux', nodeFrom: 'nvm’s default, or node on your login shell’s PATH', node: 'your Node from nvm',
+  fpm: 'php-fpm', builds: 'Static builds for x86_64 Linux.', extFor: 'Linux', managers: 'nvm, fnm, Volta',
   portsLost: 'A firewall tool may have removed Devid\'s port redirect. Run devid helper install in a terminal to restore it.',
   notify: 'A desktop notification with the sender and the subject, while Devid is open.',
   notifyOn: 'Notifications are on',
@@ -30,7 +30,7 @@ const OS = WIN ? {
   here: 'this Mac', files: 'Finder', inFiles: ' in Finder', key: '⌘', icon: 'menu-bar icon', iconIn: 'the menu bar',
   app: 'Devid.app', theApp: 'Devid.app',
   term: 'Terminal', Term: 'Terminal', inTerm: 'Terminal', admin: 'sudo', path: 'your login shell\'s PATH (nvm, ~/.cargo/bin)',
-  fpm: 'php-fpm', builds: 'Static builds for Intel and Apple silicon Macs.', extFor: 'macOS', nodeFrom: 'nvm’s default, or node on your login shell’s PATH', node: 'your Node from nvm',
+  fpm: 'php-fpm', builds: 'Static builds for Intel and Apple silicon Macs.', extFor: 'macOS', managers: 'nvm, fnm, Volta, Homebrew',
   portsLost: 'Another app switched off Devid\'s port redirect, often OrbStack, Docker, UTM, Parallels Desktop or Internet Sharing. Run devid helper install in Terminal to restore it.',
   notify: 'A macOS notification with the sender and the subject. The first time, macOS asks: choose Options, then Allow.',
   notifyOn: 'Notifications are on; if macOS asks, choose Options, then Allow',
@@ -65,6 +65,7 @@ const EXT_INFO = {
 const ICONS = {
   sites: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><ellipse cx="8" cy="8" rx="2.7" ry="6.2"/><path d="M2 8h12"/></svg>',
   php: '<svg viewBox="0 0 16 16"><path d="M5 4 1.5 8 5 12M11 4l3.5 4L11 12M9.3 2.8 6.7 13.2"/></svg>',
+  node: '<svg viewBox="0 0 16 16"><path d="M8 1.7 13.4 4.8v6.4L8 14.3 2.6 11.2V4.8z"/><path d="M8 5.6v4.8"/></svg>',
   server: '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="4.5" rx="1.3"/><rect x="2" y="9" width="12" height="4.5" rx="1.3"/><circle class="f" cx="4.8" cy="4.75" r=".9"/><circle class="f" cx="4.8" cy="11.25" r=".9"/></svg>',
   mail: '<svg viewBox="0 0 16 16"><rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/><path d="m2.4 4.3 5.6 4.5 5.6-4.5"/></svg>',
   databases: '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.9" rx="5.2" ry="2"/><path d="M2.8 3.9v8.2c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V3.9M2.8 8c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2"/></svg>',
@@ -82,6 +83,7 @@ const ICONS = {
   stop: '<svg viewBox="0 0 16 16"><rect class="f" x="4" y="4" width="8" height="8" rx="1.2"/></svg>',
   search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>',
   check: '<svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',
+  close: '<svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
   trash: '<svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>',
   clip: '<svg viewBox="0 0 16 16"><path d="M10.5 5.5 6 10a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4L4 8a4.2 4.2 0 0 0 6 6l3.5-3.5"/></svg>',
   file: '<svg viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v9.2H4z"/><path d="M9 1.8V5h3.5"/></svg>',
@@ -119,6 +121,9 @@ const S = {
   // or `stale`), a first start's download, the port being typed, the series the release offers, and
   // the terminal apps on this Mac with the one picked last.
   db: { eng: null, users: null, usersKey: '', usersErr: null, stale: false, dl: null, port: null, avail: null, terms: null, term: null },
+  // Node.js (D-072): `node_list` with what it was asked for (`nodeKey`) and the request on its way, the
+  // release's builds, and this window's running install.
+  nd: { list: null, key: '', at: 0, asking: null, askingKey: '', avail: null, availAsking: null, dl: null },
   // AI Agents (D-067): `devid mcp agents --json` and when it was asked, the Allow changes switch, and
   // the client whose JSON shows.
   ag: { data: null, at: 0, allow: false, client: 'cursor' },
@@ -174,7 +179,7 @@ const text = (title, sub) => h('div.dv-grow', {}, h('div', {}, title), sub ? h('
 function tip(about) {
   return h('span.dv-tip', { tabindex: '0', role: 'img', 'aria-label': about, 'data-tip': about,
     onmouseenter: showTip, onmouseleave: hideTip, onfocus: showTip, onblur: hideTip,
-    onkeydown: (e) => { if (e.key === 'Escape') hideTip(); } }, icon('help'));
+    onkeydown: (e) => { if (e.key === 'Escape' && tipOpen) { hideTip(); e.stopPropagation(); } } }, icon('help'));
 }
 
 let tipOpen = null;
@@ -323,37 +328,114 @@ const moreBtn = (label, entries) =>
   h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false',
     onclick: (e) => menu(e.currentTarget, entries()) }, icon('more'));
 
-function showDialog(node, onEscape) {
-  const o = $('overlay');
-  const scroll = o.firstElementChild?.scrollTop || 0; // a redraw of the same dialog keeps its place
-  const same = o.firstElementChild?.getAttribute('aria-labelledby') === node.getAttribute('aria-labelledby');
+/** The open dialog's way out and what leaving it would lose, and the answer to a question over it. */
+let dialog = null;
+let answerOver = null;
+
+/**
+ * Shows a dialog, or draws the open one again. Its X, Esc and a click outside all run `close`, or do
+ * nothing while there is none (an install that runs). `unsaved` says what they would lose, as the
+ * title, sentence and button of the question that comes first; the dialog's own buttons don't ask.
+ */
+function showDialog(node, close, unsaved = () => null) {
+  const o = $('overlay'), shown = o.firstElementChild;
+  const scroll = shown?.scrollTop || 0; // a redraw of the same dialog keeps its place
+  const same = shown?.getAttribute('aria-labelledby') === node.getAttribute('aria-labelledby');
   const focused = same && document.activeElement?.getAttribute('aria-label');
+  if (!same) answerOver?.(false);
+  dialog = { close, unsaved };
+  node.prepend(closeX(leaveDialog, !close));
   o.replaceChildren(node);
   o.hidden = false;
-  o.onkeydown = (e) => { if (e.key === 'Escape') onEscape(); };
   node.scrollTop = same ? scroll : 0;
-  const again = focused && node.querySelector('[aria-label="' + CSS.escape(focused) + '"]');
-  (again || node.querySelector('[data-focus]') || node.querySelector('button'))?.focus({ preventScroll: true });
+  if (answerOver) return;
+  focusIn(node, focused);
 }
 
+/** Focuses the control with this label, which a redraw may have made anew, else the dialog's first. */
+function focusIn(node, label) {
+  (label && node.querySelector('[aria-label="' + CSS.escape(label) + '"]') || node.querySelector('[data-focus]')
+    || node.querySelector('button:not(.dv-x)'))?.focus({ preventScroll: true });
+}
+/** The field being typed in keeps the focus, for when the answer is to stay. */
+const closeX = (run, off = false) => h('button.dv-btn.ghost.icon.dv-x', { type: 'button', 'aria-label': 'Close', disabled: off,
+  onmousedown: (e) => e.preventDefault(), onclick: run }, icon('close'));
+
 function closeDialog() {
+  answerOver?.(false);
+  dialog = null;
   $('overlay').hidden = true;
   $('overlay').replaceChildren();
   S.ext = null;
+  hideTip();
   if (S.dirty) renderPage();
 }
 
-/** A confirmation: a short title, one sentence on the effect, Cancel and the action (D-026). */
-function ask(title, message, action, destructive = false) {
+async function leaveDialog() {
+  if (!dialog?.close || answerOver) return;
+  const lost = dialog.unsaved();
+  if (!lost || await askOver(...lost)) dialog?.close();
+}
+
+/** A question over the open dialog, which stays as it is underneath: what was typed is still there. */
+function askOver(title, message, action) {
+  const under = $('overlay'), back = document.activeElement;
+  return new Promise((resolve) => {
+    const done = (yes) => {
+      answerOver = null;
+      over.remove();
+      under.inert = false;
+      if (!yes && back && under.contains(back)) back.focus({ preventScroll: true });
+      else if (!yes) focusIn(under, back?.getAttribute('aria-label'));
+      resolve(yes);
+    };
+    const node = question('over', { title, message, action, destructive: true, stay: 'Keep open' }, done);
+    node.prepend(closeX(() => done(false)));
+    const over = h('div.dv-overlay.is-over', {}, node);
+    onOutside(over, () => done(false));
+    answerOver = done;
+    under.inert = true;
+    document.body.append(over);
+    focusIn(node);
+  });
+}
+
+/** A click beside the dialog. It has to start there too: a selection dragged out of a field is none,
+ *  and neither is the press that closes a menu. */
+function onOutside(o, run) {
+  let started = false;
+  o.addEventListener('mousedown', (e) => {
+    started = e.target === o && !menuOpen;
+    if (e.target === o) e.preventDefault(); // the focus stays in the dialog
+  });
+  o.addEventListener('click', (e) => { if (started && e.target === o) run(); started = false; });
+}
+onOutside($('overlay'), leaveDialog);
+
+/** What a form asks before it goes, once it differs from how it opened. */
+const DISCARD = ['Discard your changes?', 'What you filled in is not saved yet.', 'Discard'];
+/** `unsaved` for the form `f`: whether one of `fields` is no longer what it is now. */
+function changedFrom(f, fields) {
+  const start = fields.map((k) => f[k]);
+  return () => !f.busy && fields.some((k, i) => f[k] !== start[i]) ? DISCARD : null;
+}
+
+/** A question's box: a short title, one sentence on the effect, the way back and the action (D-026). */
+function question(id, { title, message, note, action, destructive, stay = 'Cancel' }, done) {
+  return h('div.dv-dialog', { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': id + '-t', 'aria-describedby': id + (note ? '-m ' + id + '-n' : '-m') },
+    h('h2', { id: id + '-t' }, title),
+    h(note ? 'p' : 'p.dv-sub', { id: id + '-m' }, message),
+    note ? h('p.dv-sub', { id: id + '-n' }, note) : null,
+    h('div.dv-dialog-btns', {},
+      h('button.dv-btn', { type: 'button', onclick: () => done(false), 'data-focus': destructive }, stay),
+      h('button.dv-btn.' + (destructive ? 'danger' : 'primary'), { type: 'button', onclick: () => done(true), 'data-focus': !destructive }, action)));
+}
+
+/** A confirmation; `note` adds a quieter line on what stays as it is. */
+function ask(title, message, action, destructive = false, note = '') {
   return new Promise((resolve) => {
     const done = (yes) => { closeDialog(); resolve(yes); };
-    showDialog(h('div.dv-dialog', { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'ask-t', 'aria-describedby': 'ask-m' },
-      h('h2', { id: 'ask-t' }, title),
-      h('p.dv-sub', { id: 'ask-m' }, message),
-      h('div.dv-dialog-btns', {},
-        h('button.dv-btn', { type: 'button', onclick: () => done(false), 'data-focus': destructive }, 'Cancel'),
-        h('button.dv-btn.' + (destructive ? 'danger' : 'primary'), { type: 'button', onclick: () => done(true), 'data-focus': !destructive }, action))),
-    () => done(false));
+    showDialog(question('ask', { title, message, note, action, destructive }, done), () => done(false));
   });
 }
 
@@ -397,7 +479,8 @@ const PAGES = {
   sites: { title: 'Sites', heading: () => openedSite() && siteHost(openedSite()),
     sub: () => openedSite() ? openedSite().path + ' · ' + openedSite().preset_label
       : 'Every site is served at https://name.' + (S.status?.tld || 'test') + ' with a local certificate.',
-    load: () => daemon({ cmd: 'sites' }), render: (d) => (openedSite() ? siteDetail(openedSite()) : sitesPage(d)),
+    // An open site also shows its Node.js, which the CLI may change meanwhile.
+    load: async () => ({ ...await daemon({ cmd: 'sites' }), node: S.site && S.status.node }), render: (d) => (openedSite() ? siteDetail(openedSite()) : sitesPage(d)),
     // A site's detail opens it, which is also what wakes an on-demand site (D-054).
     tools: () => S.site ? [btn('Open in browser', () => openTarget({ what: 'site', name: S.site }), '', { title: 'Open ' + (openedSite()?.url || '') })] : [
       // D-063: a new project, or a folder that exists (the prototype's "Link a site").
@@ -406,12 +489,16 @@ const PAGES = {
       icon('plus'))] },
   php: { title: 'PHP', sub: () => 'PHP 8.3 to 8.6 side by side; pick one per site.',
     load: () => daemon({ cmd: 'php_list' }), render: phpPage },
+  node: { title: 'Node.js', sub: () => 'Node.js, Bun, pnpm and Yarn for your sites and your terminal.', load: loadNode, render: nodePage,
+    about: 'Devid looks for what is already on ' + OS.here + ' first: ' + OS.managers + ' and your PATH. It installs its own copy only when you ask, and never changes or removes yours. '
+      + 'None of this runs in the background.' },
   server: { title: 'Web Server', sub: () => 'Status, engine choice and configuration.', load: () => daemon({ cmd: 'server_list' }), render: serverPage },
   mail: { title: 'Mail', heading: () => (S.mailSettings && S.status?.mail?.state === 'running' ? 'Mail settings' : 'Mail'), sub: mailSub,
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
   databases: { title: 'Databases', sub: () => 'MySQL, MariaDB, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
   logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + SEP + 'log.', load: loadLogs, render: logsPage },
-  agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage },
+  agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage,
+    about: 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on ' + OS.here + '.' },
   settings: { title: 'Settings', sub: () => 'Preferences for Devid on ' + OS.here + '.', load: async () => ({}), render: settingsPage },
 };
 
@@ -419,6 +506,7 @@ const PAGES = {
 function linkSite() {
   const st = S.status;
   const f = { path: '', p: null, port: '', php: st.default_php, error: '', busy: false };
+  const unsaved = changedFrom(f, ['path']); // the port and the PHP version come with the folder
   const choose = async () => {
     let path;
     try { path = await invoke('choose_folder', { purpose: 'link' }); } catch (e) { f.error = String(e); }
@@ -468,7 +556,7 @@ function linkSite() {
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
       h('button.dv-btn.primary', { type: 'button', onclick: save, disabled: f.busy || !f.p || !!f.p.taken, 'data-focus': !!f.p }, f.busy ? 'Linking…' : 'Link site'))),
-  closeDialog);
+  closeDialog, unsaved);
   draw();
 }
 
@@ -548,27 +636,56 @@ function npNameIssue(np) {
   return '';
 }
 
-/** What this Mac lacks for the choice (the daemon's `limits`): the starter kits' Node only matters
- *  with a kit. */
-function npLimits(np) {
-  const t = npTemplate(np);
-  const kitLimit = t?.limits.find((l) => l.includes('starter kits')) || '';
-  const other = (t?.limits || []).filter((l) => l !== kitLimit);
-  return { kitLimit, block: other[0] || (np.tpl === 'laravel' && np.kit ? kitLimit : '') };
+/** What this Mac lacks for a template (the daemon's `limits`) that Create does not install first. */
+const npLimits = (t) => (t?.limits || []).filter((l) => !l.includes('Node.js'));
+
+const NP_PM = { npm: 'npm', pnpm: 'pnpm', yarn: 'Yarn', bun: 'Bun' };
+
+/** What Create installs first (D-072): Devid's Node.js where none that fits is here, and the package manager.
+ *  Yarn comes with Devid's Node.js. */
+function npGets(np) {
+  const js = NP_TPL[np.tpl]?.group === 'js', a = S.nd.avail, gets = [];
+  const add = (tool, series) => {
+    const build = tool === 'node' ? a?.node[series] : a?.[tool];
+    gets.push({ tool, series, label: ndLabel(tool, series || ''), version: build?.version, size: ndSize(tool, series),
+      problem: build?.problem || (a && !build ? 'Devid has no ' + (tool === 'node' ? 'Node.js' : NP_PM[tool]) + ' for this computer.' : '') });
+  };
+  if (js ? !np.node : np.tpl === 'laravel' && np.kit && !np.kits) add('node', a ? a.suggested : '26');
+  if (js && np.pm !== 'npm' && !np.pms.includes(np.pm) && !(np.pm === 'yarn' && gets.length)) add(np.pm);
+  return gets;
 }
+/** Why the choice cannot be made here, or ''. */
+const npBlock = (np) => npLimits(npTemplate(np))[0] || npGets(np).find((g) => g.problem)?.problem || '';
 
 function npTool(np) {
   if (np.tpl === 'laravel') return 'composer create-project ' + (np.kit ? 'laravel/' + np.kit + '-starter-kit --stability=dev' : 'laravel/laravel');
   if (np.tpl === 'symfony') return np.kit ? 'composer create-project symfony/skeleton' : 'composer create-project symfony/skeleton, then composer require webapp';
   if (np.tpl === 'wordpress' && np.multisite) return 'WP-CLI: core download, config create, core multisite-install';
-  return NP_TPL[np.tpl]?.tool || '';
+  const tool = NP_TPL[np.tpl]?.tool || '';
+  // npm runs each framework's own create tool; the chosen manager installs what it made.
+  if (np.pm === 'npm' || NP_TPL[np.tpl]?.group !== 'js') return tool;
+  if (np.tpl === 'express') return tool.replace('npm install', np.pm + ' add');
+  return tool + (np.tpl === 'next' ? ' --use-' + np.pm : np.tpl === 'nuxt' ? ' -- --packageManager ' + np.pm : '');
+}
+
+/** The facts on Node.js and the package manager: what is here, and what comes first. */
+function npNodeFacts(np) {
+  const js = NP_TPL[np.tpl]?.group === 'js', gets = npGets(np), missing = gets.some((g) => g.tool === np.pm), out = [];
+  if (js && np.node) out.push([(np.node.by === 'Devid' ? 'Devid’s' : 'Your') + ' Node.js ' + np.node.version + (np.node.by && np.node.by !== 'Devid' ? ' (' + np.node.by + ')' : '')
+    + (missing ? '' : ' and ' + NP_PM[np.pm]), false]);
+  for (const g of gets) {
+    const size = g.size ? ' (' + g.size + ')' : '';
+    out.push([g.tool !== 'node' ? 'No ' + g.label + ' here: Devid installs ' + (g.version && g.tool !== 'yarn' ? g.label + ' ' + g.version : 'its own') + ' first' + size
+      : (np.node ? 'No fitting Node.js' : 'No Node.js on ' + OS.here) + ': Devid installs its own ' + g.series + ' first' + size, true]);
+  }
+  return out;
 }
 
 /** One line each on what Devid sets up, from the daemon's state: [text, needs attention]. */
 function npFacts(np) {
   const st = S.status, meta = NP_TPL[np.tpl] || {}, eng = npEngine(np), out = [];
   if (meta.group === 'js') {
-    out.push([np.node ? 'Your Node.js ' + np.node + ' and npm' : 'No Node.js found: ' + OS.nodeFrom, !np.node]);
+    out.push(...npNodeFacts(np));
     out.push(['Dev server on a free port from ' + meta.port + ', started by the site’s first visit', false]);
   } else if (eng) {
     const d = (st.databases || []).find((x) => x.engine === eng), label = dbLabel(eng);
@@ -585,7 +702,7 @@ function npFacts(np) {
   }
   if ((np.tpl === 'laravel' || (np.tpl === 'symfony' && npWebApp(np))) && st.mail?.state === 'running')
     out.push(['Mail goes to Devid’s inbox (127.0.0.1:' + st.mail.port + ')', false]);
-  if (np.tpl === 'laravel' && np.kit) out.push(['npm install and the build run inside create-project', false]);
+  if (np.tpl === 'laravel' && np.kit) out.push(...npNodeFacts(np), ['npm install and the build run inside create-project', false]);
   if (['php', 'static', 'codeigniter'].includes(np.tpl)) out.push(['Opens as soon as it is made', false]);
   return out;
 }
@@ -595,14 +712,16 @@ function npFacts(np) {
 async function newProject() {
   if (S.np && (S.np.stage === 'making' || S.np.unseen)) { Object.assign(S.np, { hidden: false, unseen: false }); return npDraw(); }
   const np = { stage: 'form', tpl: 'laravel', name: '', kit: '', db: '', php: '', multisite: '', folder: '', other: '', error: '',
-    templates: null, node: null, parked: [], sites: [], users: {}, steps: [], times: {}, log: '', dl: null };
+    pm: 'npm', templates: null, node: null, kits: null, pms: [], pre: [], fix: null, parked: [], sites: [], users: {}, steps: [], times: {}, log: '', dl: null };
   S.np = np;
+  if (!S.nd.avail) S.nd.availAsking = null;
   npDraw();
   try {
     const [t, sites] = await Promise.all([daemon({ cmd: 'new_templates' }), daemon({ cmd: 'sites' })]);
-    Object.assign(np, { templates: t.templates, node: t.node, parked: sites.parked || [], sites: (sites.sites || []).map((s) => s.name) });
+    Object.assign(np, npHere(t), { parked: sites.parked || [], sites: (sites.sites || []).map((s) => s.name) });
     np.folder = np.parked[0] || 'sites';
   } catch (e) { np.error = String(e); }
+  np.changed = changedFrom(np, ['tpl', 'name', 'kit', 'db', 'php', 'multisite', 'folder', 'other', 'pm']);
   if (S.np !== np) return;
   npDraw();
   // The accounts of each database that runs, so a taken name shows before Create.
@@ -613,11 +732,26 @@ async function newProject() {
   if (S.np === np && np.stage === 'form') npDraw();
 }
 
+/** What `new_templates` says is here: the Node.js a project gets, the one the starter kits get, and the managers. */
+const npHere = (t) => ({ templates: t.templates, node: t.node, kits: t.kits_node, pms: t.pms || [] });
+
 function npClose() {
   if (S.np?.stage === 'making') S.np.hidden = true;
   else S.np = null;
   closeDialog();
 }
+
+/** What closing the sheet would lose: the form, also behind a job that made nothing, or a password shown once. */
+function npUnsaved(np) {
+  if (np.stage === 'form' || npNothing(np)) return np.changed?.() || null;
+  return np.stage === 'ready' && np.reply.admin && !np.kept
+    ? ['Close without the password?', 'You have not copied the WordPress password, and Devid does not keep it.', 'Close'] : null;
+}
+
+/** A failed job that stopped before it made anything: the form is still what it was. */
+const npNothing = (np) => np.stage === 'failed' && !!(np.pre.some((s) => s.state !== 'done') || np.needs?.node || np.needs?.tool);
+/** Whether a running job may draw the sheet again: not under a pressed button, which would lose its click. */
+const npLive = (np) => S.np === np && !np.hidden && np.stage === 'making' && !$('overlay').hidden && !$('overlay').querySelector(':active');
 
 function npDraw() {
   const np = S.np;
@@ -634,7 +768,7 @@ function npDraw() {
   np.focus = null;
   if (want) document.activeElement?.blur();
   const body = np.stage === 'form' ? npForm(np) : np.stage === 'ready' ? npReady(np) : npJob(np);
-  showDialog(h('div.dv-dialog.np', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'np-t' }, body), npClose);
+  showDialog(h('div.dv-dialog.np', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'np-t' }, body), npClose, () => npUnsaved(np));
   np.drawn = np.stage === 'form' && np.templates ? np.tpl : null;
   if (q('.np-list')) q('.np-list').scrollTop = list;
   if (q('.np-panel')) q('.np-panel').scrollTop = panel;
@@ -643,6 +777,11 @@ function npDraw() {
     (want === 'item' ? q('.np-item[aria-checked="true"]') : q('[aria-label="' + CSS.escape(want) + '"]'))?.focus({ preventScroll: true });
   }
   if (np.stage === 'form') npSync(np);
+  // The versions and sizes of what would be downloaded, asked once and only when something would be.
+  if (np.stage === 'form' && np.templates && !S.nd.avail && !np.askedSizes && npGets(np).length) {
+    np.askedSizes = true;
+    loadNodeAvailable().then(() => { if (S.np === np && np.stage === 'form') npDraw(); });
+  }
 }
 
 /** Typing changes only the hint, the account name and the Create button, so the field keeps its caret. */
@@ -655,7 +794,7 @@ function npSync(np) {
     hint.className = 'np-hint' + (np.name && issue ? ' is-err' : '');
   }
   if (input) input.setAttribute('aria-invalid', String(!!(np.name && issue)));
-  if (create) create.disabled = !!issue || !!npLimits(np).block || !np.templates;
+  if (create) create.disabled = !!issue || !!npBlock(np) || !np.templates;
   for (const el of document.querySelectorAll('[data-np-db]')) el.textContent = npDbName(np.name || 'name');
 }
 
@@ -693,13 +832,13 @@ function npSelect(label, value, options, pick) {
 
 function npForm(np) {
   const st = S.status;
-  const t = npTemplate(np), meta = NP_TPL[np.tpl] || {}, { kitLimit, block } = npLimits(np);
+  const t = npTemplate(np), meta = NP_TPL[np.tpl] || {}, block = npBlock(np);
   const set = (patch) => () => { Object.assign(np, patch); npDraw(); };
   const tile = (k, cls = '') => h('span.np-logo' + cls, { 'aria-hidden': 'true' }, npLogo(k));
   const list = np.templates ? [['php', 'PHP'], ['js', 'JavaScript · Node.js']].map(([group, title]) => [
     h('div.np-group', {}, title),
     NP_ORDER.map((k) => np.templates.find((x) => x.template === k)).filter((x) => x && (NP_TPL[x.template]?.group || 'php') === group).map((x) => {
-      const why = x.limits.filter((l) => !l.includes('starter kits')).map(capital).join(' ');
+      const why = npLimits(x).map(capital).join(' ');
       return h('button.np-item', { type: 'button', role: 'radio', 'aria-checked': String(np.tpl === x.template), title: why || null,
         onclick: () => { np.focus = 'item'; set({ tpl: x.template, kit: '', db: '', php: '', multisite: '' })(); }, onkeydown: npArrow },
       tile(x.template), h('span.dv-grow.dv-ellipsis', {}, x.label), why ? h('span.np-flag', { 'aria-label': why }) : null);
@@ -725,9 +864,9 @@ function npForm(np) {
     meta.group !== 'js' && np.tpl !== 'static' ? opt('PHP', 'Default follows Devid’s default PHP. A version pins the site to it, as Isolate does.',
       npSelect('PHP version', np.php, phpOptions, (v) => { np.php = v; npDraw(); })) : null,
     t.kits.length ? opt(kind, np.tpl === 'symfony' ? 'The web app adds Twig, Doctrine, forms and Mailer (composer require webapp), without Docker files. The skeleton is the bare kernel, with no database layer.'
-      : 'Laravel’s starter kits build with Vite+, which needs Node.js 22.18+, 24.11+ or 26+' + (np.node ? '; ' + OS.here + ' has ' + np.node + '.' : '; no Node.js was found.') + ' They come from each kit’s main branch, as Laravel’s installer takes them.',
+      : 'Laravel’s starter kits build with Vite+, which needs Node.js 22.18+, 24.11+ or 26+. They come from each kit’s main branch, as Laravel’s installer takes them.',
     npSelect(kind, np.kit, [{ value: '', label: np.tpl === 'symfony' ? 'Web app' : 'None' }].concat(t.kits.map((k) =>
-      ({ value: k, label: capital(k), disabled: !!kitLimit, title: kitLimit || null }))),
+      ({ value: k, label: capital(k) }))),
     (v) => { np.kit = v; if (v === 'skeleton') np.db = ''; npDraw(); })) : null,
     t.dbs.length > 1 && npWebApp(np) ? opt('Database', (t.dbs.includes('sqlite') ? 'SQLite needs no server. For the others, Devid' : 'Devid')
       + ' makes an account and a database named after the project, writes them to ' + (np.tpl === 'symfony' ? '.env.local' : np.tpl === 'wordpress' ? 'wp-config.php' : '.env')
@@ -762,8 +901,11 @@ function npForm(np) {
             : h('button.dv-select.np-field', { type: 'button', 'aria-label': 'Folder', disabled: !!S.busy,
               onclick: () => { np.focus = 'Folder'; pickFolder('other'); } },
             h('span.dv-ellipsis', {}, np.folder === 'other' ? np.other : '~/Sites, made and parked'), icon('folder')),
+          t.pms.length ? [h('div.np-label', { id: 'np-pm-l' }, 'Package manager',
+            tip('Installs the packages and runs the dev server. Devid uses yours if you have it, else its own. The lockfile it writes tells Devid which one the project uses from then on.')),
+          h('div.dv-seg', { role: 'group', 'aria-labelledby': 'np-pm-l' }, t.pms.map((pm) =>
+            h('button', { type: 'button', 'aria-label': NP_PM[pm], 'aria-pressed': String(np.pm === pm), onclick: () => { np.focus = NP_PM[pm]; np.pm = pm; npDraw(); } }, NP_PM[pm])))] : null,
           opts.length ? h('div.np-opts', {}, opts) : null,
-          kitLimit && t.kits.length && np.tpl === 'laravel' ? h('div.np-hint', {}, capital(kitLimit)) : null,
           h('div.np-facts', {}, npFacts(np).map((f) => {
             const warn = f[f.length - 1];
             return h('div.np-fact' + (warn ? '.is-warn' : ''), {}, icon(warn ? 'info' : 'check'), h('span.dv-grow', {}, f.slice(0, -1)));
@@ -774,7 +916,7 @@ function npForm(np) {
     h('div.np-foot', {},
       h('span.dv-sub.dv-grow.dv-ellipsis.dv-mono', {}, 'The tools’ output goes to ~/.devid/log/new-<name>.log'),
       h('button.dv-btn', { type: 'button', onclick: npClose }, 'Cancel'),
-      h('button.dv-btn.primary', { id: 'np-create', type: 'button', onclick: () => npCreate(np) }, 'Create project')),
+      h('button.dv-btn.primary', { id: 'np-create', type: 'button', onclick: () => npCreate(np) }, npGets(np).length ? 'Install and create' : 'Create project')),
   ];
 }
 
@@ -788,16 +930,21 @@ function npArrow(e) {
   document.querySelectorAll('.np-item')[at]?.focus();
 }
 
-/** Create: one job at a time in the daemon. Its steps, its output and a first database download
- *  show while it runs; Hide leaves it running, and a toast says how it ended. */
-async function npCreate(np) {
-  if (np.stage !== 'form' || !np.templates) return;
-  if (npNameIssue(np) || npLimits(np).block) { npSync(np); $('np-name')?.focus(); return; }
+/** Create: one job at a time in the daemon. What is missing comes first (`npGets`), or `fix`, which a failed
+ *  job asked for. Its steps, its output and a download show while it runs; Hide leaves it running, and a
+ *  toast says how it ended. */
+async function npCreate(np, fix = null) {
+  if (!(np.stage === 'form' || fix) || !np.templates) return;
+  if (npNameIssue(np) || npBlock(np)) { npSync(np); $('np-name')?.focus(); return; }
   const t = npTemplate(np);
-  Object.assign(np, { stage: 'making', started: Date.now(), steps: [], times: {}, log: '', dl: null, error: '', engine: npEngine(np) });
+  const pre = [...npGets(np), fix].filter(Boolean).map((get) => ({ label: 'Installing ' + get.label, state: 'pending', get }));
+  Object.assign(np, { stage: 'making', started: Date.now(), pre, fix: null, needs: null, steps: [], times: {}, log: '', logName: '', dl: null, error: '', engine: npEngine(np) });
   npDraw();
-  const timer = setInterval(() => npPoll(np), 500);
+  let timer = 0;
   try {
+    for (const step of pre) await npInstall(np, step);
+    if (pre.length) Object.assign(np, npHere(await daemon({ cmd: 'new_templates' })));
+    timer = setInterval(() => npPoll(np), 500);
     let parent = np.folder === 'other' ? np.other : np.folder;
     if (np.folder === 'sites') {
       parent = await invoke('sites_folder');
@@ -805,7 +952,7 @@ async function npCreate(np) {
     }
     np.path = parent + SEP + np.name;
     np.reply = await daemon({ cmd: 'new_project', template: np.tpl, name: np.name, path: np.path, php: np.php || null,
-      db: np.db && np.db !== t.dbs[0] ? np.db : null, kit: np.kit || null,
+      db: np.db && np.db !== t.dbs[0] ? np.db : null, kit: np.kit || null, pm: t.pms.length ? np.pm : null,
       multisite: np.tpl === 'wordpress' && np.multisite ? np.multisite : null });
     np.stage = 'ready';
   } catch (e) {
@@ -814,7 +961,8 @@ async function npCreate(np) {
   } finally {
     clearInterval(timer);
   }
-  await npPoll(np);
+  if (!pre.some((s) => s.state === 'failed')) await npPoll(np);
+  if (np.stage === 'failed') np.fix = await npFix(np);
   refresh(true);
   if (S.np !== np) return;
   if (!np.hidden) return npDraw();
@@ -827,10 +975,49 @@ async function npCreate(np) {
   }
 }
 
+/** One of the installs before the job, with its download. */
+async function npInstall(np, step) {
+  const { tool, series } = step.get, time = np.times[step.label] = { start: Date.now() };
+  step.state = 'running';
+  np.dl = { got: 0, size: 0 };
+  const show = () => { if (npLive(np)) npDraw(); };
+  show();
+  const stop = followNode(np.dl, tool === 'yarn' ? 'Corepack' : step.get.label, show);
+  try {
+    await daemon({ cmd: 'node_install', tool, series: series || null });
+    step.state = 'done';
+  } catch (e) {
+    step.state = 'failed';
+    throw e;
+  } finally {
+    stop();
+    np.dl = null;
+    time.end = Date.now();
+  }
+}
+
+/** The form again, with what is here by now, after a failure that made nothing. */
+async function npBack(np) {
+  try { Object.assign(np, npHere(await daemon({ cmd: 'new_templates' }))); } catch { /* what was here before */ }
+  Object.assign(np, { stage: 'form', error: '', focus: '' });
+  if (S.np === np) npDraw();
+}
+
+/** What a failed job lacked, once Devid can install it: a Node.js that meets the framework's range, or the manager. */
+async function npFix(np) {
+  const { node, tool } = np.needs || {};
+  if (!node && !tool) return null;
+  try {
+    const p = await daemon({ cmd: 'node_plan', tool: node ? 'node' : tool, range: node?.range || null });
+    return { tool: node ? 'node' : tool, series: p.series, label: p.label === 'Corepack' ? 'Yarn' : p.label, size: ndMb(p.size) + ' MB' };
+  } catch { return null; }
+}
+
 async function npPoll(np) {
   try {
     const p = (await daemon({ cmd: 'new_project_progress' })).progress;
     if (p && p.name === np.name) {
+      np.needs = { node: p.needs_node, tool: p.needs_tool };
       const now = Date.now();
       for (const s of p.steps) {
         const t = np.times[s.label] || (np.times[s.label] = {});
@@ -852,7 +1039,7 @@ async function npPoll(np) {
       np.dl = d?.download ? { ...d.download, label: d.label, series: d.series } : null;
     }
   } catch { /* the next tick asks again */ }
-  if (S.np === np && !np.hidden && np.stage === 'making' && !$('overlay').hidden) npDraw();
+  if (npLive(np)) npDraw();
 }
 
 const npSecs = (np, label) => {
@@ -866,12 +1053,15 @@ const npSecs = (np, label) => {
 function npJob(np) {
   const failed = np.stage === 'failed';
   const label = (npTemplate(np)?.label || np.tpl) + (np.engine ? ' · ' + dbLabel(np.engine) : '');
-  const steps = np.steps.length ? np.steps : [{ label: 'Starting', state: 'running' }];
+  const waits = np.pre.some((s) => s.state !== 'done'), nothing = npNothing(np);
+  const steps = [...np.pre, ...(np.steps.length ? np.steps : failed && waits ? [] : [{ label: 'Starting', state: waits ? 'pending' : 'running' }])];
   const elapsed = Math.round((Date.now() - (np.started || Date.now())) / 1000);
   const stepIcon = (s) => s.state === 'done' ? h('span.np-stepico.is-ok', {}, icon('check'))
     : s.state === 'running' ? h('span.np-stepico', {}, h('span.np-spin'))
       : s.state === 'failed' ? h('span.np-stepico.is-bad', {}, icon('info')) : h('span.np-stepico', {}, h('span.np-ring'));
   const dl = np.dl, pct = dl?.size ? Math.min(100, Math.round(100 * dl.got / dl.size)) : 0;
+  const bar = (p, name) => h('div.np-dl', {}, h('progress.up-bar', { max: '100', value: p.pct, 'aria-label': 'Downloading ' + name }),
+    h('div.up-meta', {}, h('span', {}, p.text), h('span', {}, dl.size ? p.pct + '%' : '')));
   const showLog = () => { const name = np.logName; S.np = failed ? null : S.np; npClose(); pickLog(name); go('logs'); };
   return [
     h('div.np-head', {}, h('div.np-done', {},
@@ -883,20 +1073,22 @@ function npJob(np) {
       h('ol.dv-card.np-steps', { 'aria-label': 'Steps' }, steps.map((s) => h('li.np-step.is-' + s.state, {},
         stepIcon(s),
         h('div.dv-grow', {}, h('div.np-steplabel', {}, s.label),
-          s.state === 'running' && s.label === NP_ACCOUNT_STEP && dl ? h('div.np-dl', {},
-            h('progress.up-bar', { max: '100', value: pct, 'aria-label': 'Downloading ' + dl.label }),
-            h('div.up-meta', {}, h('span', {}, (dl.size && dl.got >= dl.size ? 'Setting up ' : 'Downloading ') + dl.label + (dl.series ? ' ' + dl.series : '')
-              + (dl.size ? ' · ' + humanSize(dl.got) + ' of ' + humanSize(dl.size) : '')), h('span', {}, dl.size ? pct + '%' : ''))) : null),
+          s.state === 'running' && s.get && dl ? bar(ndPct(dl), s.get.label) : null,
+          s.state === 'running' && s.label === NP_ACCOUNT_STEP && dl ? bar({ pct, text: (dl.size && dl.got >= dl.size ? 'Setting up ' : 'Downloading ') + dl.label
+            + (dl.series ? ' ' + dl.series : '') + (dl.size ? ' · ' + humanSize(dl.got) + ' of ' + humanSize(dl.size) : '') }, dl.label) : null),
         h('span.np-time', {}, npSecs(np, s.label))))),
       h('div.np-sectionh', {}, h('span', { id: 'np-log-l' }, failed ? 'What went wrong' : 'Output'),
         np.logName ? h('button.dv-btn.ghost', { type: 'button', onclick: showLog }, 'Show log') : null),
       h('pre.np-log' + (failed ? '.is-err' : ''), { 'aria-labelledby': 'np-log-l' }, failed ? np.error : (np.log || 'Waiting for the first lines…')),
-      failed && np.path ? h('div.np-sectionh', {}, h('span', {}, 'The folder'),
+      failed && np.path && !nothing ? h('div.np-sectionh', {}, h('span', {}, 'The folder'),
         btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: np.path }))) : null),
     h('div.np-foot', {},
-      h('span.dv-sub.dv-grow', {}, failed ? 'Devid keeps what the job made; the message above says what, and how to remove it.'
+      h('span.dv-sub.dv-grow', {}, nothing ? 'Nothing was made yet.' : failed ? 'Devid keeps what the job made; the message above says what, and how to remove it.'
         : 'Devid keeps going if you hide this; Sites shows the project when it is ready.'),
-      h('button.dv-btn' + (failed ? '.primary' : ''), { type: 'button', onclick: npClose, 'data-focus': true }, failed ? 'Close' : 'Hide')),
+      h('button.dv-btn' + (failed && !np.fix ? '.primary' : ''), { type: 'button', onclick: npClose, 'data-focus': !np.fix }, failed ? 'Close' : 'Hide'),
+      nothing && !np.fix ? h('button.dv-btn', { type: 'button', onclick: () => npBack(np) }, 'Back to the form') : null,
+      np.fix ? h('button.dv-btn.primary', { type: 'button', 'data-focus': true, onclick: () => npCreate(np, np.fix) },
+        'Install ' + np.fix.label + ' and try again (' + np.fix.size + ')') : null),
   ];
 }
 
@@ -904,6 +1096,8 @@ function npJob(np) {
 function npReady(np) {
   const r = np.reply, acc = r.account, tld = S.status?.tld || 'test';
   const vite = (r.commands || []).find((c) => c.name === 'vite');
+  const dev = /^\S+ run \S+/.exec((r.commands || []).find((c) => c.name === 'dev')?.run || '')?.[0] || 'npm run dev';
+  const node = r.node?.by === 'Devid' ? 'Devid’s Node.js ' + ndMajor(r.node.version) : 'your Node.js' + (r.node?.by ? ' from ' + r.node.by : '');
   const startVite = () => daemon({ cmd: 'command_start', site: r.name, cwd: '/', name: 'vite' })
     .then(() => toast('Started vite', false, 'With APP_URL=https://' + r.name + '.' + tld + ', Vite serves HTTPS with the site’s certificate.'),
       (e) => toast(String(e), true));
@@ -917,8 +1111,8 @@ function npReady(np) {
         row(h('span.np-k', {}, 'Folder'), h('span.dv-grow.dv-mono.dv-ellipsis.dv-select-text', { title: r.path }, r.path),
           btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: r.path })), btn('Open in ' + OS.inTerm, () => openTarget({ what: 'terminal', path: r.path }))),
         row(h('span.np-k', {}, 'Serves'), h('span.dv-grow', {}, serves)),
-        r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'npm run dev'), ' on port ' + r.port,
-          tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with ' + OS.node + '.'))) : null,
+        r.port ? row(h('span.np-k', {}, 'Dev server'), h('span.dv-grow', {}, h('span.dv-mono', {}, dev), ' on port ' + r.port,
+          tip('The site’s first visit starts it, and it stops after 10 minutes without use. It runs with ' + node + '.'))) : null,
         vite ? row(h('span.np-k', {}, 'Command'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'vite'), ' · ', h('span.dv-mono', {}, vite.run),
           tip('Saved for the site, for hot reload while you work. Started from Devid, Vite serves HTTPS with the site’s certificate.')),
         btn('Start', startVite)) : null),
@@ -934,7 +1128,7 @@ function npReady(np) {
       card(row(h('span.np-k', {}, 'User'), h('span.dv-grow.dv-mono.dv-select-text', {}, r.admin.user)),
         row(h('span.np-k', {}, 'Password'), h('code.dv-grow.np-secret', {}, r.admin.password),
           btn('Copy', () => invoke('copy_text', { text: r.admin.password, what: 'the admin password' })
-            .then((m) => toast(m, false, 'Keep it somewhere safe: Devid does not keep it.'), (e) => toast(String(e), true)))),
+            .then((m) => { np.kept = true; toast(m, false, 'Keep it somewhere safe: Devid does not keep it.'); }, (e) => toast(String(e), true)))),
         row(h('span.np-k', {}, 'Dashboard'), h('span.dv-grow.dv-mono.dv-ellipsis', {}, r.url + '/wp-admin'),
           btn('Open', () => openTarget({ what: 'site', name: r.name, path: '/wp-admin/' }))),
         np.multisite ? row(h('span.np-k', {}, 'Network'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'wp site create --slug=shop'),
@@ -1813,6 +2007,7 @@ function addDbAccount(engine) {
   const e = DB_ENGINES[engine];
   const mongo = engine === 'mongodb';
   const f = { name: '', db: '', dbAuto: true, own: true, create: false, pwMode: 'gen', pw: '', error: '' };
+  const unsaved = changedFrom(f, ['name', 'db', 'own', 'create', 'pwMode', 'pw']);
   const issue = () => {
     if (!DB_NAME.test(f.name)) return f.name ? 'Name: lowercase letters, digits and _, starting with a letter or _.' : 'Type a name.';
     if ((mongo || f.own) && !DB_NAME.test(f.db)) return 'Database: lowercase letters, digits and _, starting with a letter or _.';
@@ -1857,7 +2052,7 @@ function addDbAccount(engine) {
       : h('p.dv-sub', {}, '24 letters and digits. Devid keeps it, so Copy .env works any time.'),
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
-      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add account'))), closeDialog);
+      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add account'))), closeDialog, unsaved);
   draw();
 }
 
@@ -1938,6 +2133,7 @@ function openedSite() {
 function openSite(name) {
   S.site = name;
   S.logPanel = null;
+  if (name) forgetNode();
   closeMenu();
   $('page').parentElement.scrollTop = 0;
   renderChrome();
@@ -1969,6 +2165,8 @@ function siteDetail(s) {
   const versions = installed.includes(s.php) ? installed : [...installed, s.php];
   const port = (p, busy, done) => act(busy, () => daemon({ cmd: 'app_port', ...site, port: p }), done);
 
+  const node = siteNode(s, host, site);
+
   // Explanations sit in tooltips (the owner, 2026-11-22); what needs action, such as a missing PHP
   // or a busy port, stays on the page.
   const app = card(
@@ -1999,7 +2197,8 @@ function siteDetail(s) {
         onchange: (e) => set({ spa: e.target.checked }, e.target.checked ? 'Single-page app on' : 'Single-page app off') })),
     s.mode === 'proxy' && row(titled('Forward to', 'The port the dev server listens on. Commands get it as PORT.', 'app-up'), h('span.dv-sub.dv-mono', {}, 'localhost:'),
       field('app-up', String(s.upstream), (v) => asPort(v, (n) => { if (n !== s.upstream) set({ upstream: n }, 'Forwarding to localhost:' + n); }),
-        'dv-mono.port', { inputmode: 'numeric' })));
+        'dv-mono.port', { inputmode: 'numeric' })),
+    node.rows);
 
   const local = card(
     row(titled('Also serve on a local port', 'Plain HTTP on 127.0.0.1, for a tunnel or a tool that needs a fixed port.', 'app-porton'),
@@ -2041,7 +2240,7 @@ function siteDetail(s) {
         cmds.length ? btn([icon('stop'), 'Stop all'], () => act('Stopping…', () => req('command_stop'),
           (r) => r.stopped.length ? 'Stopped ' + andList(r.stopped) + sleepsNote(r, host) : 'Nothing was running'), '', { disabled: !!S.busy || !running }) : null,
         btn([icon('plus'), 'Add command'], () => addCommand(s), 'primary'))),
-    card(cmds.length ? [...cmds.map((c) => commandRow(c, req, s.on_demand, host)), viteNote(s)] : h('div.dv-empty', {}, h('div.dv-strong', {}, 'No commands yet'),
+    card(cmds.length ? [...cmds.map((c) => commandRow(c, req, s.on_demand, host, ndOld(c, node.version))), viteNote(s)] : h('div.dv-empty', {}, h('div.dv-strong', {}, 'No commands yet'),
       h('div.dv-sub', {}, 'Add the commands you run in ' + OS.term + ' for this project, such as a dev server or a queue worker.'))),
     panel && h('div.dv-logbar', {}, h('span.dv-strong', {}, 'Log'),
       h('span.dv-sub.dv-mono.dv-grow.dv-ellipsis', {}, [st.home || '~/.devid', 'log', panel.log].join(SEP)),
@@ -2132,8 +2331,9 @@ function shareCard(s, host) {
         (r) => r.url ? 'Shared at ' + r.url : 'cloudflared is still connecting; the link shows here', 'share'))));
 }
 
-/** `od` is the site's `on_demand` (D-054): its command sleeps when stopped and shows how long it is idle. */
-function commandRow(c, req, od, host) {
+/** `od` is the site's `on_demand` (D-054): its command sleeps when stopped and shows how long it is idle.
+ *  `old`: it still runs on the Node.js the site had before (D-072). */
+function commandRow(c, req, od, host, old) {
   const on = c.state === 'running';
   const failed = c.state === 'exited' && c.code !== 0;
   const isOd = od?.command === c.name;
@@ -2149,21 +2349,24 @@ function commandRow(c, req, od, host) {
     return 'Started ' + c.name;
   });
   const stop = () => act('Stopping ' + c.name + '…', () => req('command_stop', c.name), (r) => 'Stopped ' + c.name + sleepsNote(r, host));
+  const again = () => act('Restarting ' + c.name + '…', async () => {
+    await req('command_stop', c.name);
+    return req('command_start', c.name);
+  }, 'Restarted ' + c.name);
   return row(h('span.dv-dot' + (on ? '.ok' : failed ? '.bad' : ''), { 'aria-hidden': 'true' }),
     h('div.dv-grow', {},
       h('div.dv-line', {}, h('span.dv-mono.dv-strong', {}, c.name),
         isOd ? h('span.dv-chip.accent', { title: onDemandTitle(od) }, 'On demand') : null,
+        old ? h('span.dv-chip.warn', { title: 'Node.js ' + c.node }, 'Runs on the old Node.js') : null,
         h('span.dv-sub', { role: 'status' }, state)),
       h('div.dv-sub.dv-mono.dv-ellipsis', {}, c.run)),
+    old ? btn('Restart', again, '', { 'aria-label': 'Restart ' + c.name }) : null,
     on ? btn([icon('stop'), 'Stop'], stop, '', { 'aria-label': 'Stop ' + c.name })
       : btn([icon('play'), 'Start'], start, '', { 'aria-label': 'Start ' + c.name }),
     h('button.dv-btn.ghost.icon', { type: 'button', 'aria-pressed': String(logOpen), 'aria-label': 'Log of ' + c.name, title: 'Log', onclick: toggleLog }, icon('logs')),
     moreBtn('More for ' + c.name, () => [
       { header: c.name },
-      on && { label: 'Restart', run: () => act('Restarting ' + c.name + '…', async () => {
-        await req('command_stop', c.name);
-        return req('command_start', c.name);
-      }, 'Restarted ' + c.name) },
+      on && { label: 'Restart', run: again },
       { label: logOpen ? 'Hide log' : 'Show log', run: toggleLog },
       '-',
       { label: 'Remove…', danger: true, run: async () => {
@@ -2176,6 +2379,7 @@ function commandRow(c, req, od, host) {
 /** The prototype's "Add a command" dialog: a name, a shell line, and the site's suggestions. */
 function addCommand(s) {
   const f = { name: '', run: '', error: '' };
+  const unsaved = changedFrom(f, ['name', 'run']);
   const save = async () => {
     const name = f.name.trim();
     const run = f.run.trim();
@@ -2201,7 +2405,7 @@ function addCommand(s) {
         onclick: () => { Object.assign(f, { name: x.name, run: x.run, error: '' }); draw(); } }, x.name)))) : null,
     f.error ? h('p.dv-error', { role: 'alert' }, f.error) : null,
     h('div.dv-dialog-btns', {}, h('button.dv-btn', { type: 'button', onclick: closeDialog }, 'Cancel'),
-      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add command'))), closeDialog);
+      h('button.dv-btn.primary', { type: 'button', onclick: save }, 'Add command'))), closeDialog, unsaved);
   draw();
 }
 
@@ -2232,6 +2436,332 @@ function phpPage(d) {
     })),
     h('p.dv-sub.dv-note', {}, OS.builds + ' Updates are in Settings.'),
   ];
+}
+
+// ---------- Node.js (D-072, Phase 21 N4) ----------
+
+const ND_TOOLS = { bun: ['Bun', 'B'], pnpm: ['pnpm', 'P'], yarn: ['Yarn', 'Y'] };
+const ND_MANAGERS = ['nvm', 'fnm', 'Volta', 'asdf', 'mise', 'nodenv'];
+const ndLabel = (tool, series) => tool === 'node' ? 'Node.js ' + series : ND_TOOLS[tool][0];
+const ndMajor = (version) => String(version || '').split('.')[0];
+/** Whole megabytes, as `devid node install` says them. */
+const ndMb = (bytes) => Math.max(1, Math.round(bytes / 1e6));
+
+/** `node_list` starts a shell to read what a new terminal finds, so it is asked when the page or a site opens
+ *  and after a change (`nodeKey`), not on every poll. */
+const nodeKey = () => JSON.stringify([S.status?.node && { ...S.status.node, download: null }, S.status?.terminal?.on]);
+function askNode() {
+  const nd = S.nd, key = nodeKey();
+  if (nd.asking && nd.askingKey === key) return nd.asking;
+  nd.askingKey = key;
+  const asking = nd.asking = daemon({ cmd: 'node_list' }).then((list) => {
+    if (nd.asking === asking) Object.assign(nd, { list, key, at: Date.now() });
+    return list;
+  }, (e) => {
+    if (nd.asking === asking) nd.asking = null;
+    throw e;
+  });
+  return asking;
+}
+/** The list at hand, if nothing changed since; `later` runs once a newer one is here. */
+function nodeNow(later) {
+  const had = S.nd.key === nodeKey() ? S.nd.list : null;
+  askNode().then((list) => { if (list !== had) later(); }, () => {});
+  return had;
+}
+const forgetNode = () => { S.nd.asking = null; };
+/** After a change: the new list, before the page draws it. */
+async function nodeChanged(reply) {
+  try {
+    S.status = await daemon({ cmd: 'status' });
+    await askNode();
+  } catch { /* the page's own load asks again */ }
+  return reply;
+}
+
+/** The newest builds in Devid's release and their sizes, asked once. Offline, the rows go without them. */
+function loadNodeAvailable() {
+  return S.nd.availAsking ||= daemon({ cmd: 'node_available' }).then((a) => { S.nd.avail = a; refresh(true); }, () => {});
+}
+
+async function loadNode() {
+  if (!S.status.node) return {}; // an older daemon, which versionBanner tells about
+  if (!S.nd.avail) loadNodeAvailable();
+  return { list: nodeNow(refresh) || await askNode(), avail: S.nd.avail, dl: S.status.node.download };
+}
+
+const ndMine = (list, tool, series) => list.installed.find((i) => tool === 'yarn' ? i.tool === 'corepack' : i.tool === tool && (tool !== 'node' || i.series === series));
+const ndOwn = (list, tool, series) => list.own.filter((o) => o.tool === tool && (tool !== 'node' || ndMajor(o.version) === series));
+/** "24.24.0 (nvm)", "Corepack’s launcher". */
+const ndOwnText = (o) => o.launcher ? (o.by || 'a') + (o.by ? '’s' : '') + ' launcher' + (o.version ? ' ' + o.version : '')
+  : [o.version, '(' + (o.by || homeTilde(o.path)) + ')'].filter(Boolean).join(' ');
+/** What a new terminal runs, from a reply's `terminal`: "yours, 24.24.0 (nvm)", "Devid’s, 26.15.1", or ''. */
+function ndRuns(t) {
+  if (t.runs === 'nothing') return '';
+  if (t.runs === 'devid') return 'Devid’s, ' + t.text.replace(/^Devid's (Node\.js )?/, '');
+  const own = S.nd.list?.own.find((o) => o.path === t.path);
+  return 'yours, ' + (own ? ndOwnText(own) : t.text.replace(/^Node\.js /, ''));
+}
+/** What a site gets, from a choice in `node_list`: "Devid’s 26.15.1", "yours, 24.24.0 (nvm)"; '' for none. */
+function ndGets(c, list) {
+  if (c.version) return c.by === 'Devid' ? 'Devid’s ' + c.version : 'yours, ' + c.version + (c.by ? ' (' + c.by + ')' : '');
+  return list.terminal.node.runs === 'own' ? ndRuns(list.terminal.node) : '';
+}
+const ndIsDevids = (value) => !!value && value !== 'own';
+/** The default's series, for the sidebar and the Default chip: Devid's, or the one of the user's own. */
+function ndDefault(node, list) {
+  if (ndIsDevids(node?.default)) return node.default;
+  const t = list?.terminal.node;
+  const own = t?.runs === 'own' && list.own.find((o) => o.path === t.path);
+  return ndMajor((own || (list?.usual.by !== 'Devid' && list?.usual))?.version);
+}
+/** The Node.js series that are here, Devid's or the user's, the newest first. */
+const ndHere = (list) => [...new Set([...list.installed.filter((i) => i.tool === 'node').map((i) => i.series),
+  ...list.own.filter((o) => o.tool === 'node').map((o) => ndMajor(o.version))])].filter(Boolean).sort((a, b) => b - a);
+
+const ndPct = (dl) => ({ pct: dl.size ? Math.min(100, Math.round(100 * dl.got / dl.size)) : 0,
+  text: !dl.size ? 'Starting…' : dl.got >= dl.size ? 'Setting up…' : 'Downloading · ' + Math.round(dl.got / 1e6) + ' of ' + ndMb(dl.size) + ' MB' });
+/** An install's or an update's download, as its row shows it: this window's, or one from the CLI. */
+function ndProgress(tool, series, theirs) {
+  const own = S.nd.dl?.key === tool + (series || '') ? S.nd.dl : null;
+  const dl = own || (theirs?.what === (tool === 'yarn' ? 'Corepack' : ndLabel(tool, series)) ? theirs : null);
+  if (!dl) return null;
+  return ndPct(dl);
+}
+const ndBar = (label, p) => h('div.dv-grow', {}, h('div.dv-strong', {}, label),
+  h('progress.up-bar.nd-bar', { max: '100', value: p.pct, 'aria-label': 'Downloading ' + label }),
+  h('div.up-meta.nd-meta', {}, h('span', {}, p.text), h('span', {}, p.pct + '%')));
+
+/** Follows the daemon's download of `what` ("Node.js 26") until `stop`; once it is down, the rest is setting up. */
+function followNode(dl, what, show) {
+  const timer = setInterval(async () => {
+    try {
+      const x = (await daemon({ cmd: 'status' })).node?.download;
+      if (x?.what === what) Object.assign(dl, { got: x.got, size: x.size });
+      else if (dl.size) dl.got = dl.size;
+      show();
+    } catch { /* the next tick asks again */ }
+  }, 500);
+  return () => clearInterval(timer);
+}
+
+/** Whether new terminals miss Devid's commands and its PATH line is not there yet, so Add to PATH helps. */
+const ndOffPath = (list) => !list.terminal.node.on_path && S.status.terminal?.on === false;
+/** When a terminal finds Devid's copy, from a reply's `terminal`. */
+const ndFinds = (t) => t.on_path ? 'Open a new terminal to use it.'
+  : ndOffPath(S.nd.list) ? 'Add to PATH in its menu lets a terminal find it.' : 'A terminal finds it once Devid’s commands are on your PATH.';
+
+/** Installs Devid's copy; where the user's own does the same job, asks first. */
+async function installNode(tool, series) {
+  if (S.busy || !S.nd.list) return;
+  const label = ndLabel(tool, series), [own] = ndOwn(S.nd.list, tool, series), size = ndSize(tool, series);
+  if (own && !await ask('You have ' + label + ' already', 'Yours is ' + ndOwnText(own) + ', and your sites can use it as it is. Devid’s own copy is another '
+    + (size || 'one') + ' to download.', 'Install anyway', false, 'Devid’s copy gets Devid’s updates; yours keeps the version you gave it.')) return;
+  if (S.busy) return;
+  const dl = S.nd.dl = { key: tool + (series || ''), got: 0, size: 0 };
+  const stop = followNode(dl, tool === 'yarn' ? 'Corepack' : label, renderPage);
+  try {
+    await act('Installing ' + label + '…', () => daemon({ cmd: 'node_install', tool, series: series || null }).then(nodeChanged), (r) => {
+      toast('Installed ' + (tool === 'node' ? 'Node.js ' + r.version : tool === 'yarn' ? 'Yarn (Corepack ' + r.version + ')' : label + ' ' + r.version), false,
+        r.own ? (tool === 'node' ? 'Your own stays the default; node' + series + ' runs this one.' : 'Your own ' + label + ' stays the default.')
+          : !r.first ? '' : (tool === 'node' ? 'It is the default. ' : '') + ndFinds(r.terminal));
+    });
+  } finally {
+    stop();
+    S.nd.dl = null;
+    renderPage();
+  }
+}
+
+/** The download's size in words, with the Corepack that comes with the first Node.js; '' while it is not known. */
+function ndSize(tool, series) {
+  const a = S.nd.avail, build = tool === 'node' ? a?.node[series] : a?.[tool];
+  if (!build?.size) return '';
+  const corepack = tool === 'node' && !S.status.node?.installed.some((i) => i.tool === 'corepack') ? a.yarn.size || 0 : 0;
+  return ndMb(build.size + corepack) + ' MB';
+}
+
+/** The default Node.js: a series of Devid's, or "own". Moving a terminal off the user's own asks first. */
+async function useNode(to) {
+  const use = (yes) => daemon({ cmd: 'node_use', tool: 'node', to, yes });
+  const done = (r) => {
+    if (r.ask) return;
+    if (to === 'own') toast('Your own Node.js is the default', false, 'Devid’s stays installed.');
+    else toast('Devid’s Node.js ' + to + ' is the default', false, r.terminal.runs === 'devid' ? 'Open a new terminal to use it.' : 'For your sites; the terminal needs one more step.');
+  };
+  let r = null;
+  await act('Switching…', async () => { r = await use(false); return r.ask ? r : nodeChanged(r); }, done);
+  if (!r?.ask) return;
+  const mine = 'Devid’s ' + ndMine(S.nd.list, 'node', to)?.version, now = ndRuns(r.now), by = ndOwnBy(r.now);
+  const message = r.then.runs === 'devid'
+    ? (now ? 'A new terminal runs ' + now + '.' : 'A new terminal finds no Node.js.') + ' After this it runs ' + mine + ', also for npm and npx.'
+    : 'A new terminal ' + (now ? 'runs ' + now + ', and still will: ' : 'still finds none: ')
+      + (r.then.on_path ? ndOrder(by).why : 'Devid’s commands are not on your PATH.') + ' Your sites change to ' + mine + '.';
+  if (await ask('Use Devid’s Node.js ' + to + ' in your terminal too?', message, 'Use Devid’s', false,
+    (by || S.nd.list.own.find((o) => o.tool === 'node')?.by || 'Your own') + ' stays as it is, and so do the packages you installed with npm install -g. You can switch back here at any time.'))
+    act('Switching…', () => use(true).then(nodeChanged), done);
+}
+
+const useTool = (tool, to) => act('Switching…', () => daemon({ cmd: 'node_use', tool, to, yes: true }).then(nodeChanged),
+  (r) => { toast('The terminal uses ' + (to === 'own' ? 'your own ' : 'Devid’s ') + ndLabel(tool), false, to === 'own' ? 'Open a new terminal to use it.' : ndFinds(r.terminal)); });
+
+async function removeNode(tool, series) {
+  const list = S.nd.list, label = ndLabel(tool, series), tld = S.status.tld;
+  const sites = tool === 'node' ? Object.keys(list.sites).filter((n) => list.sites[n] === series).map((n) => n + '.' + tld) : [];
+  const ownAny = list.own.find((o) => o.tool === 'node'), [ownSame] = ndOwn(list, tool, series);
+  const next = list.installed.filter((i) => i.tool === 'node' && i.series !== series).map((i) => i.series).sort((a, b) => b - a)[0];
+  const said = [
+    tool === 'node' && list.default === series && 'It is the default. ' + (ownAny ? 'Your own takes over, ' + ndOwnText(ownAny) + '.'
+      : next ? 'Node.js ' + next + ' takes over.' : 'Sites that need Node.js stop working until you install one.'),
+    sites.length && andList(sites) + (sites.length > 1 ? ' are' : ' is') + ' set to it, and ' + (ownSame ? (sites.length > 1 ? 'get' : 'gets') + ' yours instead, ' + ndOwnText(ownSame) + '.'
+      : (sites.length > 1 ? 'go by their' : 'goes by its') + ' own files again.'),
+  ].filter(Boolean);
+  if (await ask('Remove Devid’s ' + label + '?', said.join(' ') || 'You can install it again here.', 'Remove', true,
+    tool === 'node' ? 'Packages you added with npm install -g stay in ' + homeTilde(S.status.home || '~/.devid') + '.' : ''))
+    act('Removing…', () => daemon({ cmd: 'node_remove', tool, series: series || null, yes: true }).then(nodeChanged), 'Removed Devid’s ' + label);
+}
+
+/** Whose the Node.js is that a reply's `terminal` runs: "nvm", or '' for one Devid cannot name. */
+const ndOwnBy = (t) => S.nd.list?.own.find((o) => o.path === t.path)?.by || '';
+/** Why a terminal runs the user's own first though Devid's is the default, what to do about it, and in which file. */
+function ndOrder(by) {
+  const file = (S.status.terminal?.files || []).filter((f) => f.has_line).pop()?.file || '';
+  const name = homeTilde(file), manager = ND_MANAGERS.includes(by);
+  if (WIN) return { why: 'Windows puts the system’s Path before yours.', fix: 'Take ' + (by ? by + '’s' : 'the other Node.js’s') + ' folder out of the system’s Path, then open a new terminal.' };
+  if (/\.fish$/.test(file)) return { why: 'in fish, ' + (by || 'your own') + ' always comes first.', fix: 'To run Devid’s, use its name, such as node' + (S.status.node.default || '26') + '.' };
+  return { file, why: manager ? by + '’s line comes after Devid’s in ' + (name || 'your shell’s startup file') + '.' : (by ? by + '’s' : 'its') + ' folder comes before Devid’s on your PATH.',
+    fix: 'Move Devid’s line ' + (manager ? 'below it' : 'to the end of ' + (name || 'your shell’s startup file')) + ', then open a new terminal.' };
+}
+const openStartup = (file) => act('Opening…', () => invoke('open', { target: { what: 'startup_file', path: file } }),
+  () => { toast('Opened ' + homeTilde(file), false, 'In your text editor.'); });
+const warnRow = (title, sub, ...action) => h('div.dv-row.is-warn', { role: 'status' }, h('div.dv-grow', {}, h('div.dv-strong', {}, title), h('div.dv-sub', {}, sub)), action);
+
+/** One version or tool: Devid's copy and the user's, side by side. */
+function ndRow(d, tool, series) {
+  const { list } = d, label = ndLabel(tool, series), mine = ndMine(list, tool, series), own = ndOwn(list, tool, series);
+  const badge = h('span.nd-badge' + (mine || own.length ? '' : '.off'), { 'aria-hidden': 'true' }, tool === 'node' ? series : ND_TOOLS[tool][1]);
+  const p = ndProgress(tool, series, d.dl);
+  if (p) return row(badge, ndBar(label, p));
+  // The user's copies by whose they are: "24.24.0, 24.22.3 (nvm)".
+  const groups = new Map();
+  for (const o of own) groups.set(o.by, (groups.get(o.by) || new Set()).add(o.version || ''));
+  const yours = [...groups].map(([by, versions]) => [[...versions].filter(Boolean).join(', '), by && '(' + by + ')'].filter(Boolean).join(' ')).join(', ');
+  const copy = (who, what, path) => h('span', { title: path }, h('span.nd-who', {}, who), ' ' + what);
+  const offer = tool === 'node' ? d.avail?.node[series] : d.avail?.[tool], size = ndSize(tool, series);
+  const offered = tool !== 'node' || list.series.includes(series);
+  // Devid's `bun` is there only while it is the terminal's; `node26` always is.
+  const offPath = mine && (tool === 'node' || mine.default) && ndOffPath(list);
+  const actions = mine ? [
+    offPath && { label: 'Add to PATH', title: 'Lets a terminal run ' + (tool !== 'node' ? tool : list.default === series ? 'node' : 'node' + series)
+      + ', like Devid’s other commands. Adds one line to ' + pathFiles(S.status.terminal) + '.', run: () => setShellPath(true) },
+    tool === 'node' && { label: 'Make default', disabled: list.default === series, run: () => useNode(series) },
+    tool !== 'node' && !mine.default && { label: 'Use Devid’s in the terminal', run: () => useTool(tool, 'devid') },
+    tool !== 'node' && mine.default && own.length && { label: 'Use yours in the terminal', run: () => useTool(tool, 'own') },
+    // Devid's Node.js needs its Corepack: Yarn goes with the last one.
+    !(tool === 'yarn' && list.installed.some((i) => i.tool === 'node')) && { label: 'Remove…', danger: true, run: () => removeNode(tool, series) },
+  ].filter(Boolean) : [];
+  return row(badge,
+    h('div.dv-grow', {}, h('div.dv-line', {}, h('span.dv-strong', {}, label),
+      tool === 'node' && ndDefault(list, list) === series ? h('span.dv-chip.accent', {}, 'Default') : null),
+    h('div.dv-sub.nd-copies', {},
+      // With Devid's Node.js as the default, the Default card says it for all of them (ndTerminalRows).
+      mine ? copy('Devid’s', (tool === 'yarn' ? '· the version each project names' : mine.version) + (offPath && !ndIsDevids(list.default) ? ' · not on PATH' : ''), homeTilde(mine.dir)) : null,
+      own.length ? copy('Yours', yours, [...new Set(own.map((o) => homeTilde(o.path)))].join('\n')) : null,
+      mine || own.length ? null : h('span', {}, 'Not installed' + (offer?.problem ? ' · ' + offer.problem : size ? ' · ' + size : '')))),
+    !mine && offered && !offer?.problem ? btn('Install', () => installNode(tool, series), '', { 'aria-label': 'Install ' + label + (size ? ', ' + size : '') }) : null,
+    actions.length ? moreBtn(label + ' actions', () => actions) : null);
+}
+
+/** A site that is set to a version, or whose files ask for one. */
+function ndSiteRow(d, c) {
+  const host = c.site + '.' + S.status.tld, p = c.offer && ndProgress('node', c.offer, d.dl);
+  return row(h('div.dv-grow', {}, h('button.dv-host', { type: 'button', onclick: () => { go('sites'); openSite(c.site); } }, host),
+    h('div.dv-sub', {}, (c.set ? 'Set to ' + c.set : c.asked.file + ' asks for ' + c.asked.text) + (c.problem && !c.offer ? ', which Devid does not have' : ''))),
+  c.problem ? [h('span.dv-chip.warn', { title: 'Until it is here, the site runs on ' + (ndGets(c, d.list) || 'no Node.js') + '.' }, 'Not here'),
+    p ? h('span.dv-sub', {}, p.text) : c.offer ? btn('Install ' + c.offer, () => installNode('node', c.offer), '', { 'aria-label': 'Install Node.js ' + c.offer + ' for ' + host }) : null]
+    : h('span.dv-sub', {}, capital(ndGets(c, d.list))));
+}
+
+/** What keeps a terminal from Devid's Node.js, though it is the default. */
+function ndTerminalRows(list) {
+  const t = list.terminal.node, out = [];
+  if (list.note) out.push(warnRow('Your own Node.js may be missing here', 'Devid ' + list.note + '.'));
+  if (!ndIsDevids(list.default)) return out;
+  if (!t.on_path) {
+    out.push(warnRow('Devid’s commands are not on your PATH', 'Your sites use Devid’s Node.js already. A terminal finds it once they are.',
+      S.status.terminal?.on ? null : busyBtn('path', 'Add to PATH', () => setShellPath(true))));
+  } else if (t.runs === 'own') {
+    const by = ndOwnBy(t), { why, fix, file } = ndOrder(by);
+    out.push(warnRow('Your terminal still runs your own', (by && why.startsWith(by) ? why : capital(why)) + ' ' + fix + ' Your sites use Devid’s already.', file ? btn('Open ' + fileName(file), () => openStartup(file)) : null));
+  }
+  return out;
+}
+
+function nodePage(d) {
+  const { list } = d;
+  if (!list) return null;
+  const own = list.own.filter((o) => o.tool === 'node'), t = list.terminal.node, runs = ndRuns(t);
+  const mine = list.installed.filter((i) => i.tool === 'node').sort((a, b) => b.series - a.series);
+  const first = d.avail?.suggested || list.series[list.series.length - 1];
+  const usual = own.find((o) => o.path === t.path) || own.find((o) => o.on_path) || own[0];
+  const series = [...new Set([...list.series, ...own.map((o) => ndMajor(o.version))])].filter(Boolean).sort((a, b) => b - a);
+  const options = (own.length ? [{ value: 'own', label: 'Yours', kbd: ndOwnText(usual) }] : [])
+    .concat(mine.map((i) => ({ value: i.series, label: 'Devid’s Node.js ' + i.series, kbd: i.version })));
+  return [
+    !own.length && !mine.length && !S.nd.dl && !d.dl ? h('div.dv-card.nd-first', {}, h('span.nd-badge', { 'aria-hidden': 'true' }, icon('node')),
+      text(h('span.dv-strong', {}, 'No Node.js on ' + OS.here + ' yet'), 'Vite, Next.js and Laravel’s starter kits need one.'),
+      btn('Install Node.js ' + first, () => installNode('node', first), 'primary')) : null,
+    ...(own.length || mine.length ? [
+      h('h2.dv-h2', {}, 'Default', tip('What node, npm and npx are in a new terminal, and what a site gets when neither its settings nor its files ask for a version. '
+        + 'Devid’s versions are always there as ' + andList([...list.series].reverse().map((s) => 'node' + s)) + '.')),
+      card(row(h('div.dv-grow', {}, h('div.dv-strong', {}, 'Default Node.js'), h('div.dv-sub', {}, runs ? 'A new terminal runs ' + runs + '.' : 'A new terminal finds no Node.js.')),
+        dropdown('Default Node.js', list.default || 'own', options, useNode, ndIsDevids(list.default) ? 'Devid’s Node.js ' + list.default : 'Yours')), ndTerminalRows(list)),
+    ] : []),
+    h('h2.dv-h2', {}, 'Node.js versions', tip('Devid keeps the newest build of each line Node.js still supports, and updates its own in Settings. '
+      + 'A site that asks for 24.11 gets yours if you have exactly that, else the newest 24.')),
+    card(series.map((s) => ndRow(d, 'node', s))),
+    h('h2.dv-h2', {}, 'Bun and package managers', tip('npm comes with Node.js. Devid’s Yarn comes with its Node.js, or on its own: each project gets the Yarn it names in package.json, and 1.22 when it names none.')),
+    card(Object.keys(ND_TOOLS).map((tool) => ndRow(d, tool))),
+    ...(list.choices.length ? [
+      h('h2.dv-h2', {}, 'Sites with a version of their own', tip('Set on the site’s page, or asked for by its .nvmrc, .node-version or package.json. Every other site uses the default.')),
+      card(list.choices.map((c) => ndSiteRow(d, c))),
+    ] : []),
+  ];
+}
+
+/** Whether a command still runs on another Node.js than its site gets now. */
+const ndOld = (c, version) => c.state === 'running' && !!c.node && !!version && c.node !== version && !/^(php|composer)\b/.test(c.run);
+
+/** The site's Node.js: `rows` for the App card, and the `version` its commands get. */
+function siteNode(s, host, site) {
+  const st = S.status, none = { rows: [], version: null };
+  if (!st.node || (s.mode !== 'proxy' && !s.commands?.length && !st.node.sites[s.name] && !S.nd.list?.choices.some((c) => c.site === s.name))) return none;
+  const title = titled('Node.js', 'What this site’s commands run on. The project’s own choice comes from .nvmrc, .node-version or package.json; a version you pick here goes before it. '
+    + 'In a terminal, node in this folder follows it too while Devid’s Node.js is the default.');
+  const list = nodeNow(renderPage) || S.nd.list;
+  if (!list) return { rows: [row(title, h('span.dv-sub', { role: 'status' }, 'Looking…'))], version: null };
+  const c = list.choices.find((x) => x.site === s.name) || { ...list.usual, set: null, asked: null }, here = ndHere(list), gets = ndGets(c, list);
+  if (!here.length && !gets && !c.problem)
+    return { rows: [row(title, h('span.dv-sub', {}, 'None on ' + OS.here), btn('Get Node.js', () => go('node')))], version: null };
+  const pick = (v) => act('Switching…', () => daemon({ cmd: 'node_site', ...site, series: v || null }).then(nodeChanged), (r) => {
+    const old = (s.commands || []).filter((x) => ndOld(x, r.node.version)).map((x) => x.name);
+    toast(v ? host + ' now runs on Node.js ' + v : host + (c.asked ? ' goes by its ' + c.asked.file + ' again' : ' uses the default again'), false,
+      old.length ? andList(old) + (old.length > 1 ? ' keep the old one until they restart.' : ' keeps the old one until it restarts.') : '');
+  });
+  const usual = ndMajor(list.usual.version);
+  const options = [c.asked ? { value: '', label: 'What the project asks for', kbd: c.asked.text + ' (' + c.asked.file + ')' } : { value: '', label: 'The default', kbd: ndGets(list.usual, list) },
+    ...here.map((v) => ({ value: v, label: 'Node.js ' + v, kbd: ndMine(list, 'node', v) ? 'Devid’s ' + ndMine(list, 'node', v).version : 'yours, ' + ndOwnText(ndOwn(list, 'node', v)[0]) }))];
+  const shown = c.set ? 'Node.js ' + c.set : c.asked ? (c.asked.text.length > 14 ? 'Project’s choice' : 'Project: ' + c.asked.text) : 'Default' + (usual ? ' (' + usual + ')' : '');
+  const rows = [row(title, c.problem ? null : h('span.dv-sub', {}, capital(gets)), dropdown('Node.js for ' + host, c.set || '', options, pick, shown))];
+  if (c.problem) {
+    const want = c.set || c.offer || c.asked.text, p = c.offer && ndProgress('node', c.offer, st.node.download);
+    rows.push(p ? h('div.dv-row.is-warn', {}, ndBar('Node.js ' + c.offer, p)) : warnRow('Node.js ' + want + ' is not here',
+      (c.set ? 'This site is set to it.' : c.asked.file + ' asks for ' + (want === c.asked.text || c.offer ? 'it' : c.asked.text) + '.')
+      + (c.offer ? '' : ' Devid has ' + andList(list.series) + '; ' + (WIN ? 'nvm-windows, fnm or Volta' : 'nvm, fnm or Volta') + ' can install it.')
+      + (gets ? ' Until then the site runs on ' + gets + '.' : ''),
+      c.offer ? btn('Install ' + c.offer, () => installNode('node', c.offer), '', { 'aria-label': 'Install Node.js ' + c.offer }) : null));
+  }
+  return { rows, version: c.version };
 }
 
 function serverPage(d) {
@@ -2507,23 +3037,25 @@ function switchRow(id, label, sub, on, change) {
     h('input.dv-switch', { type: 'checkbox', role: 'switch', id, checked: on, disabled: !!S.busy, onchange: (e) => change(e.target.checked) }));
 }
 
-/** D-053: Devid's commands on PATH for new terminals; Add to PATH writes one line per startup file. */
+const setShellPath = (on) => act(on ? 'Adding…' : 'Removing…', () => daemon({ cmd: 'shell_path', enabled: on }),
+  on ? 'Devid\'s commands are on PATH. Open a new terminal window to use them.' : 'Removed from PATH. New terminal windows no longer find Devid\'s commands.', 'path');
+
+/** The startup files Add to PATH writes its line to, one line each. */
+const pathFiles = (t) => t.files.map((f) => homeTilde(f.file)).join(' and ');
+/** D-053: Devid's commands on PATH for new terminals. */
 function terminalRows(t) {
-  const files = t.files.map((f) => homeTilde(f.file)).join(' and ');
-  const set = (on) => act(on ? 'Adding…' : 'Removing…', () => daemon({ cmd: 'shell_path', enabled: on }),
-    on ? 'Devid\'s commands are on PATH. Open a new terminal window to use them.' : 'Removed from PATH. New terminal windows no longer find Devid\'s commands.', 'path');
+  const files = pathFiles(t);
   return [
     row(text('Devid\'s commands in ' + OS.term, t.on
       ? 'On PATH in ' + files + '. A terminal window opened before this needs reopening.'
       : 'Lets a terminal run them by name. Adds one line to ' + files + '.'),
-    t.on ? busyBtn('path', 'Remove from PATH', () => set(false)) : busyBtn('path', 'Add to PATH', () => set(true), 'primary')),
+    t.on ? busyBtn('path', 'Remove from PATH', () => setShellPath(false)) : busyBtn('path', 'Add to PATH', () => setShellPath(true), 'primary')),
     row(h('span.dv-sub.dv-mono', {}, t.commands.join('  '))),
   ];
 }
 
 // ---------- AI Agents (D-067) ----------
 
-const AG_MCP = 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on ' + OS.here + '.';
 /** The agents' official marks: Claude's for Claude Code, OpenAI's for Codex (path data from Simple Icons 15.0.0, CC0). */
 const AG_LOGOS = {
   claude: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z',
@@ -2696,10 +3228,12 @@ function settingsPage() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isPhp = (c) => c.what.startsWith('php ');
+/** What a change is of: "PHP", "Node.js", "nginx". */
+const changeOf = (c) => isPhp(c) ? 'PHP' : c.what.startsWith('node ') ? 'Node.js' : ({ bun: 'Bun', corepack: 'Corepack (Yarn)' })[c.what] || c.what;
 /** A change as its step is named: "PHP 8.4.27 → 8.4.28", "nginx 1.30.6 → 1.30.7". */
-const changeName = (c) => (isPhp(c) ? 'PHP' : c.what) + ' ' + c.from + ' → ' + c.to;
+const changeName = (c) => changeOf(c) + ' ' + c.from + ' → ' + c.to;
 /** "PHP 8.4.28", "nginx 1.30.7". */
-const changeShort = (c) => (isPhp(c) ? 'PHP ' + c.to : c.what + ' ' + c.to);
+const changeShort = (c) => changeOf(c) + ' ' + c.to;
 const sizeOf = (list) => list.reduce((n, c) => n + (c.size || 0), 0);
 const are = (list) => list.join(', ') + (list.length > 1 ? ' are' : ' is');
 const were = (list) => list.join(', ') + (list.length > 1 ? ' were' : ' was');
@@ -2854,7 +3388,8 @@ function runtimeItem(auto) {
   const skipped = failed ? items.slice(Math.max(0, u.index) + 1).map(changeShort) : [];
   const recent = u?.state === 'done' ? Date.now() - u.doneAt : Infinity;
   return updateItem({
-    state, icon: h('span.up-icon.rt', { 'aria-hidden': 'true' }, icon('php')), title: 'PHP, web server and extensions',
+    state, icon: h('span.up-icon.rt', { 'aria-hidden': 'true' }, icon('php')),
+    title: S.status.node?.installed.length ? 'PHP, Node.js, web server and extensions' : 'PHP, web server and extensions',
     chip: running ? Math.max(0, u.index) + ' of ' + items.length + ' installed' : failed ? 'Failed'
       : changes.length ? plural(changes.length, 'update') : known ? 'Up to date' : '',
     chipCls: running || changes.length ? 'accent' : failed ? 'bad' : 'ok',
@@ -2927,7 +3462,7 @@ async function updateDevid(again = false) {
 async function updateBinaries(again = false) {
   const failed = S.upd.rt?.state === 'failed' ? S.upd.rt : null;
   const changes = (failed ? failed.items.slice(Math.max(0, failed.index)) : (S.updates || autoUpdates(S.status))?.changes) || [];
-  const kinds = [...new Set(changes.map((c) => isPhp(c) ? 'PHP' : c.what.includes(' for php ') ? 'extensions' : c.what))];
+  const kinds = [...new Set(changes.map((c) => c.what.includes(' for php ') ? 'extensions' : changeOf(c)))];
   if (!again && !await ask('Update ' + andList(kinds) + '?', 'Downloads ' + changes.map(changeShort).join(', ') +
     (sizeOf(changes) ? ' (' + humanSize(sizeOf(changes)) + ', sha256-checked)' : ' (sha256-checked)') + ' and installs them one at a time.', 'Update'))
     return;
@@ -2989,7 +3524,8 @@ function renderExt() {
     body,
     h('p.dv-sub', {}, 'Built for PHP ' + v + ' on ' + OS.extFor + ', from Devid\'s catalog only. Nothing is compiled on ' + OS.here + '.'),
     h('div.dv-dialog-btns', {}, h('button.dv-btn.primary', { type: 'button', onclick: closeDialog, disabled: locked }, 'Done'))),
-  () => { if (!locked) closeDialog(); });
+  locked ? null : closeDialog,
+  () => x.selected.size ? ['Discard your selection?', 'The extensions you selected are not installed yet.', 'Discard'] : null);
 }
 
 function extInstalled(x, locked) {
@@ -3122,21 +3658,23 @@ function renderChrome() {
   const heading = PAGES[S.page].heading?.() || PAGES[S.page].title;
   const upd = [S.upd.dv, S.upd.rt].find((u) => u?.state === 'running');
   const pct = upd && (upd === S.upd.dv ? devidPercent(upd) : upd.percent || 0);
-  const key = JSON.stringify([S.page, S.site, heading, PAGES[S.page].sub(), !!S.busy, cardBusy, autoUpdates(st)?.count, pct,
+  const node = st?.node && ndDefault(st.node, S.nd.list);
+  const key = JSON.stringify([S.page, S.site, heading, node, PAGES[S.page].sub(), !!S.busy, cardBusy, autoUpdates(st)?.count, pct,
     st && [st.sites, st.default_php, st.server, st.server_status, st.php.map((p) => p.status), st.mail?.state, st.mail?.unread,
       st.databases?.map((d) => d.state)]]);
   if (key === chromeKey) return;
   chromeKey = key;
   $('nav').replaceChildren(...Object.entries(PAGES).map(([key, p]) =>
-    h('button.dv-nav' + (key === S.page ? '.is-active' : '') + (key === 'mail' ? '.is-mail' : key === 'databases' ? '.is-db' : key === 'agents' ? '.is-agents' : ''), { type: 'button', 'aria-current': key === S.page ? 'page' : null,
+    h('button.dv-nav' + (key === S.page ? '.is-active' : '') + (key === 'databases' ? '.is-db' : '.is-' + key), { type: 'button', 'aria-current': key === S.page ? 'page' : null,
       onclick: () => go(key) }, icon(key), h('span.dv-grow', {}, p.title),
     key === 'sites' && st ? h('span.dv-chip', {}, String(st.sites)) : key === 'php' && st ? h('span.dv-chip', {}, st.default_php) :
+      key === 'node' && node ? h('span.dv-chip', {}, node) :
       key === 'mail' && st?.mail?.unread ? h('span.dv-chip', { 'aria-label': plural(st.mail.unread, 'unread message') }, String(st.mail.unread)) :
       key === 'databases' && dbRunning(st) ? h('span.dv-chip', { 'aria-label': plural(dbRunning(st), 'database') + ' running' }, String(dbRunning(st))) :
       key === 'settings' && upd ? h('span.dv-navpct', { 'aria-label': 'Updating, ' + pct + '%' }, pct + '%') :
       key === 'settings' && autoUpdates(st)?.count ? h('span.dv-navdot', { title: 'Updates available', 'aria-label': 'Updates available' }) : null)));
   $('title').textContent = heading;
-  if (S.page === 'agents') $('title').append(tip(AG_MCP));
+  if (PAGES[S.page].about) $('title').append(tip(PAGES[S.page].about));
   const back = (label, run) => [h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': label, title: label, onclick: run }, icon('back'))];
   $('lead').replaceChildren(...(S.page === 'sites' && S.site ? back('Back to Sites', () => openSite(null))
     : S.page === 'mail' && S.mailSettings && st?.mail?.state === 'running' ? back('Back to Inbox', () => showMailSettings(false)) : []));
@@ -3227,6 +3765,10 @@ function go(key) {
   S.mailSettings = false;
   S.logPanel = null;
   if (key === 'agents') S.ag.at = 0; // asked again each time the page opens
+  if (key === 'node') {
+    forgetNode();
+    if (!S.nd.avail) S.nd.availAsking = null;
+  }
   closeMenu();
   $('page').parentElement.scrollTop = 0;
   renderChrome();
@@ -3243,6 +3785,8 @@ async function refresh(force = false) {
     S.error = String(e); // the daemon client's own wording (D-026)
   }
   renderChrome();
+  // The sidebar shows the default's series: Devid's is in the status, the user's own is in the list.
+  if (S.status?.node?.default === 'own' && !S.nd.list) askNode().then(renderChrome, () => {});
   const key = S.page;
   if (S.status) {
     try {
@@ -3275,13 +3819,23 @@ function poll() {
   refresh(true);
 }
 document.addEventListener('visibilitychange', poll);
+// Back from a terminal or the text editor, where a Node.js or a startup file may have changed.
+window.addEventListener('focus', () => {
+  if (S.page !== 'node' || S.busy || Date.now() - S.nd.at < 3000) return;
+  forgetNode();
+  refresh();
+});
 document.addEventListener('focusout', (e) => {
   // After the field's own change handler, which may have started an action.
   if (e.target.matches?.('#page input.dv-input')) setTimeout(() => { if (S.dirty && !S.busy) renderPage(); });
 });
 document.addEventListener('mousedown', (e) => { if (menuOpen && !menuOpen.m.contains(e.target) && !menuOpen.anchor.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', (e) => {
-  if (!menuOpen) return;
+  if (!menuOpen) {
+    // Wherever the focus is: WebKit gives none to a button that is clicked.
+    if (e.key === 'Escape' && !e.repeat && !e.isComposing) answerOver ? answerOver(false) : leaveDialog();
+    return;
+  }
   const items = [...menuOpen.m.querySelectorAll('button:not(:disabled)')];
   const i = items.indexOf(document.activeElement);
   if (e.key === 'Escape') { menuOpen.anchor.focus(); closeMenu(); }

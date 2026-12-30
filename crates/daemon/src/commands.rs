@@ -38,6 +38,8 @@ struct Run {
     since: u64,
     /// Set when the command ended by itself: {"code", "signal", "at"}.
     exit: Mutex<Option<Value>>,
+    /// The version of the Node.js on its PATH, where Devid chose one: it keeps that until it restarts.
+    node: Option<String>,
     /// Kept for the run's life: on Windows the command's job, which ends what is left when dropped.
     _group: sys::Group,
 }
@@ -133,7 +135,7 @@ impl Commands {
         if let Some(old) = old {
             stop_groups(&[old.pgid]);
         }
-        let (env, warnings) = self.env_for(Some(site), dir);
+        let (env, warnings, node) = self.env_for(Some(site), dir);
         let log_path = self.paths.log_dir().join(log_name(site, name));
         let open_log = || -> io::Result<File> {
             fs::create_dir_all(self.paths.log_dir())?;
@@ -161,7 +163,7 @@ impl Commands {
         let pgid = child.id() as i32;
         let pid_file = self.pid_file(site, name);
         let _ = fs::write(&pid_file, format!("{pgid} {}\n", start_time(pgid).unwrap_or_default()));
-        let current = Arc::new(Run { pgid, since: now(), exit: Mutex::new(None), _group: group });
+        let current = Arc::new(Run { pgid, since: now(), exit: Mutex::new(None), node, _group: group });
         runs.insert(key, Arc::clone(&current));
         thread::spawn(move || watch(child, &current, &log_path, &pid_file));
         Ok(pgid as u32)
@@ -214,13 +216,13 @@ impl Commands {
         run.exit.lock().unwrap().is_none().then_some((run.pgid, run.since))
     }
 
-    /// {"state": "running", "pid", "since"}, {"state": "exited", "code", "signal", "at"} or
+    /// {"state": "running", "pid", "since", "node"}, {"state": "exited", "code", "signal", "at"} or
     /// {"state": "stopped"}.
     pub fn state(&self, site: &str, name: &str) -> Value {
         let runs = self.runs.lock().unwrap();
         let Some(run) = runs.get(&(site.to_string(), name.to_string())) else { return json!({"state": "stopped"}) };
         match run.exit.lock().unwrap().clone() {
-            None => json!({"state": "running", "pid": run.pgid, "since": run.since}),
+            None => json!({"state": "running", "pid": run.pgid, "since": run.since, "node": run.node}),
             Some(mut exit) => {
                 exit["state"] = "exited".into();
                 exit
@@ -251,10 +253,10 @@ impl Commands {
         groups
     }
 
-    /// The environment for a command in `dir`, of the site `site` if it is one's, and notes for its
-    /// log: that the login shell's environment could not be read, or that the Node.js the project
-    /// asks for is not here.
-    pub fn env_for(&self, site: Option<&str>, dir: &Path) -> (Env, Vec<String>) {
+    /// The environment for a command in `dir`, of the site `site` if it is one's; notes for its log:
+    /// that the login shell's environment could not be read, or that the Node.js the project asks for
+    /// is not here; and the version of the Node.js it gets, where Devid chose one.
+    pub fn env_for(&self, site: Option<&str>, dir: &Path) -> (Env, Vec<String>, Option<String>) {
         let mut cached = self.env.lock().unwrap();
         let login = cached.get_or_insert_with(sys::login_environment);
         let (base, warning) = match login {
@@ -280,7 +282,8 @@ impl Commands {
         for (name, value) in node::vars(&self.paths) {
             vars.entry(name.into()).or_insert(value);
         }
-        (vars.into_iter().collect(), warning.into_iter().chain(choice.problem).collect())
+        let node = choice.node.map(|n| node::show(n.version));
+        (vars.into_iter().collect(), warning.into_iter().chain(choice.problem).collect(), node)
     }
 }
 

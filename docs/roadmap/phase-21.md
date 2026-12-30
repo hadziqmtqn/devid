@@ -120,7 +120,7 @@ This is the phase's main risk: Devid's folder comes first on `PATH`, so a carele
 - **Updates:** `devid update` moves each series to its newest build, as for PHP. A running dev server keeps the old one until it restarts.
 - **Folders:** `~/.devid/node/<series>/`, `~/.devid/bun/`, `~/.devid/pnpm/` and `~/.devid/corepack/`. `uninstall --purge` removes them all.
 - **`devid new --pm npm|pnpm|yarn|bun`** for the Node.js templates, with the user's own copy if it fits, else Devid's after asking. npm stays the default.
-- **Interfaces:** `devid node [list|install|use|remove]`, `devid bun` and `devid pnpm` for theirs, a Node.js page in the TUI and the app next to PHP's, a Node.js row on a site's page, and `node_versions` in `devid mcp`.
+- **Interfaces:** `devid node [list|install|use|remove]`, `devid bun`, `devid pnpm` and `devid yarn` for theirs, a Node.js page in the TUI and the app next to PHP's, a Node.js row on a site's page, and `node_versions` in `devid mcp`.
 
 ### Ghost
 
@@ -312,6 +312,58 @@ On GitHub's runners and the owner's M1, with a Devid home of its own. Nothing is
 - **On Windows** a runtime that runs now can be updated, but not removed: Devid says so instead of leaving half of it.
 
 **For N4:** `status` carries `node` (what is installed, the defaults, the sites' settings and a download's progress). The user's own copies are looked up only by `devid node list`, since that starts a shell. A stopped `devid new` carries `needs_node` with the range and the version found, so the app can offer the install.
+
+## N4 results (2026-12-29)
+
+**Built: `devid new --pm`, `devid mcp`, the TUI and the app.** The owner approved the app's boards on 2026-12-29 (D-026): page "Fase 21: Node.js" of the "Devid Redesign" canvas, with 8 boards of the Node.js page and a site's page, and 2 of the New project sheet. The owner's own try of the page is what is left of N4.
+
+**What was built:**
+
+- **`devid new --pm npm|pnpm|yarn|bun`** for the nine Node.js templates, in the CLI, the TUI's wizard and `devid mcp`'s `new_project`. The framework's create tool still runs through npm, which comes with every Node.js. The chosen manager then installs the packages and runs the dev server.
+- **A manager that is not here** stops the job before the folder is made. The CLI and the TUI offer Devid's, `--yes` installs it without asking, and the project goes on.
+- **`node_versions` in `devid mcp`,** a tool that only reads: Devid's versions, the user's own, the defaults and the sites with a version of their own. There are now 14 tools, and 24 with `--allow-changes`.
+- **The TUI's Node.js page** (key 3; the pages after it moved up by one): each version and tool with Devid's copy and the user's side by side, install, default and remove, what a new terminal runs, and the sites with a version of their own. A site's menu has "Node.js version…".
+- **The app's Node.js page,** after PHP in the sidebar, whose chip has the default's series: what a new terminal runs and the choice of the default, each version and tool with Devid's copy and the user's side by side, and the sites with a version of their own. Installing a series or a tool the user already has asks first. Where the terminal still runs the user's own although Devid's is the default, a row says which line of which file to move, and opens that file.
+- **A site's page in the app** has a Node.js row: what the project asks for, or a series the user picks. It offers the one that is not here. A command that still runs on the Node.js the site had before says so, with a Restart button.
+- **The app's New project sheet** has the package manager. What is missing (Node.js, or the manager) is named with its size, and "Install and create" installs it first. A framework that wants a newer Node.js than the one here offers that one, and tries again.
+- **New in the daemon's API** for the app: `node_available` (the newest builds and their sizes, without starting a shell), `usual` and `offer` in `node_list`, the Node.js of a running command in `status`, and `new_templates` says whose Node.js a project and Laravel's starter kits would get.
+
+**What was checked, on the owner's M1:**
+
+| Check | Result |
+|---|---|
+| React, Next.js, Nuxt, SvelteKit, Astro and Express, each with pnpm 12.31.0, Yarn 1.22.22 and Bun 1.5.0 | all 18 projects are made, and their dev servers answer 200 |
+| `scripts/new-e2e.sh`, six `--pm` projects on a home without Node.js | all six are made and answer over HTTPS; the first one also gets Devid's Node.js and pnpm |
+| `scripts/node-e2e.sh`, with Devid's Yarn on nvm's Node.js, also beside a Yarn of the user's | all 28 checks pass; nvm's `node`, its files and the shell's stay as they were |
+| The app's page in WebKit, against a real daemon on a home of its own: install, choose, keep the user's own, remove; a site's row with a running command; a React project with Bun on a computer without Node.js; light and dark | all as on the boards; the project gets Node.js 26 and Bun 1.5.0 first, and is made |
+| `crates/gui/tests/page.mjs`, with the daemon's own `node_list` and templates | the questions, the toasts, the site's row, and what New project installs first |
+| The TUI in a real terminal: the page, its menus, and a Vue project with a pnpm that was not here | the wizard offers pnpm, downloads it and makes the project |
+
+The weekly template check runs the six `--pm` projects too.
+
+**Found while building:**
+
+- **pnpm 12 stops Nuxt's install** with `ERR_PNPM_IGNORED_BUILDS`: it runs no package's build script until the project approves it, and exits with an error. npm, Yarn and Bun do not stop there. Devid then runs `pnpm approve-builds --all`, installs again, and says so in the project's notes. The approval is in the project's `pnpm-workspace.yaml`.
+- **`pnpm run dev -- --port 5173`** hands the `--` on to Vite, which then ignores the port. Only npm gets a `--`.
+
+**Decided while building:**
+
+- **Devid's Yarn can be installed on its own** (`devid yarn install`, 0.5 MB), as Bun and pnpm can. Before, it came only with Devid's Node.js, so `--pm yarn` beside the user's own Node would have downloaded 31 MB for nothing. It is still Corepack, and gets the Yarn a project names. While a Node.js of Devid's is there, it stays.
+- **Removing one of Devid's series clears the setting of the sites that were set to it,** unless the user has that series too. They go by their own files again, else the default, and Devid says which sites. A setting for a Node.js that is gone would only show an error.
+- **`devid doctor` checks the sites' versions** only once Devid has a Node.js or a site has a setting, so an update to 0.28.0 brings nobody a new warning.
+- **Small additions to the boards:** a row for a series the user has and Devid does not offer, and "Back to the form" in New project after an install that failed.
+
+**Fixed on the way:**
+
+- Removing the last of Devid's runtimes left an empty `~/.devid/node` behind.
+- **A site whose `.nvmrc` asks for a version that nvm does not have** got no Node.js at all while Devid had none of its own: its command ended with `npm: command not found`, as in 0.27.0 and before. It now runs on nvm's default, as it already did once Devid has a Node.js, and the app still says which version is missing. Found while setting up the test copy of the app for the owner's try.
+- **`devid.exe` has 8 MB of stack for its main thread,** as on macOS and Linux, instead of Windows' 1 MB. With N4's commands, a debug build overflowed it while reading its arguments, so the pull request's three Windows jobs failed.
+- **Closing the app's dialogs,** asked by the owner during the try: every dialog has an X, closes with Esc and with a click outside, and asks first when something would be lost (D-026, amended). Esc now works wherever the focus is; before, it did nothing after a click on a button or on the dialog's text.
+- **Add to PATH on the Node.js page,** asked by the owner during the try (2026-12-30): the ⋯ menu of each of Devid's versions and tools has it while new terminals miss Devid's commands. The row then says "not on PATH", unless the Default card says so for all of them. It is the same one line per startup file as Settings' button (D-053), so it brings all of Devid's commands at once, and the entry's hint says that. A copy of the user's own has no such entry, since its PATH is its manager's. The toasts after an install and after "Use Devid's in the terminal" now point there, where the second one used to say that a new terminal was enough.
+
+**Not checked:** Windows and Linux, beyond a clippy run of the daemon and the CLI for both, and the page's own wording for them; their end-to-end tests run in CI with the pull request. The app was built as a test copy for the owner's try, and its window opens on the Node.js page and talks to its daemon; what it draws was checked only in WebKit without the window around it.
+
+**Left:** the owner's try of the app's page.
 
 ## Milestones
 

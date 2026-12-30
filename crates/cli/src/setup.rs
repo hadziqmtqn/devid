@@ -617,7 +617,7 @@ fn node_checks(paths: &Paths, check: &mut impl FnMut(bool, &str, &str)) {
         _ => return,
     };
     let report = node::report(paths, &config, &node::Look::terminal(paths));
-    for (tool, mine) in [("node", "Node.js"), ("bun", "Bun"), ("pnpm", "pnpm")] {
+    for (tool, mine) in [("node", "Node.js"), ("bun", "Bun"), ("pnpm", "pnpm"), ("yarn", "Yarn")] {
         let terminal = &report["terminal"][tool];
         let text = terminal["text"].as_str().unwrap_or_default();
         let default = report[if tool == "node" { "default" } else { tool }].as_str().unwrap_or_default();
@@ -638,7 +638,9 @@ fn node_checks(paths: &Paths, check: &mut impl FnMut(bool, &str, &str)) {
             _ => check(true, &format!("{tool} in a new terminal: {text}"), ""),
         }
     }
-    for site in report["choices"].as_array().into_iter().flatten() {
+    // Without a Node.js of Devid's the sites are the version manager's affair, as before Phase 21.
+    let mine = report["installed"].as_array().is_some_and(|l| l.iter().any(|i| i["tool"] == "node"));
+    for site in report["choices"].as_array().into_iter().flatten().filter(|s| mine || s["set"].is_string()) {
         if let Some(problem) = site["problem"].as_str() {
             let gets =
                 site["version"].as_str().map_or("no version of Devid's choice".into(), |v| format!("Node.js {v}"));

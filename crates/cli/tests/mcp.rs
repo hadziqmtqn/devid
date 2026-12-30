@@ -133,6 +133,7 @@ fn read_tools_for_both_kinds_of_client() {
             "site",
             "php_versions",
             "php_extensions",
+            "node_versions",
             "logs",
             "read_log",
             "databases",
@@ -162,6 +163,10 @@ fn read_tools_for_both_kinds_of_client() {
     assert_eq!(ext["isError"], false, "{ext}");
     assert_eq!(ext["structuredContent"]["version"], "8.4", "the site's PHP");
 
+    let node = agent.call("node_versions", json!({}))["structuredContent"].clone();
+    assert_eq!((&node["installed"], &node["series"]), (&json!([]), &json!(["22", "24", "26"])), "{node}");
+    assert!(node["terminal"]["yarn"].is_object(), "{node}");
+
     let logs = agent.call("logs", json!({}))["structuredContent"]["logs"].clone();
     assert!(logs.as_array().unwrap().iter().any(|l| l["name"] == "test.log"), "{logs}");
     let log = agent.call("read_log", json!({"name": "test.log"}))["structuredContent"].clone();
@@ -186,6 +191,7 @@ fn read_tools_for_both_kinds_of_client() {
     assert!(mail["content"][0]["text"].as_str().unwrap().contains("Mail is off"), "{mail}");
     let templates = agent.call("new_templates", json!({}))["structuredContent"]["templates"].clone();
     assert!(templates.as_array().unwrap().iter().any(|t| t["template"] == "laravel"), "{templates}");
+    assert!(templates.as_array().unwrap().iter().any(|t| t["pms"][1] == "pnpm"), "{templates}");
 
     let nameless = agent.call("read_log", json!({}));
     assert_eq!(nameless["isError"], true, "a tool's failure, for the agent to read");
@@ -200,7 +206,7 @@ fn read_tools_for_both_kinds_of_client() {
     assert_eq!(discover["resultType"], "complete");
     assert_eq!(discover["supportedVersions"][0], "2026-07-28");
     let list = agent.ask("tools/list", json!({"_meta": meta}))["result"].clone();
-    assert_eq!(list["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 14);
     let site = agent.ask("tools/call", json!({"name": "site", "_meta": meta}))["result"].clone();
     assert_eq!(site["resultType"], "complete");
     assert_eq!(site["structuredContent"]["served"], false);
@@ -223,7 +229,7 @@ fn change_tools_only_with_allow_changes() {
     // Without the flag: the read tools only, and a change tool is unknown.
     let mut agent = Agent::start(&root, &home, &project);
     agent.handshake();
-    assert_eq!(agent.ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(agent.ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 14);
     let refused = agent.ask("tools/call", json!({"name": "link", "arguments": {}}));
     assert_eq!(refused["error"]["code"], -32602, "{refused}");
     assert_eq!(agent.call("site", json!({}))["structuredContent"]["served"], false, "nothing was linked");
@@ -233,7 +239,7 @@ fn change_tools_only_with_allow_changes() {
     let mut agent = Agent::start_with(&root, &home, &project, &["--allow-changes"]);
     agent.handshake();
     let tools = agent.ask("tools/list", json!({}))["result"]["tools"].clone();
-    assert_eq!(tools.as_array().unwrap().len(), 23);
+    assert_eq!(tools.as_array().unwrap().len(), 24);
     let clear = tools.as_array().unwrap().iter().find(|t| t["name"] == "mail_clear").unwrap();
     assert_eq!(clear["annotations"]["destructiveHint"], true);
     let linked = agent.call("link", json!({}));

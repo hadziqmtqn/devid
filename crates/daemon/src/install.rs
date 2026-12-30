@@ -615,6 +615,8 @@ pub fn link_node(paths: &Paths, node: &crate::config::Node) {
     let notes = node_links(paths);
     if wanted.is_empty() {
         let _ = fs::remove_file(notes);
+        // Only when empty: no Node.js of Devid's, and no global packages.
+        let _ = fs::remove_dir(paths.home.join("node"));
         return;
     }
     let _ = fs::create_dir_all(paths.home.join("node"));
@@ -783,6 +785,8 @@ mod tests {
         fs::create_dir_all(tool.program(&paths).parent().unwrap()).unwrap();
         fs::write(tool.program(&paths), "").unwrap();
         fs::write(tool.dir(&paths).join(".devid-version"), "24.24.0").unwrap();
+        fs::create_dir_all(Tool::Corepack.program(&paths).parent().unwrap()).unwrap();
+        fs::write(Tool::Corepack.program(&paths), "").unwrap();
         let theirs = command_file(&paths, "mine");
         fs::write(&theirs, "the user's").unwrap();
         node.default = "24".into();

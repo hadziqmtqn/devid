@@ -4,6 +4,10 @@
 mod common;
 
 use common::*;
+use devid_daemon::{
+    paths::Paths,
+    protocol::{Request, request},
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -161,6 +165,11 @@ impl Setup {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    /// What the app asks.
+    fn request(&self, req: &Request) -> Value {
+        request(&Paths { home: self.home.clone() }, req).unwrap()
+    }
+
     fn fails(&self, args: &[&str]) -> String {
         let out = self.run(Path::new(BIN), args, &self.root);
         assert!(!out.status.success(), "{args:?} should fail");
@@ -234,6 +243,12 @@ fn devids_node_from_its_first_install_to_its_removal() {
     assert!(t.ok(&["path"]).contains("node26"));
     assert!(t.ok(&["node", "install", "26"]).contains("is here already"));
 
+    // The app's page: what is left to install and its size, and why one does not run here.
+    let v = t.request(&Request::NodeAvailable);
+    assert_eq!(v["node"]["24"], json!({"version": "24.24.0", "size": 1_000_000}));
+    assert!(v["node"]["22"]["problem"].as_str().unwrap().contains("no Node.js 22"), "{v}");
+    assert_eq!((&v["yarn"]["version"], &v["suggested"]), (&json!("0.37.0"), &json!("26")));
+
     // Another series is there under its own name, and where a project asks for it.
     let out = t.ok(&["node", "install", "24"]);
     assert!(out.contains("Node.js 26 stays the default"), "{out}");
@@ -245,6 +260,8 @@ fn devids_node_from_its_first_install_to_its_removal() {
     assert!(out.contains("shop now runs on Node.js 26.15.1"), "{out}");
     assert_eq!(t.command("node", &["-v"], &t.site), "v26.15.1");
     assert!(t.ok(&["node"]).contains("set to 26"));
+    let shop = t.request(&Request::NodeList)["choices"][0].clone();
+    assert_eq!((&shop["set"], &shop["asked"]["text"]), (&json!("26"), &json!("24.1.0")), "what it goes back to");
 
     assert!(t.ok(&["status"]).contains("Node.js:     24.24.0, 26.15.1 (default)"));
 
@@ -275,6 +292,12 @@ fn devids_node_from_its_first_install_to_its_removal() {
     t.ok(&["pnpm", "install"]);
     assert_eq!(t.command("bunx", &["vite"], &t.site), "bun x vite on 1.5.0");
     assert_eq!(t.command("pnpm", &["i"], &t.site), "pnpm i on 12.31.0");
+    // Yarn came with Node.js, and goes with it.
+    assert!(t.ok(&["yarn"]).contains("Devid's (Corepack 0.37.0)"));
+    assert!(t.fails(&["yarn", "remove"]).contains("Devid's Node.js needs its Corepack"));
+    t.ok(&["yarn", "use", "own"]);
+    assert!(!t.linked().contains(&"yarn".to_string()));
+    t.ok(&["yarn", "use", "devid"]);
 
     // An update moves each to its newest build and leaves the packages.
     t.publish("node", Some("26"), "26.16.0");
@@ -292,11 +315,15 @@ fn devids_node_from_its_first_install_to_its_removal() {
     assert!(err.contains("is set for shop") && err.contains("--yes"), "{err}");
     let out = t.ok(&["node", "remove", "26", "--yes"]);
     assert!(out.contains("removed Devid's Node.js 26.16.0") && out.contains("(cow)"), "{out}");
+    assert!(out.contains("shop: back to the project's own files"), "{out}");
+    assert_eq!(t.request(&Request::Status)["node"]["sites"], json!({}), "the setting goes with its version");
     assert_eq!(t.command("node", &["-v"], &t.root), "v24.24.0");
     assert!(!t.linked().contains(&"cow".to_string()));
     t.ok(&["node", "remove", "24"]);
     t.ok(&["bun", "remove"]);
     t.ok(&["pnpm", "remove"]);
+    assert_eq!(t.linked(), ["yarn"], "it was chosen by itself, for a Node.js of the user's too");
+    t.ok(&["yarn", "remove"]);
     assert!(t.linked().is_empty(), "{:?}", t.linked());
     assert!(!t.home.join("node").join("24").exists() && !t.home.join("bun").exists());
 
@@ -317,6 +344,17 @@ fn the_users_own_node_stays_until_they_switch() {
     let out = t.ok(&["node"]);
     assert!(out.contains("24.22.3") && out.contains("yours (nvm)"), "{out}");
     assert!(!t.home.join("node").exists() && !t.home.join("downloads").join("node-manifest.json").exists());
+
+    // A site that asks for one nvm lacks shows, with what Devid has; the doctor leaves it to nvm.
+    fs::write(t.site.join(".nvmrc"), "26\n").unwrap();
+    let shop = t.request(&Request::NodeList)["choices"][0].clone();
+    assert_eq!((&shop["offer"], &shop["set"]), (&json!("26"), &Value::Null), "{shop}");
+    fs::write(t.site.join(".nvmrc"), "20\n").unwrap();
+    let shop = t.request(&Request::NodeList)["choices"][0].clone();
+    assert!(shop["problem"].is_string() && shop["offer"].is_null(), "none of Devid's is a 20: {shop}");
+    let out = t.run(Path::new(BIN), &["doctor"], &t.root);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(".nvmrc"));
+    fs::remove_file(t.site.join(".nvmrc")).unwrap();
 
     // Their 24 does what Devid's would, so nothing is downloaded without a yes.
     t.publish("node", Some("24"), "24.24.0");
@@ -352,6 +390,12 @@ fn the_users_own_node_stays_until_they_switch() {
     assert_eq!(t.command("node", &["-v"], &t.root), "v24.24.0");
     t.ok(&["node", "use", "own", "--yes"]);
     assert_eq!(t.linked(), ["node24", "node26"]);
+
+    // A site that is set to 24 keeps the setting when Devid's goes: theirs is a 24 too.
+    t.ok(&["node", "use", "24", "--site", "shop"]);
+    let out = t.ok(&["node", "remove", "24", "--yes"]);
+    assert!(!out.contains("back to the project's own files"), "{out}");
+    assert!(t.ok(&["node"]).contains("24.22.3 (yours, nvm's)"));
 
     // nvm is gone: Devid's stands in for the sites, and the doctor says so.
     fs::remove_dir_all(t.user.join("nvm")).unwrap();
@@ -411,6 +455,25 @@ fn a_new_project_gets_a_node_that_fits() {
     assert!(config(&t).contains("web = \"24\""), "the site keeps the one it was made with: {}", config(&t));
     let out = t.ok(&["node"]);
     assert!(out.contains("24.22.3 (yours, nvm's)") && out.contains("set to 24"), "{out}");
+
+    // `--pm` with a manager nobody has: said, and with --yes installed alone, for their Node.js.
+    let mut t = t;
+    t.publish("pnpm", None, "12.31.0");
+    t.publish("corepack", None, "0.37.0");
+    let err = t.fails(&["new", "vue", "fast", "--pm", "pnpm"]);
+    assert!(err.contains("no pnpm found") && err.contains("devid pnpm install"), "{err}");
+    assert!(!t.root.join("sites/fast").exists() && !t.home.join("pnpm").exists());
+    let out = t.ok(&["new", "vue", "fast", "--pm", "pnpm", "--yes"]);
+    assert!(out.contains("installed pnpm 12.31.0") && out.contains("command  dev: pnpm run dev"), "{out}");
+    let out = t.ok(&["new", "vue", "yarned", "--pm", "yarn", "--yes"]);
+    assert!(out.contains("installed Corepack 0.37.0") && out.contains("command  dev: yarn run dev"), "{out}");
+    assert!(!t.home.join("node").join("26").exists(), "their own Node.js does");
+    assert_eq!(t.linked(), ["pnpm", "yarn"]);
+    let log = fs::read_to_string(t.home.join("log/new-yarned.log")).unwrap();
+    assert!(log.contains("yarn install on 24.22.3"), "{log}");
+    t.ok(&["pnpm", "remove"]);
+    t.ok(&["yarn", "remove"]);
+    assert!(!t.home.join("node").exists(), "nothing of Devid's Node.js is left");
     daemon.stop();
     fs::remove_dir_all(&t.root).unwrap();
 }

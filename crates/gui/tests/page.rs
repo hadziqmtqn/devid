@@ -8,8 +8,14 @@ use std::{io::ErrorKind, path::Path, process::Command};
 fn the_page_follows_the_daemon() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/page.mjs");
     let engines = devid_daemon::db::ENGINES.map(|e| e.name()).join(",");
-    let templates = devid_daemon::newproject::templates_json(true, None).to_string();
-    let out = match Command::new("node").arg(script).args([engines, templates]).output() {
+    let templates = devid_daemon::newproject::templates_json(true, None, None).to_string();
+    // The page's lists of Node.js start from the daemon's own fields: `node_list` with an empty home and PATH.
+    let home = std::env::temp_dir().join("devid-page-test-without-node");
+    let look = [("HOME".into(), home.clone().into_os_string())];
+    let paths = devid_daemon::paths::Paths { home: home.join(".devid") };
+    let look = devid_daemon::node::Look::new(&paths, look.into());
+    let nodes = devid_daemon::node::report(&paths, &Default::default(), &look).to_string();
+    let out = match Command::new("node").arg(script).args([engines, templates, nodes]).output() {
         Ok(out) => out,
         Err(e) if e.kind() == ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
             return eprintln!("skipped: no node on PATH");

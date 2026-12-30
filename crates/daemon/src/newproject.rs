@@ -29,23 +29,63 @@ pub struct Template {
 }
 
 /// How a Node.js template is served (D-035, D-054): its framework's package on npm (whose
-/// `engines.node` is the Node it needs), the site's preset, the dev server's usual port, and the
-/// command a visit starts. `$PORT` is the site's dev port, which Devid's commands get.
+/// `engines.node` is the Node it needs), the site's preset, the dev server's usual port, and what
+/// the `dev` script gets from the command a visit starts. `$PORT` is the site's dev port, which
+/// Devid's commands get.
 #[derive(Debug, Clone, Copy)]
 pub struct NodeApp {
     pub framework: &'static str,
     pub preset: &'static str,
     pub port: u16,
-    pub dev: &'static str,
+    pub dev_args: &'static str,
 }
 
 impl NodeApp {
     /// The dev command as the site's command shell reads it: `$PORT` in sh, `%PORT%` in Windows'
-    /// cmd.exe (D-066).
-    pub fn dev_line(&self) -> String {
-        match cfg!(windows) {
-            true => self.dev.replace("$PORT", "%PORT%"),
-            false => self.dev.to_string(),
+    /// cmd.exe (D-066). Only npm needs `--` before a script's arguments; pnpm would hand it on to
+    /// the script, and Vite then ignores the port.
+    pub fn dev_line(&self, pm: Pm) -> String {
+        let args = match cfg!(windows) {
+            true => self.dev_args.replace("$PORT", "%PORT%"),
+            false => self.dev_args.to_string(),
+        };
+        let dashes = if pm == Pm::Npm { " --" } else { "" };
+        match args.is_empty() {
+            true => format!("{} run dev", pm.name()),
+            false => format!("{} run dev{dashes} {args}", pm.name()),
+        }
+    }
+}
+
+/// `--pm` (D-072): what installs a Node.js project's packages and runs its scripts. The create
+/// tools run on npm whatever it is, since every Node.js brings that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pm {
+    #[default]
+    Npm,
+    Pnpm,
+    Yarn,
+    Bun,
+}
+
+impl Pm {
+    pub const ALL: [Pm; 4] = [Pm::Npm, Pm::Pnpm, Pm::Yarn, Pm::Bun];
+
+    /// Its command, and its name in `devid <name> install`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pm::Npm => "npm",
+            Pm::Pnpm => "pnpm",
+            Pm::Yarn => "yarn",
+            Pm::Bun => "bun",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pm::Yarn => "Yarn",
+            Pm::Bun => "Bun",
+            _ => self.name(),
         }
     }
 }
@@ -58,8 +98,7 @@ fn node_tool(name: &str) -> String {
     }
 }
 
-const VITE: NodeApp =
-    NodeApp { framework: "vite", preset: "vite", port: 5173, dev: "npm run dev -- --port $PORT --strictPort" };
+const VITE: NodeApp = NodeApp { framework: "vite", preset: "vite", port: 5173, dev_args: "--port $PORT --strictPort" };
 
 pub const TEMPLATES: [Template; 15] = [
     Template { key: "php", label: "PHP (blank)", kits: &[], dbs: &[], node: None },
@@ -83,14 +122,14 @@ pub const TEMPLATES: [Template; 15] = [
         label: "Next.js",
         kits: &[],
         dbs: &[],
-        node: Some(NodeApp { framework: "next", preset: "next", port: 3000, dev: "npm run dev -- -p $PORT" }),
+        node: Some(NodeApp { framework: "next", preset: "next", port: 3000, dev_args: "-p $PORT" }),
     },
     Template {
         key: "nuxt",
         label: "Nuxt",
         kits: &[],
         dbs: &[],
-        node: Some(NodeApp { framework: "nuxt", preset: "nuxt", port: 3000, dev: "npm run dev -- --port $PORT" }),
+        node: Some(NodeApp { framework: "nuxt", preset: "nuxt", port: 3000, dev_args: "--port $PORT" }),
     },
     Template {
         key: "sveltekit",
@@ -110,7 +149,7 @@ pub const TEMPLATES: [Template; 15] = [
             port: 4321,
             // Astro 7 moves `astro dev` to the background when it detects an AI agent in its
             // environment; `--ignore-lock` keeps it in the foreground, where Devid stops it.
-            dev: "npm run dev -- --port $PORT --ignore-lock",
+            dev_args: "--port $PORT --ignore-lock",
         }),
     },
     Template {
@@ -118,7 +157,7 @@ pub const TEMPLATES: [Template; 15] = [
         label: "Express API",
         kits: &[],
         dbs: &[],
-        node: Some(NodeApp { framework: "express", preset: "node", port: 3000, dev: "npm run dev" }),
+        node: Some(NodeApp { framework: "express", preset: "node", port: 3000, dev_args: "" }),
     },
 ];
 
@@ -188,7 +227,7 @@ pub fn node_satisfies(v: (u32, u32, u32), range: &str) -> bool {
 pub const KIT_NODE: &str = "22.18+, 24.11+ or 26+";
 
 /// The same as npm writes it.
-const KIT_RANGE: &str = "^22.18 || ^24.11 || >=26";
+pub const KIT_RANGE: &str = "^22.18 || ^24.11 || >=26";
 
 pub fn kit_node_ok(v: (u32, u32, u32)) -> bool {
     (v.0 == 22 && v >= (22, 18, 0)) || (v.0 == 24 && v >= (24, 11, 0)) || v.0 >= 26
@@ -223,6 +262,8 @@ pub struct Options {
     pub port: Option<u16>,
     /// D-065: WordPress Multisite, "subdomain" or "subdir"; None for one site.
     pub multisite: Option<&'static str>,
+    /// What installs a Node.js template's packages (D-072).
+    pub pm: Pm,
 }
 
 /// A project name: a site name (D-011) that also works as a database and account name once `-`
@@ -282,6 +323,18 @@ pub fn multisite(t: &Template, value: Option<&str>) -> Result<Option<&'static st
     }
 }
 
+/// D-072: `--pm npm|pnpm|yarn|bun`, for the Node.js templates only.
+pub fn package_manager(t: &Template, value: Option<&str>) -> Result<Pm, String> {
+    match value {
+        None => Ok(Pm::default()),
+        Some(_) if t.node.is_none() => Err(format!("{} takes no --pm; that is for the Node.js templates", t.label)),
+        Some(v) => Pm::ALL.into_iter().find(|pm| pm.name() == v).ok_or_else(|| {
+            let known: Vec<&str> = Pm::ALL.iter().map(|pm| pm.name()).collect();
+            format!("--pm takes {}, not {v}", known.join(", "))
+        }),
+    }
+}
+
 /// The project folder must not exist, or be empty; its parent must exist.
 pub fn check_dir(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute() {
@@ -300,8 +353,9 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// The steps of a template, in order; their labels are what the progress shows.
-pub fn steps(o: &Options) -> Vec<&'static str> {
-    let mut steps = Vec::new();
+pub fn steps(o: &Options) -> Vec<String> {
+    let mut steps: Vec<&str> = Vec::new();
+    let (check, install) = (node_check_step(o.pm), format!("Installing packages ({} install)", o.pm.name()));
     match o.template {
         "php" | "static" => steps.push("Writing the first page"),
         "laravel" => {
@@ -336,9 +390,9 @@ pub fn steps(o: &Options) -> Vec<&'static str> {
             steps.push("Setting .env: environment and base URL");
         }
         t if find(t).is_ok_and(|t| t.node.is_some()) => {
-            steps.push("Checking Node.js");
+            steps.push(&check);
             steps.push(node_create_step(t));
-            steps.push("Installing packages (npm install)");
+            steps.push(&install);
         }
         "wordpress" => {
             steps.push("Getting WP-CLI");
@@ -354,7 +408,14 @@ pub fn steps(o: &Options) -> Vec<&'static str> {
         _ => {}
     }
     steps.push("Serving the site");
-    steps
+    steps.into_iter().map(String::from).collect()
+}
+
+fn node_check_step(pm: Pm) -> String {
+    match pm {
+        Pm::Npm => "Checking Node.js".into(),
+        _ => format!("Checking Node.js and {}", pm.label()),
+    }
 }
 
 fn node_create_step(template: &str) -> &'static str {
@@ -388,6 +449,8 @@ pub struct Job {
     pub done: bool,
     /// It stopped for a Node.js that is not here (D-072): `{"range", "found"}`.
     pub needs_node: Option<Value>,
+    /// It stopped for a package manager that is not here: "pnpm", "yarn" or "bun".
+    pub needs_tool: Option<&'static str>,
 }
 
 impl Job {
@@ -397,10 +460,11 @@ impl Job {
             name: o.name.clone(),
             path: o.dir.clone(),
             log,
-            steps: steps(o).into_iter().map(|s| (s.to_string(), StepState::Pending)).collect(),
+            steps: steps(o).into_iter().map(|s| (s, StepState::Pending)).collect(),
             error: None,
             done: false,
             needs_node: None,
+            needs_tool: None,
         }
     }
 
@@ -447,6 +511,7 @@ impl Job {
             "done": self.done,
             "error": self.error,
             "needs_node": self.needs_node,
+            "needs_tool": self.needs_tool,
         })
     }
 }
@@ -464,6 +529,8 @@ pub trait Host {
     /// The job stops because it needs a Node.js that meets `range`, which is not here; `found` is
     /// the one that is. Whoever asked for the project can offer to install one.
     fn needs_node(&self, range: &str, found: Option<String>);
+    /// The same for the package manager it was asked for.
+    fn needs_tool(&self, pm: Pm);
 }
 
 /// What a finished job made, beyond the folder.
@@ -568,6 +635,17 @@ impl Runner {
         self.run(cwd, Path::new(&node_tool("npx")), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
     }
 
+    /// A program on the job's PATH.
+    pub fn find(&self, name: &str) -> Option<PathBuf> {
+        let path = self.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v)?;
+        std::env::split_paths(path).filter(|d| d.is_absolute()).find_map(|d| crate::node::program_in(&d, name))
+    }
+
+    fn pm(&self, cwd: &Path, pm: Pm, args: &[&str]) -> Result<String, String> {
+        let program = self.find(pm.name()).ok_or_else(|| no_pm(pm))?;
+        self.run(cwd, &program, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
     /// A line of Devid's own in the log.
     pub fn note(&self, line: &str) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.log) {
@@ -593,6 +671,10 @@ impl Runner {
 /// What is missing, and Devid's way to get it (D-072).
 fn no_node() -> String {
     format!("no Node.js found ({}); `devid node install` installs one", crate::platform::NODE_FROM)
+}
+
+fn no_pm(pm: Pm) -> String {
+    format!("no {} found; `devid {} install` installs Devid's", pm.label(), pm.name())
 }
 
 /// `r` on a Node.js that meets `range` (any, when empty), and its version. Where the default one
@@ -741,7 +823,7 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
             if !o.kit.is_empty() {
                 args.push("--stability=dev");
             }
-            host.step(steps(o).into_iter().find(|s| s.starts_with("Creating Laravel")).unwrap_or_default());
+            host.step(&steps(o).into_iter().find(|s| s.starts_with("Creating Laravel")).unwrap_or_default());
             r.composer(&parent, &args)?;
             host.step("Setting .env: URL, database, Mail");
             let mut pairs = vec![pair("APP_URL", &o.url)];
@@ -804,15 +886,23 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
 }
 
 /// A Node.js project from its framework's own create tool (N1's options), without the tool's own
-/// install or Git repository; then `npm install`, so a failed install stops the job.
+/// install or Git repository; then the package manager's, so a failed install stops the job.
 fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Result<(), String> {
     let app = find(o.template)?.node.ok_or("not a Node.js template")?;
     let parent = o.dir.parent().ok_or("the project folder has no parent")?.to_path_buf();
     let folder = o.dir.file_name().map(|f| f.to_string_lossy().into_owned()).ok_or("the project folder has no name")?;
-    host.step("Checking Node.js");
+    host.step(&node_check_step(o.pm));
     let (r, _) = on_node(r, host, &parent, app.framework, "", made)?;
     let range = r.npm(&parent, &["view", app.framework, "engines.node"])?.trim().trim_matches('\'').to_string();
     let r = &on_node(&r, host, &parent, app.framework, &range, made)?.0;
+    if o.pm != Pm::Npm {
+        if r.find(o.pm.name()).is_none() {
+            host.needs_tool(o.pm);
+            return Err(no_pm(o.pm));
+        }
+        // It may be too old for this Node.js, or a launcher that has to download it first.
+        r.pm(&parent, o.pm, &["--version"])?;
+    }
     host.step(node_create_step(o.template));
     let f = folder.as_str();
     match o.template {
@@ -829,7 +919,7 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
                 "--app",
                 "--import-alias",
                 "@/*",
-                "--use-npm",
+                &format!("--use-{}", o.pm.name()),
                 "--skip-install",
                 "--disable-git",
             ],
@@ -844,7 +934,7 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
                 "--template",
                 "minimal",
                 "--packageManager",
-                "npm",
+                o.pm.name(),
                 "--no-gitInit",
                 "--no-install",
                 "--modules=",
@@ -908,16 +998,38 @@ fn node_project(o: &Options, r: &Runner, host: &dyn Host, made: &mut Made) -> Re
     if !o.dir.join("package.json").is_file() {
         return Err(format!("the create tool made no package.json in {}; see {}", o.dir.display(), r.log.display()));
     }
-    host.step("Installing packages (npm install)");
-    match o.template {
-        "express" => r.npm(&o.dir, &["install", "express"])?,
-        _ => r.npm(&o.dir, &["install"])?,
+    host.step(&format!("Installing packages ({} install)", o.pm.name()));
+    match (o.template, o.pm) {
+        ("express", Pm::Npm) => r.npm(&o.dir, &["install", "express"])?,
+        ("express", pm) => r.pm(&o.dir, pm, &["add", "express"])?,
+        (_, Pm::Npm) => r.npm(&o.dir, &["install"])?,
+        (_, Pm::Pnpm) => pnpm_install(r, &o.dir, made)?,
+        (_, pm) => r.pm(&o.dir, pm, &["install"])?,
     };
-    made.commands.push(("dev".into(), app.dev_line()));
+    let dev = app.dev_line(o.pm);
     if let Some(port) = o.port {
-        made.notes.push(format!("the first visit starts `{}` on port {port}; it stops when idle", app.dev_line()));
+        made.notes.push(format!("the first visit starts `{dev}` on port {port}; it stops when idle"));
     }
+    made.commands.push(("dev".into(), dev));
     Ok(())
+}
+
+/// `pnpm install`. Since version 11 it fails on a package whose build script nobody approved (esbuild
+/// in Nuxt); npm, Yarn and a person who follows the framework's guide run those, so a new project
+/// approves them, in its own pnpm-workspace.yaml.
+fn pnpm_install(r: &Runner, dir: &Path, made: &mut Made) -> Result<String, String> {
+    let before = fs::metadata(&r.log).map_or(0, |m| m.len() as usize);
+    let failed = match r.pm(dir, Pm::Pnpm, &["install"]) {
+        Ok(out) => return Ok(out),
+        Err(e) => e,
+    };
+    let log = fs::read(&r.log).unwrap_or_default();
+    if !String::from_utf8_lossy(log.get(before..).unwrap_or_default()).contains("ERR_PNPM_IGNORED_BUILDS") {
+        return Err(failed);
+    }
+    r.pm(dir, Pm::Pnpm, &["approve-builds", "--all"])?;
+    made.notes.push("its packages' build scripts are approved in pnpm-workspace.yaml (`allowBuilds`)".into());
+    r.pm(dir, Pm::Pnpm, &["install"])
 }
 
 /// The Express API template's server: Devid writes it, since Express has no create tool.
@@ -1123,7 +1235,9 @@ RewriteRule . index.php [L]
 ";
 
 /// What `devid new --list` shows: each template, its kits and databases, and why it cannot run here.
-pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Value {
+///
+/// `node` is the Node.js a new project gets, and `for_kits` the one Laravel's starter kits get.
+pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>, for_kits: Option<(u32, u32, u32)>) -> Value {
     let list: Vec<Value> = TEMPLATES
         .iter()
         .map(|t| {
@@ -1135,16 +1249,16 @@ pub fn templates_json(php_installed: bool, node: Option<(u32, u32, u32)>) -> Val
             if t.key != "static" && t.node.is_none() && !php_installed {
                 limits.push("no PHP installed; `devid php install 8.5`".to_string());
             }
-            if t.key == "laravel" {
+            if t.key == "laravel" && for_kits.is_none() {
                 match node {
-                    Some(v) if kit_node_ok(v) => {}
                     Some(v) => limits
                         .push(format!("the starter kits need Node.js {KIT_NODE}; this is {}.{}.{}", v.0, v.1, v.2)),
                     None => limits
                         .push(format!("the starter kits need Node.js {KIT_NODE}; `devid node install` installs one")),
                 }
             }
-            json!({"template": t.key, "label": t.label, "kits": kits, "dbs": t.dbs, "limits": limits})
+            let pms: Vec<&str> = Pm::ALL.iter().filter(|_| t.node.is_some()).map(|pm| pm.name()).collect();
+            json!({"template": t.key, "label": t.label, "kits": kits, "dbs": t.dbs, "pms": pms, "limits": limits})
         })
         .collect();
     json!(list)
@@ -1157,7 +1271,7 @@ mod tests {
     /// Windows' cmd.exe reads `%PORT%`, and npm there is `npm.cmd` (D-066).
     #[test]
     fn node_commands_fit_each_shell() {
-        let (line, npm) = (VITE.dev_line(), node_tool("npm"));
+        let (line, npm) = (VITE.dev_line(Pm::Npm), node_tool("npm"));
         match cfg!(windows) {
             true => assert_eq!((line.as_str(), npm.as_str()), ("npm run dev -- --port %PORT% --strictPort", "npm.cmd")),
             false => assert_eq!((line.as_str(), npm.as_str()), ("npm run dev -- --port $PORT --strictPort", "npm")),
@@ -1277,7 +1391,28 @@ mod tests {
             mail: Some(2525),
             port: None,
             multisite: None,
+            pm: Pm::Npm,
         }
+    }
+
+    #[test]
+    fn package_managers_are_for_node_templates() {
+        let next = find("next").unwrap();
+        assert_eq!(package_manager(next, None).unwrap(), Pm::Npm);
+        assert_eq!(package_manager(next, Some("yarn")).unwrap(), Pm::Yarn);
+        assert!(package_manager(next, Some("deno")).unwrap_err().contains("npm, pnpm, yarn, bun, not deno"));
+        assert!(package_manager(find("laravel").unwrap(), Some("npm")).unwrap_err().contains("Node.js templates"));
+        let labels = steps(&Options { pm: Pm::Yarn, ..options("nuxt", "", None) });
+        assert_eq!(labels[0], "Checking Node.js and Yarn");
+        assert_eq!(labels[2], "Installing packages (yarn install)");
+
+        let port = if cfg!(windows) { "%PORT%" } else { "$PORT" };
+        let line = |key: &str, pm| find(key).unwrap().node.unwrap().dev_line(pm);
+        assert_eq!(line("next", Pm::Npm), format!("npm run dev -- -p {port}"));
+        assert_eq!(line("next", Pm::Pnpm), format!("pnpm run dev -p {port}"));
+        assert_eq!(line("react", Pm::Bun), format!("bun run dev --port {port} --strictPort"));
+        assert_eq!(line("express", Pm::Npm), "npm run dev");
+        assert_eq!(line("express", Pm::Yarn), "yarn run dev");
     }
 
     #[test]
@@ -1289,7 +1424,7 @@ mod tests {
         assert!(multisite(wordpress, Some("both")).unwrap_err().contains("subdomain or subdir"));
         assert!(multisite(find("laravel").unwrap(), Some("subdir")).unwrap_err().contains("is for WordPress"));
         let network = Options { multisite: Some("subdir"), ..options("wordpress", "", Some(Engine::Mysql)) };
-        assert!(steps(&network).contains(&"Installing WordPress Multisite"));
+        assert!(steps(&network).contains(&"Installing WordPress Multisite".to_string()));
         assert!(HTACCESS_SUBDIR.contains("RewriteRule ^([_0-9a-zA-Z-]+/)?(wp-(content|admin|includes).*) $2 [L]"));
         assert!(HTACCESS_SUBDOMAIN.contains("RewriteRule ^(wp-(content|admin|includes).*) $1 [L]"));
     }
@@ -1302,7 +1437,7 @@ mod tests {
         let kit = steps(&options("laravel", "react", Some(Engine::Mysql)));
         assert_eq!(kit[0], "Checking Node.js");
         assert_eq!(kit[1], "Making the database account");
-        assert!(kit.contains(&"Migrating the database"));
+        assert!(kit.contains(&"Migrating the database".to_string()));
         assert!(!steps(&options("symfony", "skeleton", None)).iter().any(|s| s.contains("webapp")));
         assert_eq!(steps(&options("wordpress", "", Some(Engine::Mysql))).len(), 7);
         assert_eq!(
@@ -1379,12 +1514,16 @@ mod tests {
 
     #[test]
     fn the_list_says_what_is_missing() {
-        let v = templates_json(true, Some((20, 19, 0)));
+        let v = templates_json(true, Some((20, 19, 0)), None);
         let get = |k: &str| v.as_array().unwrap().iter().find(|t| t["template"] == k).unwrap().clone();
         assert!(get("laravel")["limits"][0].as_str().unwrap().contains("22.18+"));
         assert_eq!(get("php")["limits"], json!([]));
+        let fits = templates_json(true, Some((20, 19, 0)), Some((26, 15, 1)));
+        assert_eq!(fits[0]["limits"], json!([]), "the kits get another one that is here");
         assert_eq!(get("wordpress")["dbs"], json!(["mysql", "mariadb"]), "the first is the default");
-        let none = templates_json(false, None);
+        assert_eq!(get("vue")["pms"], json!(["npm", "pnpm", "yarn", "bun"]));
+        assert_eq!(get("laravel")["pms"], json!([]));
+        let none = templates_json(false, None, None);
         assert!(none.as_array().unwrap()[0]["limits"][0].as_str().unwrap().contains("no PHP"));
         assert_eq!(none.as_array().unwrap().iter().find(|t| t["template"] == "static").unwrap()["limits"], json!([]));
     }

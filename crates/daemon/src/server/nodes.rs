@@ -1,4 +1,4 @@
-//! The daemon's side of Node.js, Bun and pnpm (Phase 21, D-072): plan, install, choose, remove and
+//! The daemon's side of Node.js, Bun, pnpm and Yarn (Phase 21, D-072): plan, install, choose, remove and
 //! update Devid's copies. What a folder gets, and what the user already has, is `node`'s.
 
 use super::{Install, Planned, State, pick_site};
@@ -47,11 +47,10 @@ fn runs_here(manifest: &Value, tool: &Tool) -> Result<(), String> {
     }
 }
 
-/// The user's own copy that does what Devid's `tool` would: a Node.js of that series, or any Bun or
-/// pnpm.
+/// The user's own copy that does what Devid's `tool` would: a Node.js of that series, or any Bun,
+/// pnpm or Yarn.
 fn own_copy<'a>(tool: &Tool, found: &'a [Found]) -> Option<&'a Found> {
-    let (name, series) = tool.slot();
-    found.iter().filter(|f| f.tool == name).find(|f| match series {
+    found.iter().filter(|f| f.tool == tool.command()).find(|f| match tool.slot().1 {
         Some(s) => f.version.as_ref().is_some_and(|v| v.split('.').next() == Some(s)),
         None => true,
     })
@@ -65,6 +64,21 @@ fn manifest(state: &State) -> Result<Value, String> {
 fn corepack(state: &State, manifest: &Value, tool: &Tool) -> Option<releases::Artifact> {
     let needed = matches!(tool, Tool::Node(_)) && !Tool::Corepack.installed(&state.paths);
     needed.then(|| build(manifest, &Tool::Corepack).ok()).flatten()
+}
+
+/// For `NodeAvailable`: each tool's newest build and its size, or why it does not run here, and the
+/// Node.js series to install first.
+pub(super) fn available(state: &State) -> Result<Value, String> {
+    let manifest = manifest(state)?;
+    let one = |tool: Tool| match runs_here(&manifest, &tool).and_then(|()| build(&manifest, &tool)) {
+        Ok(b) => json!({"version": b.version, "size": b.size}),
+        Err(e) => json!({"problem": e}),
+    };
+    let series = node::SERIES.map(|s| (s.to_string(), one(Tool::Node(s.to_string()))));
+    Ok(json!({
+        "ok": true, "node": serde_json::Map::from_iter(series), "bun": one(Tool::Bun), "pnpm": one(Tool::Pnpm),
+        "yarn": one(Tool::Corepack), "suggested": suggested(&manifest, None),
+    }))
 }
 
 /// What installing `tool` would do, before anything is downloaded: its version and size, and the
@@ -86,10 +100,12 @@ pub(super) fn plan(state: &State, tool: &str, series: Option<&str>, range: Optio
     let found = look.find();
     let own = own_copy(&tool, &found).filter(|_| installed.is_none());
     let size = new.size + corepack(state, &manifest, &tool).map_or(0, |c| c.size);
+    // Corepack may be here for Devid's Node.js, and nobody's `yarn` yet.
+    let decided = !node::default_of(&state.config.lock().unwrap().node, &tool).is_empty();
     Ok(json!({
-        "ok": true, "tool": tool.slot().0, "series": tool.slot().1, "label": tool.label(),
+        "ok": true, "tool": tool.command(), "series": tool.slot().1, "label": tool.label(),
         "version": new.version, "size": size,
-        "installed": installed, "newest": installed.as_ref().is_some_and(|i| !releases::newer(&new.version, i)),
+        "installed": installed, "newest": decided && installed.as_ref().is_some_and(|i| !releases::newer(&new.version, i)),
         "own": own.map(Found::json), "own_text": own.map(Found::text),
     }))
 }
@@ -115,8 +131,8 @@ pub(super) fn install(state: &State, tool: &str, series: &str) -> Result<Value, 
     }
     let config = link(state);
     Ok(json!({
-        "ok": true, "tool": tool.slot().0, "series": tool.slot().1, "label": tool.label(), "version": version,
-        "from": was, "first": undecided,
+        "ok": true, "tool": tool.command(), "series": tool.slot().1, "label": tool.label(),
+        "from": was.filter(|v| *v != version), "version": version, "first": undecided,
         "default": node::default_of(&config.node, &tool), "own": is_own(&config, &tool),
         "terminal": node::terminal_json(&look, &config.node, &tool, &state.paths),
     }))
@@ -181,7 +197,7 @@ fn put(state: &State, tool: &Tool, new: &releases::Artifact, on_downloaded: &dyn
     placed
 }
 
-/// `devid node use <series|own>`, and the same for Bun and pnpm with `own` and `devid`. Moving a
+/// `devid node use <series|own>`, and the same for Bun, pnpm and Yarn with `own` and `devid`. Moving a
 /// terminal away from the user's own copy asks first, unless `yes`, saying what it will find.
 pub(super) fn use_default(state: &State, tool: &str, to: &str, yes: bool) -> Result<Value, String> {
     let to = to.to_ascii_lowercase();
@@ -201,9 +217,9 @@ pub(super) fn use_default(state: &State, tool: &str, to: &str, yes: bool) -> Res
     node::set_default(&mut after, &tool, &to);
     let (now, then) = [&before, &after].map(|n| node::terminal_json(&look, n, &tool, &state.paths)).into();
     let from_own = to != OWN && !node::is_devids(&before, &tool);
-    let own = look.find().into_iter().find(|f| f.tool == tool.slot().0);
+    let own = look.find().into_iter().find(|f| f.tool == tool.command());
     if let Some(own) = own.filter(|_| from_own && !yes) {
-        return Ok(json!({"ok": true, "ask": true, "tool": tool.slot().0, "label": tool.label(), "to": to,
+        return Ok(json!({"ok": true, "ask": true, "tool": tool.command(), "label": tool.label(), "to": to,
                          "now": now, "then": then, "own": own.text()}));
     }
     change(state, |c, _| {
@@ -211,13 +227,12 @@ pub(super) fn use_default(state: &State, tool: &str, to: &str, yes: bool) -> Res
         Ok(())
     })?;
     link(state);
-    Ok(json!({"ok": true, "tool": tool.slot().0, "label": tool.label(), "default": to, "terminal": then}))
+    Ok(json!({"ok": true, "tool": tool.command(), "label": tool.label(), "default": to, "terminal": then}))
 }
 
 fn not_installed(tool: &Tool) -> String {
-    let (name, series) = tool.slot();
-    let series = series.map_or(String::new(), |s| format!(" {s}"));
-    format!("Devid's {} is not installed; `devid {name} install{series}` installs it", tool.label())
+    let series = tool.slot().1.map_or(String::new(), |s| format!(" {s}"));
+    format!("Devid's {} is not installed; `devid {} install{series}` installs it", tool.label(), tool.command())
 }
 
 /// `devid node use 24 --site shop`: the site's own setting; None takes it back.
@@ -251,12 +266,18 @@ pub(super) fn use_for_site(state: &State, to: Option<&str>, site: Option<String>
 }
 
 /// Removes Devid's copy. Where it was the default, the user's own takes over, else Devid's newest
-/// other series. Sites that are set to it ask first, unless `yes`.
+/// other series. Sites that are set to it ask first, unless `yes`; they go by their own files again,
+/// unless the user has that series too.
 pub(super) fn remove(state: &State, tool: &str, series: &str, yes: bool) -> Result<Value, String> {
     let tool = Tool::parse(tool, series)?;
     let _one = state.update_lock.lock().unwrap();
     if !tool.installed(&state.paths) {
         return Err(format!("Devid's {} is not installed", tool.label()));
+    }
+    if tool == Tool::Corepack && !node::installed(&state.paths).is_empty() {
+        return Err("Devid's Node.js needs its Corepack too; it goes with the last one. `devid yarn use own` makes \
+                    your own yarn the default"
+            .into());
     }
     let config = state.config.lock().unwrap().clone();
     let sites: Vec<String> = match &tool {
@@ -275,12 +296,20 @@ pub(super) fn remove(state: &State, tool: &str, series: &str, yes: bool) -> Resu
         _ => Vec::new(),
     };
     let left = node::installed(&state.paths);
-    if matches!(tool, Tool::Node(_)) && left.is_empty() && Tool::Corepack.installed(&state.paths) {
+    let yarn_alone = config.node.yarn == DEVIDS;
+    if matches!(tool, Tool::Node(_)) && left.is_empty() && !yarn_alone && Tool::Corepack.installed(&state.paths) {
         let _ = node::remove(&state.paths, &Tool::Corepack);
     }
     let look = Look::terminal(&state.paths);
+    let theirs = look.versions().iter().any(|o| tool.slot().1 == Some(o.version.0.to_string().as_str()));
+    if !sites.is_empty() && !theirs {
+        change(state, |c, _| {
+            c.node.sites.retain(|name, _| !sites.contains(name));
+            Ok(())
+        })?;
+    }
     if node::is_devids(&config.node, &tool) && node::default_of(&config.node, &tool) == default_name(&tool) {
-        let own = look.find().iter().any(|f| f.tool == tool.slot().0);
+        let own = look.find().iter().any(|f| f.tool == tool.command());
         let next = match (own, &tool) {
             (true, _) => OWN.to_string(),
             (false, Tool::Node(_)) => left.last().map(|(s, _)| s.clone()).unwrap_or_default(),
@@ -294,8 +323,8 @@ pub(super) fn remove(state: &State, tool: &str, series: &str, yes: bool) -> Resu
     }
     let config = link(state);
     Ok(json!({
-        "ok": true, "tool": tool.slot().0, "series": tool.slot().1, "label": tool.label(), "version": version,
-        "default": node::default_of(&config.node, &tool), "sites": sites, "packages": packages,
+        "ok": true, "tool": tool.command(), "series": tool.slot().1, "label": tool.label(), "version": version,
+        "default": node::default_of(&config.node, &tool), "sites": sites, "kept": theirs, "packages": packages,
         "packages_dir": tool.slot().1.map(|s| node::global(&state.paths, s).display().to_string()),
         "terminal": node::terminal_json(&look, &config.node, &tool, &state.paths),
     }))

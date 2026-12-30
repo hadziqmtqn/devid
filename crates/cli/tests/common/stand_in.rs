@@ -256,7 +256,7 @@ fn tool(name: &str, version: &str, args: &[String]) {
     }
 }
 
-/// npm and npx, which `npm.cmd` and `npx.cmd` start with their own name first, as `tests/new.rs`'s
+/// npm, npx and pnpm, which `npm.cmd` and so on start with their own name first, as `tests/new.rs`'s
 /// Unix fake plays them: every call goes to `<DEVID_HOME>/calls`; the create tools make a
 /// package.json like the framework's, `npm install` a node_modules folder, and `npm view` answers
 /// with Vite's `engines.node`, or what `<DEVID_HOME>/vite-engines` says.
@@ -271,6 +271,11 @@ fn npm(args: &[String]) {
             let engines = fs::read_to_string(home().join("vite-engines"));
             println!("{}", engines.as_deref().unwrap_or("^20.19.0 || >=22.12.0").trim())
         }
+        Some("install") if args[0] == "pnpm" && !Path::new("approved").exists() => {
+            println!("[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: esbuild");
+            exit(1)
+        }
+        Some("approve-builds") => fs::write("approved", "").expect("approved"),
         Some("install") => fs::create_dir_all("node_modules").expect("node_modules"),
         Some("create") => package(&args[3], r#"{"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^8"}}"#),
         Some("--yes") => package(&args[3], r#"{"scripts": {"dev": "next dev"}, "dependencies": {"next": "16"}}"#),

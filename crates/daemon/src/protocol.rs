@@ -359,11 +359,15 @@ pub enum Request {
         #[serde(default)]
         delete_data: bool,
     },
-    /// D-072: Devid's Node.js, Bun and pnpm, the user's own copies, what a new terminal runs, and the
+    /// D-072: Devid's Node.js, Bun, pnpm and Yarn, the user's own copies, what a new terminal runs, and the
     /// sites that choose or ask for a Node.js. It reads a new terminal's PATH, so it takes a moment.
     NodeList,
-    /// What installing `tool` ("node", "bun" or "pnpm") would download, and the user's own copy that
-    /// makes it unnecessary. Without a `series`, the newest one that runs here and meets `range`.
+    /// The newest builds Devid's release has for this computer, with their sizes: for the app's page,
+    /// before anything is installed.
+    NodeAvailable,
+    /// What installing `tool` ("node", "bun", "pnpm" or "yarn") would download, and the user's own
+    /// copy that makes it unnecessary. Without a `series`, the newest one that runs here and meets
+    /// `range`.
     NodePlan {
         tool: String,
         #[serde(default)]
@@ -378,7 +382,7 @@ pub enum Request {
         #[serde(default)]
         series: Option<String>,
     },
-    /// Whose copy is the default: a Node.js series, "devid" for Bun and pnpm, or "own". It replies
+    /// Whose copy is the default: a Node.js series, "devid" for the others, or "own". It replies
     /// `ask` instead of moving a terminal away from the user's copy, unless `yes`.
     NodeUse {
         tool: String,
@@ -395,7 +399,7 @@ pub enum Request {
         cwd: String,
     },
     /// Remove Devid's copy; the packages of its `npm install -g` stay. It replies `ask` when sites
-    /// are set to it, unless `yes`.
+    /// are set to it, unless `yes`; they go by their own files again, unless the user has that series.
     NodeRemove {
         tool: String,
         #[serde(default)]
@@ -422,6 +426,9 @@ pub enum Request {
         /// D-065: WordPress Multisite, "subdomain" or "subdir".
         #[serde(default)]
         multisite: Option<String>,
+        /// D-072: a Node.js template's package manager, "npm" (the default), "pnpm", "yarn" or "bun".
+        #[serde(default)]
+        pm: Option<String>,
     },
     /// The running (or the last) `NewProject`: its steps, and how it ended.
     NewProjectProgress,

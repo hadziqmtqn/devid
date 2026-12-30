@@ -1,8 +1,10 @@
 //! TUI state and key handling. Pure: no terminal, no daemon, no side effects. Actions come out
 //! as `Effect`s that mod.rs carries out, so everything here is tested directly.
 
+use crate::nodes::Change;
 use devid_daemon::{
     newproject::{self, TEMPLATES},
+    node,
     platform::FPM,
     protocol::Request,
     sites,
@@ -14,6 +16,7 @@ use serde_json::Value;
 pub enum Page {
     Sites,
     Php,
+    Node,
     Server,
     Mail,
     Databases,
@@ -22,13 +25,14 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 7] =
-        [Page::Sites, Page::Php, Page::Server, Page::Mail, Page::Databases, Page::Logs, Page::Settings];
+    pub const ALL: [Page; 8] =
+        [Page::Sites, Page::Php, Page::Node, Page::Server, Page::Mail, Page::Databases, Page::Logs, Page::Settings];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Sites => "Sites",
             Page::Php => "PHP",
+            Page::Node => "Node.js",
             Page::Server => "Server",
             Page::Mail => "Mail",
             Page::Databases => "Databases",
@@ -99,6 +103,29 @@ pub enum Effect {
     /// D-063: make the project the wizard describes, with its steps on the message line; then show
     /// what was made, or the wizard again with the error.
     NewProject(Box<NewView>),
+    /// D-072: install, choose or remove one of Devid's runtimes; `sure` once the user has answered.
+    /// `wizard` is the New project wizard that needs it, and goes on afterwards.
+    Node {
+        change: Change,
+        sure: bool,
+        wizard: Option<Box<NewView>>,
+    },
+    /// Load the Node.js versions that are here, then let the user pick this site's.
+    LoadNodeChoice(String),
+}
+
+/// A row of the Node.js page (D-072): Devid's copy next to the user's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeRow {
+    pub tool: &'static str,
+    pub series: Option<&'static str>,
+    pub label: String,
+    /// Devid's version, if it is installed.
+    pub devids: Option<String>,
+    /// The user's own: "24.22.3 (nvm)", and where it is.
+    pub own: Vec<(String, String)>,
+    /// Whose copy is the default, "Devid's" or "yours"; empty when it is another row's.
+    pub default: &'static str,
 }
 
 /// A field of the New project wizard.
@@ -110,6 +137,8 @@ pub enum NewField {
     Db,
     /// D-065: WordPress only: one site, or a network in subfolders or on subdomains.
     Network,
+    /// D-072: the Node.js templates: an index into `newproject::Pm::ALL`.
+    Manager,
     Create,
 }
 
@@ -127,6 +156,8 @@ pub struct NewView {
     pub db: usize,
     /// An index into `NETWORKS`.
     pub network: usize,
+    /// An index into `Pm::ALL`.
+    pub pm: usize,
     pub field: NewField,
     pub error: Option<String>,
 }
@@ -140,6 +171,7 @@ impl Default for NewView {
             kit: 0,
             db: 0,
             network: 0,
+            pm: 0,
             field: NewField::Template,
             error: None,
         }
@@ -163,6 +195,11 @@ impl NewView {
         (t.dbs.len() > 1 && !skeleton).then(|| t.dbs.get(self.db).copied().unwrap_or(t.dbs[0]))
     }
 
+    /// What installs the packages of a Node.js template.
+    pub fn manager(&self) -> newproject::Pm {
+        newproject::Pm::ALL[self.pm % newproject::Pm::ALL.len()]
+    }
+
     /// The fields this template has, in order.
     pub fn fields(&self) -> Vec<NewField> {
         let mut fields = vec![NewField::Template, NewField::Name];
@@ -175,6 +212,9 @@ impl NewView {
         if self.template().key == "wordpress" {
             fields.push(NewField::Network);
         }
+        if self.template().node.is_some() {
+            fields.push(NewField::Manager);
+        }
         fields.push(NewField::Create);
         fields
     }
@@ -184,11 +224,12 @@ impl NewView {
         match self.field {
             NewField::Template => {
                 self.template = step(self.template, TEMPLATES.len());
-                (self.kit, self.db, self.network) = (0, 0, 0);
+                (self.kit, self.db, self.network, self.pm) = (0, 0, 0, 0);
             }
             NewField::Kit => self.kit = step(self.kit, self.template().kits.len()),
             NewField::Db => self.db = step(self.db, self.template().dbs.len()),
             NewField::Network => self.network = step(self.network, NETWORKS.len()),
+            NewField::Manager => self.pm = step(self.pm, newproject::Pm::ALL.len()),
             NewField::Name | NewField::Create => {}
         }
     }
@@ -207,6 +248,7 @@ impl NewView {
                 .then(|| NETWORKS[self.network % NETWORKS.len()].0)
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
+            pm: (t.node.is_some() && self.manager() != newproject::Pm::Npm).then(|| self.manager().name().to_string()),
         }
     }
 }
@@ -351,7 +393,15 @@ pub enum PickFor {
         site: String,
         command: String,
     },
+    /// D-072: a site's Node.js: option 0 follows its files and the default, then `series` in order.
+    NodeSite {
+        site: String,
+        series: Vec<String>,
+    },
 }
+
+/// `U`'s question, on each page that has it.
+const UPDATE_QUESTION: &str = "Download and install newer versions of what Devid installed (PHP, Node.js, nginx…)?";
 
 /// The idle times the TUI offers for an on-demand command (minutes, label); 0 never stops it.
 const ON_DEMAND_IDLE: [(u32, &str); 6] = [
@@ -412,6 +462,13 @@ pub enum Mode {
         url: String,
         lines: Vec<String>,
     },
+    /// D-072: a change to Devid's runtimes waiting for y/n; no goes back to the wizard, if it is
+    /// the one that needs it.
+    ConfirmNode {
+        question: String,
+        change: Change,
+        wizard: Option<Box<NewView>>,
+    },
     /// An install or remove from the Extensions view waiting for y/n; no goes back to the view.
     ConfirmExt {
         question: String,
@@ -450,6 +507,10 @@ pub struct App {
     pub reopen: Option<String>,
     /// After this action, load this engine's Accounts view again.
     pub reopen_accounts: Option<String>,
+    /// The last `node_list`, for the Node.js page. It starts a shell to see what the user has, so it
+    /// is asked when the page opens and after a change, not with every refresh.
+    pub node: Option<Result<Value, String>>,
+    pub node_stale: bool,
 }
 
 /// `AppSet` changing only the preset or the mode of `site`.
@@ -497,6 +558,42 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// "24.22.3 (nvm)" for an `own` entry of `node_list`.
+fn own_text(o: &Value) -> String {
+    let by = match (s(&o["by"]), o["launcher"] == true) {
+        (by, _) if by.is_empty() => String::new(),
+        (by, true) => format!("({by}'s launcher)"),
+        (by, false) => format!("({by})"),
+    };
+    format!("{} {by}", s(&o["version"])).trim().to_string()
+}
+
+fn node_row(v: &Value, (tool, series, label): (&'static str, Option<&'static str>, String)) -> NodeRow {
+    let list = |key: &str| v[key].as_array().map(Vec::as_slice).unwrap_or_default();
+    // Devid's Yarn is Corepack, which gets the Yarn a project names.
+    let slot = if tool == "yarn" { "corepack" } else { tool };
+    let of_series = |x: &Value| series.is_none() || x["version"].as_str().and_then(|v| v.split('.').next()) == series;
+    let devids = list("installed").iter().find(|i| i["tool"] == slot && of_series(i));
+    let own: Vec<&Value> = list("own").iter().filter(|o| o["tool"] == tool && of_series(o)).collect();
+    let theirs = matches!(v[if tool == "node" { "default" } else { tool }].as_str(), None | Some("" | "own"));
+    let default = match devids {
+        Some(d) if d["default"] == true => "Devid's",
+        _ if theirs && own.iter().any(|o| o["on_path"] == true) => "yours",
+        _ => "",
+    };
+    NodeRow {
+        devids: devids.map(|d| match tool {
+            "yarn" => format!("Corepack {}", s(&d["version"])),
+            _ => s(&d["version"]),
+        }),
+        own: own.into_iter().map(|o| (own_text(o), s(&o["path"]))).collect(),
+        tool,
+        series,
+        label,
+        default,
+    }
+}
+
 impl App {
     pub fn new(no_color: bool) -> Self {
         Self {
@@ -518,6 +615,8 @@ impl App {
             checks: Vec::new(),
             reopen: None,
             reopen_accounts: None,
+            node: None,
+            node_stale: true,
         }
     }
 
@@ -590,6 +689,7 @@ impl App {
         match self.page {
             Page::Sites => self.sites.len(),
             Page::Php => devid_daemon::php::SUPPORTED.len(),
+            Page::Node => self.node_rows().len(),
             Page::Server => self.servers.len(),
             Page::Logs => self.logs.len(),
             Page::Databases => self.databases().len(),
@@ -784,6 +884,96 @@ impl App {
         }
     }
 
+    /// The Node.js page's rows: each series Devid has, then Bun, pnpm and Yarn. None until the list
+    /// is here.
+    pub fn node_rows(&self) -> Vec<NodeRow> {
+        let Some(Ok(v)) = &self.node else { return Vec::new() };
+        let slots = node::SERIES.iter().map(|s| ("node", Some(*s), format!("Node.js {s}")));
+        let tools = [("bun", "Bun"), ("pnpm", "pnpm"), ("yarn", "Yarn")];
+        slots.chain(tools.map(|(tool, label)| (tool, None, label.to_string()))).map(|r| node_row(v, r)).collect()
+    }
+
+    /// Actions for a Node.js row.
+    pub fn node_menu(&self, row: &NodeRow) -> Vec<(char, String)> {
+        let NodeRow { tool, label, devids, default, .. } = row;
+        if devids.is_none() {
+            return vec![('i', format!("Install Devid's {label}"))];
+        }
+        let list = |key: &str| match &self.node {
+            Some(Ok(v)) => v[key].as_array().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut items = Vec::new();
+        if *default != "Devid's" {
+            items.push(('d', format!("Make Devid's {label} the default")));
+        } else if list("own").iter().any(|o| o["tool"] == *tool) {
+            items.push(('o', format!("Make your own {tool} the default")));
+        }
+        // Devid's Node.js needs its Corepack: it goes with the last one.
+        if *tool != "yarn" || !list("installed").iter().any(|i| i["tool"] == "node") {
+            items.push(('x', "Remove…".to_string()));
+        }
+        items
+    }
+
+    fn node_action(&mut self, row: usize, choice: char) -> Action {
+        let Some(NodeRow { tool, series, label, .. }) = self.node_rows().into_iter().nth(row) else {
+            return Action::None;
+        };
+        let (tool, series) = (tool.to_string(), series.map(str::to_string));
+        let change = match choice {
+            'i' => Change::Install { tool, series },
+            'd' => Change::Use { tool, to: series.unwrap_or_else(|| "devid".into()) },
+            'o' => Change::Use { tool, to: "own".into() },
+            'x' => {
+                let sites: Vec<String> = match &self.node {
+                    Some(Ok(v)) => v["choices"].as_array().into_iter().flatten().cloned().collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                }
+                .iter()
+                .filter(|c| series.is_some() && c["set"].as_str() == series.as_deref())
+                .map(|c| s(&c["site"]))
+                .collect();
+                let set = match sites.is_empty() {
+                    true => String::new(),
+                    false => format!(" It is set for {}.", sites.join(", ")),
+                };
+                let stays = if series.is_some() { " Packages of its `npm install -g` stay." } else { "" };
+                self.mode = Mode::ConfirmNode {
+                    question: format!("Remove Devid's {label}?{set}{stays}"),
+                    change: Change::Remove { tool, series },
+                    wizard: None,
+                };
+                return Action::None;
+            }
+            _ => return Action::None,
+        };
+        Action::Do(Effect::Node { change, sure: false, wizard: None })
+    }
+
+    /// Let the user pick the Node.js of `site`, from a `node_list` reply.
+    pub fn open_node_choice(&mut self, site: &str, v: &Value) {
+        let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let mut found: std::collections::BTreeMap<u32, String> = Default::default();
+        let major = |version: &Value| version.as_str()?.split('.').next()?.parse::<u32>().ok();
+        for i in list("installed").iter().filter(|i| i["tool"] == "node") {
+            if let Some(m) = major(&i["version"]) {
+                found.insert(m, format!("Node.js {m}  ·  Devid's {}", s(&i["version"])));
+            }
+        }
+        for o in list("own").iter().filter(|o| o["tool"] == "node") {
+            if let Some(m) = major(&o["version"]) {
+                found.entry(m).or_insert_with(|| format!("Node.js {m}  ·  yours, {}", own_text(o)));
+            }
+        }
+        let set = list("choices").iter().find(|c| c["site"] == site).and_then(|c| c["set"].as_str().map(String::from));
+        let series: Vec<String> = found.keys().map(u32::to_string).collect();
+        let index = set.as_ref().and_then(|set| series.iter().position(|s| s == set)).map_or(0, |i| i + 1);
+        let labels = std::iter::once("Its own files, else the default".to_string()).chain(found.into_values());
+        let options = labels.enumerate().map(|(i, l)| format!("{l}{}", if i == index { "  ✓" } else { "" })).collect();
+        self.mode = Mode::Pick { purpose: PickFor::NodeSite { site: site.to_string(), series }, options, index };
+    }
+
     /// Installed PHP versions from the last status.
     pub fn php_versions(&self) -> Vec<String> {
         self.status
@@ -924,6 +1114,10 @@ impl App {
             };
             items.push(('z', format!("On demand… ({now})")));
         }
+        // D-072: only a site with commands runs on Node.js here.
+        if !cmds.is_empty() {
+            items.push(('v', "Node.js version…".to_string()));
+        }
         items.push(('n', "Add a command…".to_string()));
         match site["share"]["url"].as_str() {
             Some(url) => items.push(('h', format!("Stop sharing {url}"))),
@@ -942,6 +1136,7 @@ impl App {
         if self.page != page {
             self.page = page;
             self.row = 0;
+            self.node_stale |= page == Page::Node;
         }
     }
 
@@ -1019,6 +1214,19 @@ impl App {
                     Action::None
                 }
             },
+            Mode::ConfirmNode { question, change, wizard } => match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => Action::Do(Effect::Node { change, sure: true, wizard }),
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    if let Some(view) = wizard {
+                        self.mode = Mode::NewProject(*view);
+                    }
+                    Action::None
+                }
+                _ => {
+                    self.mode = Mode::ConfirmNode { question, change, wizard };
+                    Action::None
+                }
+            },
             Mode::ConfirmExt { question, version, change, back } => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
                     self.reopen = Some(version.clone());
@@ -1056,11 +1264,14 @@ impl App {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Action::Quit,
             KeyCode::Char('?') => self.show_help = true,
-            KeyCode::Char('r') => return Action::Refresh,
+            KeyCode::Char('r') => {
+                self.node_stale = true;
+                return Action::Refresh;
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = if self.focus == Focus::Sidebar { Focus::Page } else { Focus::Sidebar };
             }
-            KeyCode::Char(c @ '1'..='7') => self.select_page(Page::ALL[c as usize - '1' as usize]),
+            KeyCode::Char(c @ '1'..='8') => self.select_page(Page::ALL[c as usize - '1' as usize]),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if self.focus == Focus::Sidebar => {
@@ -1079,7 +1290,17 @@ impl App {
                 let items = Self::php_menu(self.php_entry(version), version);
                 self.mode = Mode::Menu { row: self.row, items, index: 0 };
             }
-            KeyCode::Char('u') if self.page == Page::Php => return Action::Do(Effect::Update { check: true }),
+            KeyCode::Enter if self.page == Page::Node && self.focus == Focus::Page => {
+                if let Some(row) = self.node_rows().get(self.row) {
+                    let items = self.node_menu(row);
+                    if !items.is_empty() {
+                        self.mode = Mode::Menu { row: self.row, items, index: 0 };
+                    }
+                }
+            }
+            KeyCode::Char('u') if matches!(self.page, Page::Php | Page::Node) => {
+                return Action::Do(Effect::Update { check: true });
+            }
             KeyCode::Enter if self.page == Page::Databases && self.focus == Focus::Page => {
                 if let Some(d) = self.databases().get(self.row) {
                     let items = Self::db_menu(d);
@@ -1134,7 +1355,7 @@ impl App {
             KeyCode::Char('u') if self.page == Page::Settings => return Action::Do(Effect::CheckUpdates),
             KeyCode::Char('U') if self.page == Page::Settings => {
                 self.mode = Mode::Confirm {
-                    question: "Download and install newer PHP/nginx/Caddy from Devid's release?".into(),
+                    question: UPDATE_QUESTION.into(),
                     request: Box::new(Request::Update { check: false }),
                     done: "updated".into(),
                 };
@@ -1170,9 +1391,9 @@ impl App {
                     };
                 }
             }
-            KeyCode::Char('U') if self.page == Page::Php => {
+            KeyCode::Char('U') if matches!(self.page, Page::Php | Page::Node) => {
                 self.mode = Mode::Confirm {
-                    question: "Download and install newer PHP/nginx/Caddy from Devid's release?".into(),
+                    question: UPDATE_QUESTION.into(),
                     request: Box::new(Request::Update { check: false }),
                     done: "updated".into(),
                 };
@@ -1224,6 +1445,9 @@ impl App {
         };
         if self.page == Page::Php {
             return self.php_action(row, choice);
+        }
+        if self.page == Page::Node {
+            return self.node_action(row, choice);
         }
         if self.page == Page::Server {
             return self.server_action(row, choice);
@@ -1314,6 +1538,7 @@ impl App {
                 self.mode = Mode::Pick { purpose: PickFor::OnDemand { site: name, names, idle }, options, index };
                 Action::None
             }
+            'v' => Action::Do(Effect::LoadNodeChoice(name)),
             'h' if site["share"].is_object() && site["share"]["state"] != "exited" => Action::Do(Effect::Daemon {
                 request: Request::ShareStop { site: Some(name.clone()), cwd: String::new() },
                 done: format!("stopped sharing {name}"),
@@ -1639,6 +1864,20 @@ impl App {
                         },
                         done: format!("{site} now uses PHP {choice}"),
                     },
+                    PickFor::NodeSite { site, series } => {
+                        let series = index.checked_sub(1).and_then(|i| series.get(i)).cloned();
+                        let done = match &series {
+                            Some(v) => {
+                                format!("{site} runs on Node.js {v}; commands that run keep theirs until they restart")
+                            }
+                            None => format!("{site} goes by its own files and the default Node.js"),
+                        };
+                        self.node_stale = true;
+                        Effect::Daemon {
+                            request: Request::NodeSite { series, site: Some(site), cwd: String::new() },
+                            done,
+                        }
+                    }
                     PickFor::Unpark => Effect::Daemon {
                         request: Request::Unpark { path: choice.clone() },
                         done: format!("unparked {choice}"),
@@ -1805,7 +2044,7 @@ mod tests {
         assert_eq!(app.page, Page::Sites);
         app.handle_key(key(KeyCode::Down));
         app.handle_key(ch('j'));
-        assert_eq!(app.page, Page::Server, "sidebar moves between pages");
+        assert_eq!(app.page, Page::Node, "sidebar moves between pages");
         app.handle_key(ch('1'));
         assert_eq!(app.page, Page::Sites, "number keys jump to a page");
         app.handle_key(key(KeyCode::Up));
@@ -1856,7 +2095,7 @@ mod tests {
         blog["commands"] = json!([{"name": "dev", "state": "running"}, {"name": "queue", "state": "stopped"}]);
         blog["suggestions"] = json!([{"name": "schedule", "run": "php artisan schedule:work"}]);
         let keys: String = App::site_menu(&app.sites[0]).iter().map(|(k, _)| *k).collect();
-        assert_eq!(keys, "otciympgasxnhr");
+        assert_eq!(keys, "otciympgasxvnhr");
         let menu = |app: &mut App, letter: char| {
             app.handle_key(key(KeyCode::Enter));
             app.handle_key(ch(letter))
@@ -2335,8 +2574,68 @@ mod tests {
         app.handle_key(ch('X'));
         assert_eq!(daemon_json(app.handle_key(ch('y'))), json!({"cmd": "mail_clear"}));
         assert_eq!(daemon_json(app.handle_key(ch('m')))["enabled"], false, "m turns a running Mail off");
-        app.handle_key(ch('7'));
-        assert_eq!(app.page, Page::Settings, "Databases is page 5, so Settings is 7");
+        app.handle_key(ch('8'));
+        assert_eq!(app.page, Page::Settings, "Node.js is page 3 and Databases 6, so Settings is 8");
+    }
+
+    /// D-072: installing, choosing and removing Devid's runtimes, and one site's Node.js.
+    #[test]
+    fn node_page() {
+        let mut app = App::new(false);
+        app.node_stale = false;
+        app.handle_key(ch('3'));
+        assert!(app.page == Page::Node && app.node_stale, "opening the page asks for the list");
+        app.focus = Focus::Page;
+        assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None), "nothing to do before the list is here");
+        assert_eq!(app.mode, Mode::Normal);
+        let node = json!({
+            "installed": [{"tool": "node", "version": "24.24.0"}, {"tool": "node", "version": "26.15.1", "default": true}],
+            "default": "26", "own": [{"tool": "node", "version": "22.12.0", "by": "nvm", "on_path": true}],
+            "choices": [{"site": "blog", "set": "24"}],
+        });
+        app.node = Some(Ok(node.clone()));
+        let mut menu = |row: usize, letter: char| {
+            app.row = row;
+            app.handle_key(key(KeyCode::Enter));
+            match app.handle_key(ch(letter)) {
+                Action::Do(Effect::Node { change, sure: false, wizard: None }) => Ok(change),
+                _ => Err(Box::new(std::mem::replace(&mut app.mode, Mode::Normal))),
+            }
+        };
+        let node_24 = || ("node".to_string(), Some("24".to_string()));
+        let (tool, series) = ("node".to_string(), Some("22".to_string()));
+        assert_eq!(menu(0, 'i'), Ok(Change::Install { tool, series }));
+        assert_eq!(menu(1, 'd'), Ok(Change::Use { tool: node_24().0, to: "24".into() }));
+        assert_eq!(menu(2, 'o'), Ok(Change::Use { tool: node_24().0, to: "own".into() }));
+        assert_eq!(menu(4, 'i'), Ok(Change::Install { tool: "pnpm".into(), series: None }));
+        let Err(asks) = menu(1, 'x') else { panic!("a removal asks first") };
+        assert!(matches!(&*asks, Mode::ConfirmNode { question, .. } if question.contains("set for blog")), "{asks:?}");
+        app.mode = *asks;
+        let (tool, series) = node_24();
+        let removed = Change::Remove { tool, series };
+        let answer = app.handle_key(ch('y'));
+        assert!(matches!(&answer, Action::Do(Effect::Node { change, sure: true, .. }) if *change == removed));
+
+        // The New project wizard comes back after a no.
+        let view = NewView { name: "fast".into(), ..Default::default() };
+        app.mode = Mode::ConfirmNode {
+            question: "?".into(),
+            change: Change::Install { tool: "pnpm".into(), series: None },
+            wizard: Some(Box::new(view.clone())),
+        };
+        assert!(matches!(app.handle_key(ch('n')), Action::None));
+        assert_eq!(app.mode, Mode::NewProject(view));
+
+        app.open_node_choice("blog", &node);
+        assert!(matches!(&app.mode, Mode::Pick { index: 2, options, .. } if options[2].contains("Devid's 24.24.0  ✓")));
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(daemon_json(app.handle_key(key(KeyCode::Enter)))["series"], "22", "the user's own counts too");
+        app.open_node_choice("blog", &node);
+        app.handle_key(key(KeyCode::Up));
+        app.handle_key(key(KeyCode::Up));
+        let request = daemon_json(app.handle_key(key(KeyCode::Enter)));
+        assert_eq!((&request["cmd"], &request["site"]), (&json!("node_site"), &json!("blog")));
+        assert!(request["series"].is_null(), "its files decide again: {request}");
     }
 
     fn with_databases() -> App {
@@ -2517,6 +2816,7 @@ mod tests {
                 db: Some("mysql".into()),
                 kit: Some("react".into()),
                 multisite: None,
+                pm: None,
             }
         );
         // Symfony's skeleton has no database field; Node.js templates have neither.
@@ -2535,6 +2835,7 @@ mod tests {
                 db: None,
                 kit: Some("skeleton".into()),
                 multisite: None,
+                pm: None,
             }
         );
         // D-065: WordPress offers a network; the request carries it unless it is one site.
@@ -2553,8 +2854,15 @@ mod tests {
         v.field = NewField::Template;
         v.cycle(1);
         assert_eq!(v.network, 0, "another template starts as one site again");
-        let v = NewView { template: TEMPLATES.iter().position(|t| t.key == "next").unwrap(), ..Default::default() };
-        assert_eq!(v.fields(), [NewField::Template, NewField::Name, NewField::Create]);
+        // D-072: a Node.js template offers its package manager; npm, the default, is left out.
+        let mut v = NewView { template: TEMPLATES.iter().position(|t| t.key == "next").unwrap(), ..Default::default() };
+        assert_eq!(v.fields(), [NewField::Template, NewField::Name, NewField::Manager, NewField::Create]);
+        let Request::NewProject { pm, .. } = v.request() else { panic!() };
+        assert_eq!(pm, None);
+        v.field = NewField::Manager;
+        v.cycle(1);
+        let Request::NewProject { pm, .. } = v.request() else { panic!() };
+        assert_eq!(pm.as_deref(), Some("pnpm"));
         // ← on the template wraps around the list; esc closes.
         let mut app = with_sites();
         app.handle_key(ch('n'));

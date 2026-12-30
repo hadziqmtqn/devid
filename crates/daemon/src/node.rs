@@ -52,19 +52,21 @@ pub enum Tool {
     Node(String),
     Bun,
     Pnpm,
-    /// Yarn's source: it fetches the Yarn a project names. It comes with the first Node.js.
+    /// Devid's Yarn: it fetches the one a project names. It comes with the first Node.js, or alone
+    /// for the user's own.
     Corepack,
 }
 
 impl Tool {
-    /// "node" with a series of `SERIES`, "bun" or "pnpm".
+    /// "node" with a series of `SERIES`, "bun", "pnpm" or "yarn".
     pub fn parse(tool: &str, series: &str) -> Result<Tool, String> {
         match tool {
             "node" if SERIES.contains(&series) => Ok(Tool::Node(series.into())),
             "node" => Err(format!("Devid has no Node.js {series:?}; it has {}", SERIES.join(", "))),
             "bun" => Ok(Tool::Bun),
             "pnpm" => Ok(Tool::Pnpm),
-            _ => Err(format!("unknown program {tool:?}; Devid installs node, bun and pnpm")),
+            "yarn" => Ok(Tool::Corepack),
+            _ => Err(format!("unknown program {tool:?}; Devid installs node, bun, pnpm and yarn")),
         }
     }
 
@@ -74,6 +76,14 @@ impl Tool {
             Tool::Bun => "Bun".into(),
             Tool::Pnpm => "pnpm".into(),
             Tool::Corepack => "Corepack".into(),
+        }
+    }
+
+    /// The command people know it by, which is also its name in the settings and `devid <name>`.
+    pub fn command(&self) -> &'static str {
+        match self {
+            Tool::Corepack => "yarn",
+            _ => self.slot().0,
         }
     }
 
@@ -136,7 +146,7 @@ pub fn installed(paths: &Paths) -> Vec<(String, Version)> {
 
 /// Whether Devid installed any of them, and so whether an update looks for newer ones.
 pub fn any_installed(paths: &Paths) -> bool {
-    !installed(paths).is_empty() || Tool::Bun.installed(paths) || Tool::Pnpm.installed(paths)
+    !installed(paths).is_empty() || [Tool::Bun, Tool::Pnpm, Tool::Corepack].iter().any(|t| t.installed(paths))
 }
 
 /// The folder of a series' `node`, `npm`, `npx`, `corepack` and `yarn`, as PATH takes it.
@@ -303,13 +313,22 @@ pub fn commands(paths: &Paths, node: &config::Node) -> BTreeSet<String> {
     if node.pnpm == DEVIDS && Tool::Pnpm.installed(paths) {
         names.insert("pnpm".into());
     }
+    if yarn_is_devids(paths, node) {
+        names.insert("yarn".into());
+    }
     if mine.iter().any(|(s, _)| *s == node.default) {
-        names.extend(NODE_COMMANDS.map(String::from));
+        names.extend(NODE_COMMANDS.iter().filter(|n| **n != "yarn").map(|n| n.to_string()));
         let taken = |n: &str| n == "devid" || install::SHIMS.contains(&n) || crate::db::client_engine(n).is_some();
         let global: Vec<String> = mine.iter().flat_map(|(s, _)| global_names(paths, s)).collect();
         names.extend(global.into_iter().filter(|n| !taken(n)));
     }
     names
+}
+
+/// Whether `yarn` in a terminal is Devid's: chosen, or with Devid's Node.js as the default.
+fn yarn_is_devids(paths: &Paths, node: &config::Node) -> bool {
+    let with_node = || node.yarn != OWN && Tool::Node(node.default.clone()).installed(paths);
+    Tool::Corepack.installed(paths) && (node.yarn == DEVIDS || with_node())
 }
 
 /// The commands of a series' `npm install -g` packages. On Windows npm writes each one three times:
@@ -569,7 +588,7 @@ impl Look {
         found
     }
 
-    /// What `name` ("node", "bun" or "pnpm") is in a terminal with this PATH. `linked`: whether
+    /// What `name` ("node", "bun", "pnpm" or "yarn") is in a terminal with this PATH. `linked`: whether
     /// Devid's commands include it.
     pub fn runs(&self, name: &'static str, linked: bool) -> Terminal {
         let bin = self.devid.join("bin");
@@ -611,7 +630,7 @@ fn real(file: &Path) -> PathBuf {
 }
 
 /// The file a shell runs for `name` in the folder `dir`.
-fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if WINDOWS { &[".exe", ".cmd"] } else { &[""] };
     endings.iter().map(|e| dir.join(format!("{name}{e}"))).find(|f| f.is_file())
 }
@@ -907,6 +926,8 @@ pub struct Choice {
     pub asked: Option<Asked>,
     /// Why the folder does not get what it asks for, and what to do.
     pub problem: Option<String>,
+    /// With a problem: the series of Devid's that would solve it, if one would.
+    pub offer: Option<&'static str>,
 }
 
 /// The series of Devid's to offer where `major` is asked for: the nearest one that is not older,
@@ -923,13 +944,15 @@ pub fn nearest(major: u32) -> &'static str {
 ///
 /// With `own` as the default, the user's copies come before Devid's in 2 and 3; with a series of
 /// Devid's, only an exact version that Devid does not have comes from the user's. Without any
-/// Node.js of Devid's nothing changes from before Phase 21: nvm's, by `.nvmrc` or its default.
+/// Node.js of Devid's it is nvm's, by `.nvmrc` or its default, as before Phase 21; the default also
+/// where nvm lacks what `.nvmrc` asks for, since the login shell's PATH often has no `node` at all.
 pub fn choose(paths: &Paths, node: &config::Node, site: Option<&str>, dir: &Path, look: &Look) -> Choice {
     let mine = installed(paths);
     let set = site.and_then(|s| node.sites.get(s).cloned());
     let devids = |m: &(String, Version)| Picked::devids(paths, m);
     if mine.is_empty() && set.is_none() {
-        let bin = if WINDOWS { None } else { nvm_bin(&look.nvm_dir(), dir) };
+        let nvm = look.nvm_dir();
+        let bin = if WINDOWS { None } else { nvm_bin(&nvm, dir).or_else(|| nvm_default(&nvm)) };
         let node = bin.and_then(|bin| Some(Picked { version: version_in(&bin)?, bin, series: None, by: "nvm" }));
         return Choice { node, ..Choice::default() };
     }
@@ -943,6 +966,7 @@ pub fn choose(paths: &Paths, node: &config::Node, site: Option<&str>, dir: &Path
             return choice;
         }
         let get = if SERIES.contains(&series.as_str()) { series } else { nearest(major) };
+        choice.offer = SERIES.into_iter().find(|s| s == series);
         choice.problem = Some(format!(
             "it is set to Node.js {series}, which is not here any more; `devid node install {get}` gets {}",
             if get == series { "it".to_string() } else { format!("the nearest one, {get}") }
@@ -957,7 +981,8 @@ pub fn choose(paths: &Paths, node: &config::Node, site: Option<&str>, dir: &Path
         if choice.node.is_some() {
             return choice;
         }
-        choice.problem = Some(unmet(asked));
+        let (problem, offer) = unmet(asked);
+        (choice.problem, choice.offer) = (Some(problem), offer);
     }
     choice.node = default.map(devids).or_else(|| look.manager_default(&own).map(|o| Picked::users(&o)));
     if choice.node.is_none() && look.node_on_path().is_none() {
@@ -998,8 +1023,9 @@ pub fn fitting(paths: &Paths, node: &config::Node, look: &Look, want: &Want) -> 
     }
 }
 
-/// What `devid doctor` and a command's log say of a version nobody has.
-fn unmet(asked: &Asked) -> String {
+/// What `devid doctor` and a command's log say of a version nobody has, and the series of Devid's that
+/// is one.
+fn unmet(asked: &Asked) -> (String, Option<&'static str>) {
     let major = match &asked.want {
         Want::Version(parts) => parts.first().copied().unwrap_or(0),
         Want::Range(range) => SERIES
@@ -1009,12 +1035,14 @@ fn unmet(asked: &Asked) -> String {
             .unwrap_or_else(|| range.split(|c: char| !c.is_ascii_digit()).find_map(|p| p.parse().ok()).unwrap_or(0)),
     };
     let series = nearest(major);
-    let offer = match series.parse() == Ok(major) {
+    let meets = series.parse() == Ok(major);
+    let offer = match meets {
         true => format!("`devid node install {series}` gets it"),
         false => format!("the nearest Devid has is {series} (`devid node install {series}`)"),
     };
     let file = if asked.file == "package.json" { "package.json's engines" } else { asked.file };
-    format!("{file} asks for Node.js {}, which is not here; {offer}", asked.text)
+    let problem = format!("{file} asks for Node.js {}, which is not here; {offer}", asked.text);
+    (problem, meets.then_some(series))
 }
 
 /// The variables Node.js, Bun and what they run get, unless the user set them (D-072): the Devid
@@ -1112,7 +1140,8 @@ pub fn run(
         }
         "corepack" | "yarn" => {
             // The user's Node.js may have its own.
-            let own = bin.as_ref().filter(|_| picked.is_some_and(|p| p.series.is_none()));
+            let devids = name == "yarn" && config.yarn == DEVIDS;
+            let own = bin.as_ref().filter(|_| !devids && picked.is_some_and(|p| p.series.is_none()));
             if let Some(file) = own.and_then(|b| program_in(b, name)) {
                 return Ok(program(&file, bin));
             }
@@ -1173,7 +1202,8 @@ pub fn default_of<'a>(node: &'a config::Node, tool: &Tool) -> &'a str {
     match tool {
         Tool::Bun => &node.bun,
         Tool::Pnpm => &node.pnpm,
-        _ => &node.default,
+        Tool::Corepack => &node.yarn,
+        Tool::Node(_) => &node.default,
     }
 }
 
@@ -1181,13 +1211,14 @@ pub fn set_default(node: &mut config::Node, tool: &Tool, value: &str) {
     match tool {
         Tool::Bun => node.bun = value.into(),
         Tool::Pnpm => node.pnpm = value.into(),
-        _ => node.default = value.into(),
+        Tool::Corepack => node.yarn = value.into(),
+        Tool::Node(_) => node.default = value.into(),
     }
 }
 
 /// The default a first install sets: the user's own copy where there is one, else Devid's.
 pub fn first_default(tool: &Tool, found: &[Found]) -> String {
-    let name = tool.slot().0;
+    let name = tool.command();
     match (found.iter().any(|f| f.tool == name), tool) {
         (true, _) => OWN.into(),
         (false, Tool::Node(series)) => series.clone(),
@@ -1208,20 +1239,21 @@ pub fn installed_json(paths: &Paths, node: &config::Node) -> Value {
             let (name, series) = t.slot();
             let default = match series {
                 Some(s) => node.default == s,
-                None => t != Tool::Corepack && is_devids(node, &t),
+                None => is_default(paths, node, &t),
             };
             json!({"tool": name, "series": series, "label": t.label(), "version": t.version(paths),
                    "default": default, "dir": t.dir(paths).display().to_string()})
         })
         .collect();
-    json!({"installed": list, "default": node.default, "bun": node.bun, "pnpm": node.pnpm, "sites": node.sites})
+    json!({"installed": list, "default": node.default, "bun": node.bun, "pnpm": node.pnpm, "yarn": node.yarn,
+           "sites": node.sites})
 }
 
 pub fn choice_json(choice: &Choice) -> Value {
     let node = choice.node.as_ref();
     json!({
         "version": node.map(|n| show(n.version)), "by": node.map(|n| n.by), "series": node.map(|n| n.series.clone()),
-        "set": choice.set, "problem": choice.problem,
+        "set": choice.set, "problem": choice.problem, "offer": choice.offer,
         "asked": choice.asked.as_ref().map(|a| json!({"file": a.file, "text": a.text})),
     })
 }
@@ -1229,15 +1261,19 @@ pub fn choice_json(choice: &Choice) -> Value {
 /// What a new terminal runs for a tool with these settings: `{"runs": "devid" | "own" | "nothing",
 /// "text", "on_path"}`. `on_path` is false when Devid's commands are not on PATH at all.
 pub fn terminal_json(look: &Look, node: &config::Node, tool: &Tool, paths: &Paths) -> Value {
-    let name = tool.slot().0;
-    let (runs, text, path) = match look.runs(name, is_devids(node, tool) && default_installed(paths, node, tool)) {
+    let (runs, text, path) = match look.runs(tool.command(), is_default(paths, node, tool)) {
         Terminal::Devid => {
             let version = match tool {
                 Tool::Node(_) => Tool::Node(node.default.clone()).version(paths),
                 _ => tool.version(paths),
             };
-            let label = if name == "node" { "Node.js".to_string() } else { tool.label() };
-            ("devid", format!("Devid's {label} {}", version.unwrap_or_default()), None)
+            let version = version.unwrap_or_default();
+            let text = match tool {
+                Tool::Node(_) => format!("Devid's Node.js {version}"),
+                Tool::Corepack => format!("Devid's Yarn (Corepack {version})"),
+                _ => format!("Devid's {} {version}", tool.label()),
+            };
+            ("devid", text, None)
         }
         Terminal::Own(found) => ("own", found.text(), Some(found.path.display().to_string())),
         Terminal::Nothing => ("nothing", String::new(), None),
@@ -1245,10 +1281,12 @@ pub fn terminal_json(look: &Look, node: &config::Node, tool: &Tool, paths: &Path
     json!({"runs": runs, "text": text, "path": path, "on_path": look.has_devid(), "note": look.note})
 }
 
-fn default_installed(paths: &Paths, node: &config::Node, tool: &Tool) -> bool {
+/// Whether Devid's commands include the tool's: its copy is the default, and here.
+fn is_default(paths: &Paths, node: &config::Node, tool: &Tool) -> bool {
     match tool {
         Tool::Node(_) => Tool::Node(node.default.clone()).installed(paths),
-        _ => tool.installed(paths),
+        Tool::Corepack => yarn_is_devids(paths, node),
+        _ => is_devids(node, tool) && tool.installed(paths),
     }
 }
 
@@ -1264,10 +1302,24 @@ pub fn report(paths: &Paths, config: &config::Config, look: &Look) -> Value {
         "node": terminal_json(look, &config.node, &Tool::Node(DEFAULT_SERIES.into()), paths),
         "bun": terminal_json(look, &config.node, &Tool::Bun, paths),
         "pnpm": terminal_json(look, &config.node, &Tool::Pnpm, paths),
+        "yarn": terminal_json(look, &config.node, &Tool::Corepack, paths),
     });
+    // What a site gets that has no setting and asks for nothing.
+    report["usual"] = choice_json(&choose(paths, &config.node, None, Path::new("/"), look));
     let sites = crate::sites::resolve(config);
+    let (mine, theirs) = (installed(paths), look.versions());
     let chosen = sites.iter().filter_map(|s| {
-        let choice = choose(paths, &config.node, Some(&s.name), &s.path, look);
+        let mut choice = choose(paths, &config.node, Some(&s.name), &s.path, look);
+        // `choose` leaves this out where the files decide nothing: the site is set to one, or there is
+        // none of Devid's and nvm's is taken as it always was.
+        choice.asked = choice.asked.or_else(|| asked(&s.path, &look.nvm_dir()));
+        if let (None, true, Some(asked)) = (&choice.set, mine.is_empty(), &choice.asked) {
+            let here = choice.node.as_ref().map(|n| n.version).into_iter().chain(theirs.iter().map(|o| o.version));
+            if !here.into_iter().any(|v| asked.want.fits(v)) {
+                let (problem, offer) = unmet(asked);
+                (choice.problem, choice.offer) = (Some(problem), offer);
+            }
+        }
         (choice.set.is_some() || choice.asked.is_some()).then(|| {
             let mut v = choice_json(&choice);
             v["site"] = s.name.clone().into();
@@ -1417,6 +1469,21 @@ mod tests {
         f.put(f.root.join("sites/.nvmrc"), "22");
         f.put(f.site.join("package.json"), &engines(">=24"));
         assert_eq!(asked(&f.site, &nvm).unwrap().want, Want::Version(vec![22]));
+    }
+
+    #[cfg_attr(windows, ignore = "nvm is Unix-only")]
+    #[test]
+    fn without_devids_node_a_site_gets_nvms() {
+        let f = Files::new("nvm-alone");
+        f.nvm("22.24.0");
+        f.nvm("24.24.0");
+        f.put(f.home.join(".nvm/alias/default"), "24");
+        let look = f.look(&[]);
+        assert_eq!(got(&f.choose(&default(""), &look)), ("24.24.0".into(), "nvm"));
+        let rc = f.put(f.site.join(".nvmrc"), "22");
+        assert_eq!(got(&f.choose(&default(""), &look)), ("22.24.0".into(), "nvm"));
+        fs::write(&rc, "20").unwrap();
+        assert_eq!(got(&f.choose(&default(""), &look)), ("24.24.0".into(), "nvm"), "20 is not here: the default");
     }
 
     #[test]
@@ -1579,7 +1646,13 @@ mod tests {
         }
         assert_eq!(names(&default(OWN)), ["node24"]);
         let node = config::Node { pnpm: DEVIDS.into(), ..default("24") };
-        assert_eq!(names(&node), ["corepack", "node", "node24", "npm", "npx", "pnpm", "tsc", "yarn"]);
+        assert_eq!(names(&node), ["corepack", "node", "node24", "npm", "npx", "pnpm", "tsc"]);
+        // Yarn goes with Devid's Node.js, or on its own beside the user's.
+        f.put(Tool::Corepack.program(&f.paths), "");
+        assert!(names(&node).contains(&"yarn".to_string()));
+        assert!(!names(&config::Node { yarn: OWN.into(), ..node }).contains(&"yarn".to_string()));
+        assert_eq!(names(&default(OWN)), ["node24"]);
+        assert_eq!(names(&config::Node { yarn: DEVIDS.into(), ..default(OWN) }), ["node24", "yarn"]);
     }
 
     /// A program that still runs after an update set it aside keeps the whole runtime: half of one

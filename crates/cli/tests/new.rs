@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 /// PHP that acts as composer.phar (`create-project` makes a folder that looks like the package's)
@@ -186,11 +186,16 @@ fn new_projects_from_the_php_templates() {
 /// Node, npm and npx in `<DEVID_HOME>/bin`, which comes first on the PATH Devid gives tools: the
 /// create tools make a package.json like the framework's, `npm install` a node_modules folder,
 /// and `npm view` answers with Vite's `engines.node`, or what `<DEVID_HOME>/vite-engines` says.
+/// pnpm refuses to install until the packages' build scripts are approved, as version 12 does.
 #[cfg(unix)]
 const FAKE_NODE: &str = "#!/bin/sh\necho v24.22.3\n";
 #[cfg(unix)]
 const FAKE_NPM: &str = r#"#!/bin/sh
 echo "$(basename "$0") $*" >> "$DEVID_HOME/calls"
+case "$(basename "$0") $1" in
+  "pnpm install") [ -f approved ] || { echo "[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: esbuild"; exit 1; } ;;
+  "pnpm approve-builds") touch approved ;;
+esac
 case "$1" in
   view) cat "$DEVID_HOME/vite-engines" 2>/dev/null || echo '^20.19.0 || >=22.12.0' ;;
   install) mkdir -p node_modules ;;
@@ -203,19 +208,19 @@ exit 0
 #[cfg(unix)]
 fn fake_node_tools(bin: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    for (name, body) in [("node", FAKE_NODE), ("npm", FAKE_NPM), ("npx", FAKE_NPM)] {
+    for (name, body) in [("node", FAKE_NODE), ("npm", FAKE_NPM), ("npx", FAKE_NPM), ("pnpm", FAKE_NPM)] {
         fs::write(bin.join(name), body).unwrap();
         fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
-/// On Windows (D-066) npm and npx are batch files, `npm.cmd` and `npx.cmd`; these start a stand-in
+/// On Windows (D-066) npm, npx and pnpm are batch files, such as `npm.cmd`; these start a stand-in
 /// with their own name first, which then acts as the Unix fake does.
 #[cfg(windows)]
 fn fake_node_tools(bin: &Path) {
     stand_in(&bin.join("node.exe"), "node", &[]);
     stand_in(&bin.join("npm-tool.exe"), "npm", &[]);
-    for name in ["npm", "npx"] {
+    for name in ["npm", "npx", "pnpm"] {
         fs::write(bin.join(format!("{name}.cmd")), format!("@\"%~dp0npm-tool.exe\" {name} %*\r\n")).unwrap();
     }
 }
@@ -232,7 +237,10 @@ fn new_node_projects_are_proxied_and_start_on_demand() {
     let daemon = start_daemon_env(&home, &[("SHELL", "/bin/sh")]);
     ok(&home, &["park", &s(&sites)]);
     // The app's sheet shows which Node it will use (N4).
-    assert_eq!(request_json(&home, r#"{"cmd":"new_templates"}"#)["node"], "24.22.3");
+    let here = request_json(&home, r#"{"cmd":"new_templates"}"#);
+    assert_eq!((&here["node"]["version"], &here["kits_node"]), (&json!("24.22.3"), &here["node"]));
+    let pms = here["pms"].as_array().unwrap();
+    assert!(pms.contains(&"npm".into()) && pms.contains(&"pnpm".into()), "{here}");
 
     // Vite's React: created without installing or starting, then npm install; a proxy site whose
     // first visit starts `dev` on its own port. It is the first site on demand, so the daemon
@@ -275,6 +283,22 @@ fn new_node_projects_are_proxied_and_start_on_demand() {
     assert!(fs::read_to_string(sites.join("api/server.js")).unwrap().contains("process.env.PORT"));
     assert!(fs::read_to_string(sites.join("api/package.json")).unwrap().contains("node --watch server.js"));
     assert!(fs::read_to_string(home.join("calls")).unwrap().contains("npm install express"));
+
+    // D-072: pnpm installs and runs what npm's create tool made. It leaves the packages' build
+    // scripts out until they are approved, and hands a `--` on to the script, so it gets none.
+    assert!(fails(&home, &["new", "static", "plain", "--pm", "pnpm"]).contains("Node.js templates"));
+    let out = ok(&home, &["new", "vue", "fast", "--pm", "pnpm"]);
+    assert!(out.contains("approved in pnpm-workspace.yaml"), "{out}");
+    let progress = request_json(&home, r#"{"cmd":"new_project_progress"}"#)["progress"].clone();
+    assert_eq!(progress["steps"][0]["label"], "Checking Node.js and pnpm", "{progress}");
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("npm create vite@latest fast -- --template vue-ts"), "{calls}");
+    assert!(calls.contains("pnpm install\npnpm approve-builds --all\npnpm install"), "{calls}");
+    let full = request_json(&home, r#"{"cmd":"sites"}"#);
+    let commands = site(&full["sites"], "fast")["commands"].to_string();
+    assert!(commands.contains(&format!("pnpm run dev --port {port} --strictPort")), "{commands}");
+    ok(&home, &["new", "express", "lean", "--pm", "pnpm"]);
+    assert!(fs::read_to_string(home.join("calls")).unwrap().contains("pnpm add express"));
 
     // A Node.js that the framework's engines leave out stops the job before anything is created.
     // No computer's own Node.js would do instead (D-072).

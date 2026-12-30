@@ -3,8 +3,10 @@
 # throwaway DEVID_HOME on spare ports, with the shims and composer.phar a real install has, makes
 # each template in a parked folder (Laravel's and Symfony's databases and kits included), and each
 # site answers over HTTPS. A Node.js project's dev server starts on its first visit, through the
-# proxy, and stops after the check. new-templates.yml runs it every week on macOS and Ubuntu, so a
-# create tool whose options change shows within a week. No sudo; the system is left alone.
+# proxy, and stops after the check. The `--pm` projects (D-072) have pnpm, Yarn and Bun install and
+# run them, with Devid's copy where the computer has none. new-templates.yml runs it every week on
+# macOS and Ubuntu, so a create tool whose options change shows within a week. No sudo; the system
+# is left alone.
 #   scripts/new-e2e.sh <path to devid> [project ...]
 # The projects are the names in CASES; given names, only those run.
 # SPARE_PORTS=1 keeps the databases and the dev servers off their usual ports (3306, 5432, 3000,
@@ -52,6 +54,12 @@ CASES=(
   "nuxt|nuxt|200|/_nuxt/|node"
   "astro|astro|200|/@vite/client|node"
   "express|express|200|Hello from Express|node"
+  "vite-pnpm|vite --pm pnpm --yes|200|/@vite/client|node"
+  "vite-yarn|vite --pm yarn --yes|200|/@vite/client|node"
+  "vite-bun|vite --pm bun --yes|200|/@vite/client|node"
+  "next-yarn|next --pm yarn --yes|200|/_next/|node"
+  "nuxt-pnpm|nuxt --pm pnpm --yes|200|/_nuxt/|node"
+  "express-bun|express --pm bun --yes|200|Hello from Express|node"
 )
 
 fail() {

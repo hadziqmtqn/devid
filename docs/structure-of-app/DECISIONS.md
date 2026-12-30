@@ -409,7 +409,7 @@ See ARCHITECTURE, "PHP runtime".
     - The sidebar is 200 wide, and the content column is at most 720 wide, centered.
     - There is no narrow or mobile layout.
   - **Confirmations:** a short title, one sentence on the effect, then Cancel and the action button. The action button is red when it deletes something.
-    - Inside the Extensions dialog, the confirmation does not open a second dialog. It replaces the button row (install) or the extension's own row (remove).
+    - Inside the Extensions dialog, the confirmation does not open a second dialog. It replaces the button row (install) or the extension's own row (remove). (Only the question before a dialog closes opens over it: see the amendment below.)
   - **App icon:** logo C as drawn on the logo canvas's "Ukuran ikon macOS" board (<https://claude.ai/code/artifact/7f3d8221-223e-43b1-8e79-e6ab5935cf05>, version `1793874755-7971`, copied to `devid-prototype/logo/`). The plate is 824 of 1024, inset 100, corner radius 185.
     - `icon.icns` is built with macOS's own `iconutil` from one PNG per size, so the small sizes keep their own drawings:
       - 16 pt @1x: without the prompt;
@@ -422,6 +422,10 @@ See ARCHITECTURE, "PHP runtime".
   - **Wordmark:** if the "devid" wordmark is used (the README, an About window), it is converted to SVG paths, so no font loads from the network. App text uses the system font.
 - **Amends:** D-023. Its reference file changes, and "the prototype is reused as it is" becomes "ported from the prototype". Everything else in D-023 stands.
 - **Accepted:** by the owner on 2026-11-05.
+- **Amended (2026-12-29, asked by the owner while trying Phase 21 N4):** every dialog has an X at its top right, and also closes with Esc and with a click outside it. When that would lose something, the app asks first, in its own style and over the dialog, which stays as it is underneath.
+  - It asks when a form differs from how it opened, when extensions are selected but not installed, and when WordPress's password, which shows once, was not copied.
+  - The dialog's own buttons (Cancel, Done, Close) say what they do, so they do not ask.
+  - A running extension install still keeps its dialog open, and a project being made goes on when its sheet is closed.
 
 ## D-027: the desktop app restarts itself as icon-only when its window closes (accepted 2026-11-05, Phase 7)
 
@@ -1723,4 +1727,12 @@ See ARCHITECTURE, "PHP runtime".
   - **Removing the default** gives it back to the user's own copy, or else to Devid's newest remaining series.
   - **Corepack** never writes a `packageManager` into the user's `package.json`.
   - **The user's own folder for global packages** (npm's `prefix`) wins over Devid's.
+- **N4 (2026-12-29):** `devid new --pm`, `node_versions` in `devid mcp`, the TUI's Node.js page and the app's are built, the app's after the boards the owner approved the same day; the owner's try of it is left (`phase-21.md`, "N4 results"). Decided while building:
+  - **Devid's Yarn can be installed on its own,** as Corepack, and runs on the user's own Node.
+  - **`--pm` chooses who installs the packages and runs the dev server.** The frameworks' create tools still run through npm.
+  - **With pnpm, Devid approves the build scripts** of a new project's packages when pnpm stops for them, and says so. npm runs them without asking.
+  - **Removing one of Devid's series** clears the setting of the sites set to it, unless the user has that series too.
+  - **The app installs what a new project lacks** (Node.js, the package manager) as part of Create, after naming it with its size. The CLI and the TUI ask.
+  - **Without a Node.js of Devid's,** a site whose `.nvmrc` asks for a version nvm does not have runs on nvm's default. Before, it got no Node.js at all.
+  - **Add to PATH in the ⋯ menu** of each of Devid's versions and tools, while terminals miss Devid's commands (the owner, 2026-12-30). It is D-053's one line for all of Devid's commands, not one per tool. Devid does not put the user's own copies on PATH.
 - **Status:** accepted on 2026-12-28 ("Setuju, lanjut"). Until it ships, Devid works as D-035 and D-016 say.

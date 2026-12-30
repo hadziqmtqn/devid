@@ -5,7 +5,8 @@
 #    `yarn`, `pnpm`, `bun` and a global package's command work in a terminal; a project's .nvmrc
 #    picks the series, for its commands too; an update leaves a running program alone; removing.
 # 2. Beside the user's nvm, in a new terminal of their shell: their `node` stays until they switch,
-#    nothing is downloaded where theirs does, and nvm's files and the shell's are never touched.
+#    nothing is downloaded where theirs does, Devid's Yarn runs on it, and nvm's files and the
+#    shell's are never touched.
 # No sudo: it runs on a throwaway HOME and DEVID_HOME under /tmp.
 #   scripts/node-e2e.sh <path to devid>
 set -euo pipefail
@@ -156,6 +157,14 @@ out="$("$DEVID" node install 24 </dev/null 2>&1)" && fail "devid node install 24
 has "(nvm)" "$out"
 [ ! -e "$DEVID_HOME/node" ] || fail "it was downloaded though nvm has it"
 ok "nvm's 24 does; nothing was downloaded"
+# --yes and `use`: GitHub's Ubuntu has a Yarn of its own, in /usr/local/bin.
+"$DEVID" yarn install --yes
+"$DEVID" yarn use devid --yes
+want "yarn in a new terminal" "$DEVID_HOME/bin/yarn" "$(terminal 'command -v yarn')"
+want "Devid's Yarn on nvm's Node.js" 1.22.22 "$(terminal 'yarn --version')"
+want "node beside Devid's Yarn" "$OWN" "$(terminal 'command -v node')"
+"$DEVID" yarn remove
+[ ! -e "$DEVID_HOME/node" ] && [ ! -e "$DEVID_HOME/bin/yarn" ] || fail "Devid's Yarn left something behind"
 "$DEVID" node install 24 --yes
 want "node in a new terminal, after installing Devid's" "$OWN" "$(terminal 'command -v node')"
 want "node24 in a new terminal" "$DEVID_HOME/bin/node24" "$(terminal 'command -v node24')"

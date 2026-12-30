@@ -228,7 +228,9 @@ fn replaced(running: Option<(u64, u64)>, now: Option<(u64, u64)>) -> bool {
 
 /// One of the window's pages, by name.
 pub fn start_page(name: &str) -> Option<&'static str> {
-    ["sites", "php", "server", "mail", "databases", "logs", "agents", "settings"].into_iter().find(|p| *p == name)
+    ["sites", "php", "node", "server", "mail", "databases", "logs", "agents", "settings"]
+        .into_iter()
+        .find(|p| *p == name)
 }
 
 /// Starts a fresh copy of the app with `args` (`--background` for the menu-bar icon only, `--page
@@ -278,7 +280,7 @@ mod tests {
 
     #[test]
     fn every_page_can_be_a_start_page() {
-        for page in ["sites", "php", "server", "mail", "databases", "logs", "agents", "settings"] {
+        for page in ["sites", "php", "node", "server", "mail", "databases", "logs", "agents", "settings"] {
             assert_eq!(super::start_page(page), Some(page));
         }
         assert_eq!(super::start_page("inbox"), None);

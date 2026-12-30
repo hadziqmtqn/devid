@@ -60,9 +60,10 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-nav:hover { background: var(--surface-2); }
 .dv-nav.is-active { background: var(--accent); color: #fff; }
 .dv-nav .dv-ico { width: 20px; height: 20px; padding: 3.5px; border-radius: 5px; color: #fff; stroke-width: 1.7; background: #8E8E93; }
-.dv-nav:nth-child(1) .dv-ico { background: #0A84FF; }
-.dv-nav:nth-child(2) .dv-ico { background: #5E5CE6; }
-.dv-nav:nth-child(3) .dv-ico { background: #30B158; }
+.dv-nav.is-sites .dv-ico { background: #0A84FF; }
+.dv-nav.is-php .dv-ico { background: #5E5CE6; }
+.dv-nav.is-node .dv-ico { background: #A9760A; }
+.dv-nav.is-server .dv-ico { background: #30B158; }
 .dv-nav.is-mail .dv-ico { background: #F07818; }
 .dv-nav.is-db .dv-ico { background: #0E7C8A; }
 .dv-nav.is-agents .dv-ico { background: #6E56CF; }
@@ -95,6 +96,7 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-row + .dv-row { box-shadow: inset 12px .5px 0 var(--surface), inset 0 .5px 0 var(--border); }
 .dv-row.is-asking { background: var(--danger-soft); box-shadow: none; }
 .dv-row.is-asking.go { background: var(--accent-soft); }
+.dv-row.is-warn { background: var(--warn-soft); }
 .dv-line { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .dv-host { padding: 0; border: 0; background: none; font-weight: 500; text-align: left; cursor: pointer; }
 .dv-host:hover { color: var(--accent-ink); text-decoration: underline; }
@@ -195,6 +197,10 @@ p.dv-note { margin: 10px 4px 0; }
 .dv-dialog.wide { width: min(620px, 100%); }
 .dv-dialog h2 { margin: 0; font-size: 15px; font-weight: 700; }
 .dv-dialog p { margin: 6px 0 0; }
+/* A question over a dialog (askOver), and the X, which stays in its corner while a long dialog scrolls. */
+.dv-overlay.is-over { z-index: 21; padding-top: 92px; }
+.dv-dialog .dv-x { position: sticky; top: -8px; z-index: 1; float: right; width: 24px; height: 24px; margin: -8px -8px 0 12px; background: var(--bg); }
+.dv-dialog .dv-x:hover { background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bg); }
 .dv-dialog-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .dv-dialog-btns .dv-btn { height: 28px; min-width: 84px; }
 .dv-section { margin: 18px 4px 8px; font-weight: 600; }
@@ -442,9 +448,22 @@ p.dv-note { margin: 10px 4px 0; }
 .db-secret + .ml-env { padding: 0; margin-top: 10px; }
 .db-secret + .ml-env .ml-copy { right: 8px; }
 
+/* Node.js (D-072, Phase 21 N4) */
+.nd-badge { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 7px; font-size: 11px; font-weight: 700; background: linear-gradient(135deg, #C9921C, #8A5F06); color: #fff; }
+.nd-badge.off { background: var(--surface-2); color: var(--text-2); }
+.nd-copies { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 1px; }
+.nd-who { color: var(--text); font-weight: 500; }
+.nd-bar { margin-top: 6px; }
+.nd-meta { margin-top: 4px; }
+.nd-first { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding: 16px; }
+.nd-first .nd-badge { width: 40px; height: 40px; border-radius: 10px; }
+.nd-first .nd-badge .dv-ico { width: 22px; height: 22px; }
+.nd-first .dv-btn { height: 28px; padding: 0 14px; }
+
 /* New project (D-063, Phase 15 N4): the sheet from the + menu on Sites, or ⌘N */
-.dv-dialog.np { width: min(720px, 100%); height: min(600px, calc(100vh - 68px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.np-head { flex: none; padding: 16px 20px 12px; border-bottom: .5px solid var(--border); }
+.dv-dialog.np { position: relative; width: min(720px, 100%); height: min(600px, calc(100vh - 68px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.dv-dialog.np .dv-x { position: absolute; top: 12px; right: 12px; margin: 0; }
+.np-head { flex: none; padding: 16px 48px 12px 20px; border-bottom: .5px solid var(--border); }
 .np-head p { margin: 3px 0 0; }
 .np-body { flex: 1; min-height: 0; display: flex; }
 .np-list { width: 220px; flex: none; overflow-y: auto; padding: 4px 8px 12px; border-right: .5px solid var(--border); background: var(--surface-2); }
