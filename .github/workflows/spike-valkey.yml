@@ -1,0 +1,190 @@
+name: Spike Valkey (Phase 22 C1)
+
+# Phase 22 C1 (docs/roadmap/phase-22.md, D-073): Valkey 9.1 built from its source for macOS, Linux and
+# Windows, run the way Devid would and measured, with Laravel on Devid's PHP. It runs only on its own
+# branches and publishes nothing; the scripts are in spike/valkey/. A green run only means that they
+# ran: the answers are the lines they print, where DIFF and FAIL mark what differs.
+
+on:
+  push:
+    branches: ['spike/valkey-**']
+    paths: ['spike/valkey/**', .github/workflows/spike-valkey.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: spike-valkey-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VALKEY: 9.1.5
+
+jobs:
+  build:
+    # Question 1. The tests for these systems use these archives, as Devid's users would.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        name: zig, from its makers' package on PyPI
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q --disable-pip-version-check ziglang==0.15.1
+          echo "ZIG=$(find "$RUNNER_TEMP/zig" -type f -name zig -perm -u+x | head -1)" >>"$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user >/dev/null
+      - run: spike/valkey/build.sh "$RUNNER_TEMP/v" "$VALKEY"
+      - name: What it needs
+        run: |
+          cd "$RUNNER_TEMP/v/valkey-$VALKEY/bin"
+          for b in valkey-server valkey-cli; do
+            if [ "$RUNNER_OS" = Linux ]; then
+              echo "$b needs $(objdump -p $b | awk '/NEEDED/ {print $2}' | tr '\n' ' ') newest glibc symbol: $(objdump -T $b | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)"
+              # The oldest processors Devid supports (Phase 12 L1), and an older one still.
+              for cpu in Nehalem Conroe; do echo "$cpu: $(qemu-x86_64 -cpu $cpu ./$b --version 2>&1 | tail -1)"; done
+            else
+              echo "$b: $(otool -L $b | sed 1d | awk '{print $1}' | tr '\n' ' ') $(vtool -show-build $b | grep -E 'minos|sdk' | tr -s ' \n' ' ')"
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: valkey-${{ matrix.os }}
+          path: ${{ runner.temp }}/v/valkey-*.tar.gz
+      - name: Questions 3 to 6
+        run: python3 -I spike/valkey/spike.py "$RUNNER_TEMP/v/valkey-$VALKEY" "$RUNNER_TEMP/run" --seconds 30 --results "$RUNNER_TEMP/results.jsonl"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.os }}
+          path: ${{ runner.temp }}/results.jsonl
+          if-no-files-found: ignore
+
+  distros:
+    # The one Linux archive on the oldest and newest systems Devid targets.
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'debian:12', 'archlinux:latest']
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          if command -v pacman >/dev/null; then pacman -Syu --noconfirm python procps-ng tar gzip >/dev/null 2>&1
+          else apt-get update -qq && apt-get install -y -qq python3 procps >/dev/null; fi
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: valkey-ubuntu-24.04
+          path: dist
+      - run: |
+          mkdir v && tar -C v -xzf dist/valkey-*.tar.gz
+          python3 -I spike/valkey/spike.py v run basics crash idle --seconds 20
+
+  laravel:
+    # Questions 7 and 8.
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: valkey-${{ matrix.os }}
+          path: dist
+      - run: |
+          mkdir "$RUNNER_TEMP/v" && tar -C "$RUNNER_TEMP/v" -xzf dist/valkey-*.tar.gz
+          python3 -I spike/valkey/laravel.py "$RUNNER_TEMP/v" "$RUNNER_TEMP/l"
+
+  windows-build:
+    # Question 2, with the MSYS2 that is already on the runner. -O0 is what valkey-windows uses.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 9.1-O2, version: 9.1.5, opt: -O2 }
+          - { name: 9.1-O0, version: 9.1.5, opt: -O0 }
+          - { name: 9.2-O2, version: 9.2.2, opt: -O2 }
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: cmd
+        env:
+          MSYSTEM: MSYS
+          CHERE_INVOKING: '1'
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed gcc make tar && OPT=${{ matrix.opt }} spike/valkey/build.sh /c/c1 ${{ matrix.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: valkey-windows-${{ matrix.name }}
+          path: C:\c1\valkey-*.tar.gz
+      - name: Defender's verdict
+        shell: pwsh
+        run: scripts/windows-defender-scan.ps1 -WarnOnly (Get-ChildItem 'C:\c1\valkey-${{ matrix.version }}\bin' | ForEach-Object FullName)
+      - name: Questions 2 to 6, without MSYS2 on the PATH
+        shell: pwsh
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys|cygwin|\\Git\\' }) -join ';'
+          python -I spike\valkey\spike.py 'C:\c1\valkey-${{ matrix.version }}' C:\run --seconds 30 --results C:\results.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-windows-${{ matrix.name }}
+          path: C:\results.jsonl
+          if-no-files-found: ignore
+
+  windows-laravel:
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: valkey-windows-9.1-O2
+          path: dist
+      - run: |
+          mkdir -p /c/v && tar -C /c/v -xzf dist/valkey-*.tar.gz
+          python -I spike/valkey/laravel.py 'C:\v' 'C:\l'
+
+  windows-long:
+    # Five hours of a worker, with 100 MB of data and a save every minute.
+    needs: windows-build
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [9.1-O2, 9.2-O2]
+    runs-on: windows-2025
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: valkey-windows-${{ matrix.name }}
+          path: dist
+      - run: |
+          mkdir -p /c/v && tar -C /c/v -xzf dist/valkey-*.tar.gz
+          python -I spike/valkey/spike.py 'C:\v' 'C:\run' long --hours 5 --results 'C:\results.jsonl'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-long-${{ matrix.name }}
+          path: C:\results.jsonl
+          if-no-files-found: ignore
