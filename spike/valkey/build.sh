@@ -38,7 +38,8 @@ if [ "$OS" = darwin ]; then
   export SDKROOT MACOSX_DEPLOYMENT_TARGET=12.0
 elif [ "$OS" = linux ]; then
   : "${ZIG:?set ZIG to the zig program}"
-  printf '#!/bin/sh\nexec "%s" cc -target x86_64-linux-gnu.2.17 -fno-sanitize=undefined "$@"\n' "$ZIG" >"$WORK/zigcc"
+  # `--version`, which the Makefile asks to recognise clang, does not know a target with a glibc version.
+  printf '#!/bin/sh\n[ "$*" = --version ] && exec "%s" cc --version\nexec "%s" cc -target x86_64-linux-gnu.2.17 -fno-sanitize=undefined "$@"\n' "$ZIG" "$ZIG" >"$WORK/zigcc"
   printf '#!/bin/sh\nexec "%s" ar "$@"\n' "$ZIG" >"$WORK/zigar"
   printf '#!/bin/sh\nexec "%s" ranlib "$@"\n' "$ZIG" >"$WORK/zigranlib"
   chmod +x "$WORK"/zig{cc,ar,ranlib}
@@ -55,7 +56,7 @@ fi
 
 start=$(date +%s)
 make -C "$S/src" -j"$JOBS" "${ARGS[@]}" valkey-server valkey-cli >"$WORK/make-$VER.log" 2>&1 ||
-  { grep -nE 'error|Error|undefined' "$WORK/make-$VER.log" | head -40 >&2; tail -30 "$WORK/make-$VER.log" >&2; exit 1; }
+  { grep -nE 'error: |undefined (symbol|reference)|\*\*\*' "$WORK/make-$VER.log" | tail -40 >&2 || true; tail -30 "$WORK/make-$VER.log" | cut -c1-400 >&2; exit 1; }
 echo "built Valkey $VER ($OPT) in $(($(date +%s) - start)) s; $(grep -c 'warning:' "$WORK/make-$VER.log" || true) warnings"
 
 OUT="$WORK/valkey-$VER"
@@ -78,10 +79,11 @@ fi
 if [ "$OS" = windows ]; then
   ldd "$OUT/bin/valkey-server.exe" "$OUT/bin/valkey-cli.exe" | awk '/\/usr\/bin\// {print $3}' | sort -u |
     while read -r dll; do cp "$dll" "$OUT/bin/"; done
-  cp /usr/share/licenses/msys2-runtime/* "$OUT/LICENSES/" 2>/dev/null || echo "note: no license files of msys2-runtime"
+  find /usr/share/licenses /usr/share/doc -iname '*msys2-runtime*' -o -iname '*cygwin*' -o -ipath '*gcc-libs*' | head
   pacman -Q msys2-runtime gcc
 fi
 ls -l "$OUT/bin" "$OUT/LICENSES"
 tar -C "$OUT" -czf "$WORK/valkey-$VER-$OS-$(uname -m).tar.gz" .
 ls -l "$WORK"/valkey-*.tar.gz
-"$OUT/bin/valkey-server$EXE" --version
+# Not in MSYS2: a program there cannot start one that brings its own copy of the runtime.
+[ "$OS" = windows ] || "$OUT/bin/valkey-server" --version
