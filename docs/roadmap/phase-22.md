@@ -2,7 +2,7 @@
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
 > Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS and Linux on 2026-12-30, and on Windows except for the five hours of a worker, which are still running ("C1 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
 
 ## Why
 
@@ -197,7 +197,7 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 
 ## C1 results (2026-12-30)
 
-**Go on macOS and Linux. On Windows everything passed so far, and the five hours of a worker are still running: that answer decides Windows.** Run on the owner's M1 (macOS 27.3), on GitHub's runners (macOS 15 on both chips, Ubuntu 24.04, Windows Server 2025, and Ubuntu 22.04, Debian 12 and Arch in containers) and on the Windows VPS. The scripts are in `spike/valkey/`, the jobs in `.github/workflows/spike-valkey.yml` (runs 52774249335, 52775005669 and 52776872568). Nothing was published, and on the M1 and the VPS everything stayed in a folder and on ports of its own.
+**Go on macOS, Linux and Windows.** Run on the owner's M1 (macOS 27.3), on GitHub's runners (macOS 15 on both chips, Ubuntu 24.04, Windows Server 2025, and Ubuntu 22.04, Debian 12 and Arch in containers) and on the Windows VPS. The scripts are in `spike/valkey/`, the jobs in `.github/workflows/spike-valkey.yml` (runs 52774249335, 52775005669 and 52776872568). Nothing was published, and on the M1 and the VPS everything stayed in a folder and on ports of its own.
 
 **What C1 changes in the plan:**
 
@@ -229,7 +229,16 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
    - **A save doubles the memory** for a moment, since MSYS2 copies the process: 278 MB in all at the limit, for 0.5 to 1.3 seconds. On the VPS, with 2 processors and 2 GB, 96 MB of data became 192 MB for 2 to 3 seconds.
    - **9.2 with its saving without a second process** does better: 140 MB in all, and 1.2 seconds. That is a reason to move to 9.2 once it has settled, and not enough to take it now: its last patch releases fixed crashes in exactly that part.
    - **`-O0`,** which others use against a crash, was not needed: `-O2` passed the same checks.
-   - **Five hours of a worker** with a save every minute: still running.
+   - **Five hours of a worker** passed on the runner, twice with 9.1 and twice with 9.2. A small client stood in for Laravel's worker: it put jobs in the queue, took them out again and wrote to the cache, with 80,000 cache values in the server and a save every minute.
+
+     | Five hours | Jobs | Saves | Failures | Memory between saves | Slowest save | Longest job |
+     |---|---|---|---|---|---|---|
+     | 9.1.5, first run | 352,617 | 299 | 0 | 95 MB throughout | 0.8 s | 54 ms |
+     | 9.1.5, second run | 353,118 | 299 | 0 | 95 MB throughout | 1.6 s | 30 ms |
+     | 9.2.2 | 353,533 | 298 | 0 | 95 MB throughout | 1.0 s | 18 ms |
+     | 9.2.2, saving without a second process | 348,422 | 296 | 0 | 96 MB throughout | 1.9 s | 36 ms |
+
+     The number of open handles did not grow either. After the five hours each server stopped in 0.3 to 0.5 seconds with exit code 0, and was back in 0.5 seconds with all 80,000 values.
 3. **Memory:** empty it takes 2.9 MB on the M1, far below the target of 11 to 26 MB.
 
    | In all | M1 | Mac, Intel | Linux | Windows |
