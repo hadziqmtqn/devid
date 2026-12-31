@@ -8,6 +8,7 @@
 //!
 //! Windows has no signals, so a server's own stop command reaches the running stand-in:
 //! - `nginx -s quit` and `-s reload` through a file in the Devid home;
+//! - Valkey's own `SHUTDOWN`, which the daemon sends to its port;
 //! - `mysqladmin shutdown`, `mariadb-admin shutdown`, `pg_ctl stop` and mongosh's `shutdownServer` as a `shutdown` line on the
 //!   server's port.
 //!
@@ -45,6 +46,8 @@ fn main() {
         "mariadbd" => mariadbd(&args),
         "postgres" => postgres(&args),
         "mongod" => mongod(&args),
+        "valkey-server" => valkey_server(&args),
+        "valkey-cli" => log_call("valkey-cli", &args),
         "initdb" => initdb(&args),
         "mysql" => client("mysql", "root", &args),
         "mariadb" => client("mariadb", "root", &args),
@@ -579,6 +582,66 @@ fn mongod(args: &[String]) {
     let port = after(args, "--port").expect("--port");
     let sock = after(args, "--unixSocketPrefix").map(|dir| Path::new(dir).join(format!("mongodb-{port}.sock")));
     serve(port, sock, after(args, "--pidfilepath").map(PathBuf::from), None)
+}
+
+/// Valkey with the few commands the daemon sends, one connection at a time. What it holds and whether it
+/// can save come from files in the Devid home, as in `tests/db.rs`'s script.
+fn valkey_server(args: &[String]) -> ! {
+    log_call("valkey-server", args);
+    let settings = fs::read_to_string(after(args, "--include").expect("--include")).expect("the settings");
+    let mut limit = settings.lines().find_map(|l| megabytes(l.strip_prefix("maxmemory ")?)).expect("a limit");
+    let dump = Path::new(after(args, "--dir").expect("--dir")).join("dump.rdb");
+    println!("* Server initialized");
+    if fs::read_to_string(&dump).is_ok_and(|text| text.starts_with("damaged")) {
+        println!("# Wrong signature trying to load DB from file");
+        exit(1)
+    }
+    let port: u16 = after(args, "--port").expect("--port").parse().expect("a port");
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port");
+    for conn in listener.incoming() {
+        let Ok(mut conn) = conn else { continue };
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut from = BufReader::new(conn.try_clone().expect("the connection"));
+        while let Some(words) = valkey_command(&mut from) {
+            let answer = match words[0].as_str() {
+                "PING" => "+PONG\r\n".to_string(),
+                "CONFIG" => {
+                    limit = megabytes(&words[3]).expect("a limit in mb");
+                    "+OK\r\n".to_string()
+                }
+                "INFO" => {
+                    let save = if home().join("valkey-cannot-save").exists() { "err" } else { "ok" };
+                    let info = format!("used_memory:1000000\r\nmaxmemory:{limit}\r\nrdb_last_bgsave_status:{save}\r\n");
+                    format!("${}\r\n{info}\r\n", info.len())
+                }
+                "SHUTDOWN" => {
+                    fs::write(&dump, "saved").expect("the data");
+                    exit(0)
+                }
+                other => format!("-ERR unknown command '{other}'\r\n"),
+            };
+            if conn.write_all(answer.as_bytes()).is_err() {
+                break;
+            }
+        }
+    }
+    exit(0)
+}
+
+/// `256mb` in bytes.
+fn megabytes(text: &str) -> Option<u64> {
+    Some(text.strip_suffix("mb")?.parse::<u64>().ok()? * 1024 * 1024)
+}
+
+/// One command: `*2`, then each word's length and the word, a line each. None once the client is gone.
+fn valkey_command(from: &mut impl BufRead) -> Option<Vec<String>> {
+    let mut line = || {
+        let mut text = String::new();
+        from.read_line(&mut text).ok().filter(|n| *n > 0)?;
+        Some(text.trim_end().to_string())
+    };
+    let count: usize = line()?.strip_prefix('*')?.parse().ok()?;
+    (0..count).map(|_| line().and_then(|_| line())).collect()
 }
 
 fn initdb(args: &[String]) {

@@ -14,7 +14,7 @@ use crate::{
     sites::{self, Mode, Site},
     supervisor::{ProcState, Spec, Supervisor},
     sys::{self, Listener, Stream},
-    timing, webserver,
+    timing, valkey, webserver,
 };
 use serde_json::{Value, json};
 use std::{
@@ -262,7 +262,7 @@ impl State {
                 && db::installed(&self.paths, engine, &d.series)
                 && db::initialized(&self.paths, engine, &d.series)
             {
-                db::prepare(&self.paths, engine, &d.series).map_err(|e| format!("{}: {e}", engine.label()))?;
+                db::prepare(&self.paths, engine, &d).map_err(|e| format!("{}: {e}", engine.label()))?;
                 wanted.insert(engine.service().into(), db::spec(&self.paths, engine, &d.series, d.port));
             }
         }
@@ -787,7 +787,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                     .map(|(site, _)| json!({"site": site, "url": share_state(state, &site)["url"]}))
                     .collect::<Vec<_>>(),
                 "mail": mail_status(state, &config),
-                "databases": db_status(state, &config),
+                "databases": db_status(state, &config, false),
                 "node": nodes::status(state, &config),
             }))
         }
@@ -957,7 +957,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
         }
         Request::DbList { available } => {
             let config = state.config.lock().unwrap().clone();
-            let mut reply = json!({"ok": true, "databases": db_status(state, &config)});
+            let mut reply = json!({"ok": true, "databases": db_status(state, &config, true)});
             if available {
                 let manifest = releases::fetch_db_manifest(&state.paths).map_err(|e| e.to_string())?;
                 reply["available"] = db::ENGINES
@@ -987,7 +987,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             })
         }
         Request::DbUserAdd { engine, name, database, password, no_database, create_databases } => {
-            let engine = parse_engine(&engine)?;
+            let engine = engine_with_accounts(&engine)?;
             db::check_name("account", &name)?;
             if ["root", "postgres", "devid", "admin"].contains(&name.as_str()) {
                 return Err(format!("{name} is one of the server's own accounts; pick another name"));
@@ -1019,7 +1019,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                       "env": db::env_lines(engine, port, &name, &password, database.as_deref())}))
         }
         Request::DbUserCreateDatabases { engine, name, on } => {
-            let engine = parse_engine(&engine)?;
+            let engine = engine_with_accounts(&engine)?;
             db::check_name("account", &name)?;
             if ["root", "postgres", "devid"].contains(&name.as_str()) {
                 return Err(format!("{name} is one of the server's own accounts, which can make databases already"));
@@ -1031,7 +1031,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             Ok(json!({"ok": true, "engine": engine.name(), "name": name, "create_databases": on}))
         }
         Request::DbUserPassword { engine, name, password } => {
-            let engine = parse_engine(&engine)?;
+            let engine = engine_with_accounts(&engine)?;
             db::check_name("account", &name)?;
             if name == "devid" {
                 return Err("devid is Devid's own account, which Devid looks after".into());
@@ -1052,7 +1052,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                       "env": db_env(state, engine, &series, port, &name)?}))
         }
         Request::DbUserList { engine } => {
-            let engine = parse_engine(&engine)?;
+            let engine = engine_with_accounts(&engine)?;
             let (series, port) = db_running(state, engine)?;
             let admin = db::Admin::new(&state.paths, engine, &series, port);
             let users = admin.users().map_err(|e| e.to_string())?;
@@ -1078,7 +1078,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             Ok(json!({"ok": true, "engine": engine.name(), "series": series, "port": port, "users": list}))
         }
         Request::DbUserRemove { engine, name } => {
-            let engine = parse_engine(&engine)?;
+            let engine = engine_with_accounts(&engine)?;
             db::check_name("account", &name)?;
             if ["root", "postgres", "devid"].contains(&name.as_str()) {
                 return Err(format!("{name} is one of the server's own accounts; it stays"));
@@ -1099,6 +1099,12 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                     engine.name()
                 ));
             }
+            if engine == Engine::Valkey {
+                let name = name.ok_or("name the site: `devid db env valkey <site>`; its name keeps the apps apart")?;
+                valkey::check_name(&name)?;
+                return Ok(json!({"ok": true, "engine": engine.name(), "name": name, "password": "",
+                                 "env": valkey::env_lines(d.port, &name)}));
+            }
             let name = name.unwrap_or_else(|| db::main_account(engine).to_string());
             let env = db_env(state, engine, &d.series, d.port, &name)?;
             // "" for a main account that needs none from this computer (all but MongoDB's).
@@ -1109,6 +1115,9 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
         }
         Request::DbCreate { engine, database } => {
             let engine = parse_engine(&engine)?;
+            if engine == Engine::Valkey {
+                return Err(valkey::NO_DATABASES.into());
+            }
             db::check_name("database", &database)?;
             let (series, port) = db_running(state, engine)?;
             db::Admin::new(&state.paths, engine, &series, port)
@@ -1155,6 +1164,7 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             }
             Ok(reply)
         }
+        Request::DbMemory { engine, megabytes } => db_memory(state, parse_engine(&engine)?, megabytes),
         Request::DbRemove { engine, series, delete_data } => {
             let engine = parse_engine(&engine)?;
             let d = state.config.lock().unwrap().databases.get(engine.name()).cloned().unwrap_or_default();
@@ -2216,7 +2226,13 @@ fn databases(config: &Config) -> Vec<(Engine, crate::config::Database)> {
 
 fn parse_engine(name: &str) -> Result<Engine, String> {
     Engine::parse(name)
-        .ok_or_else(|| format!("unknown database {name:?}; Devid runs mysql, mariadb, postgresql and mongodb"))
+        .ok_or_else(|| format!("unknown database {name:?}; Devid runs mysql, mariadb, postgresql, mongodb and valkey"))
+}
+
+/// An engine for a request about accounts, which Valkey has none of (D-073).
+fn engine_with_accounts(name: &str) -> Result<Engine, String> {
+    let engine = parse_engine(name)?;
+    if engine.has_accounts() { Ok(engine) } else { Err(valkey::NO_ACCOUNTS.into()) }
 }
 
 /// The series Devid runs for `engine`, else the engine's default one.
@@ -2352,8 +2368,49 @@ fn db_start(state: &State, engine: Engine, series: Option<String>) -> Result<Val
     Ok(reply)
 }
 
-/// Why a database did not start: the end of its log.
+/// D-073: Valkey's memory limit, or a new one. A running server takes it without a restart, and the
+/// next start reads it from the settings file, which `mutate` has written by then.
+fn db_memory(state: &State, engine: Engine, megabytes: Option<u32>) -> Result<Value, String> {
+    if engine != Engine::Valkey {
+        return Err(format!("only Valkey has a memory limit to change, not {}", engine.label()));
+    }
+    if let Some(mb) = megabytes.filter(|mb| !valkey::MEMORY_RANGE.contains(mb)) {
+        let (min, max) = valkey::MEMORY_RANGE.into_inner();
+        return Err(format!("{mb}: use a limit from {min} to {max} MB"));
+    }
+    let not_yet = || format!("Valkey has not run yet; `devid db start {}` starts it", engine.name());
+    let limit = |d: &crate::config::Database| d.memory.unwrap_or(valkey::MEMORY_MB);
+    let running = matches!(state.supervisor.state().get(engine.service()), Some(ProcState::Running(_)));
+    let reply = match megabytes {
+        Some(mb) => state.mutate(|c, _| {
+            let d = c.databases.get_mut(engine.name()).filter(|d| d.port != 0).ok_or_else(not_yet)?;
+            let changed = limit(d) != mb;
+            d.memory = (mb != valkey::MEMORY_MB).then_some(mb);
+            Ok(json!({"port": d.port, "memory": mb, "changed": changed}))
+        })?,
+        None => {
+            let config = state.config.lock().unwrap();
+            let d = config.databases.get(engine.name()).filter(|d| d.port != 0).ok_or_else(not_yet)?;
+            json!({"port": d.port, "memory": limit(d), "changed": false})
+        }
+    };
+    let port = reply["port"].as_u64().map_or(0, |p| p as u16);
+    if running && let Some(mb) = megabytes {
+        valkey::set_memory(port, mb).map_err(|e| {
+            format!("the limit is saved, but Valkey did not take it: {e}; `devid restart valkey` restarts it with it")
+        })?;
+    }
+    let used = if running { valkey::health(&state.paths, port).ok().map(|h| h.used) } else { None };
+    Ok(json!({"ok": true, "engine": engine.name(), "memory": reply["memory"], "changed": reply["changed"],
+              "running": running, "used": used}))
+}
+
+/// Why a database did not start: Valkey's damaged data, or the end of its log.
 fn db_failure(state: &State, engine: Engine) -> String {
+    let series = db_series_in_use(state, engine);
+    if let Some(why) = (engine == Engine::Valkey).then(|| valkey::damaged(&state.paths, &series)).flatten() {
+        return why;
+    }
     let log = db::log(&state.paths, engine);
     let text = fs::read_to_string(&log).unwrap_or_default();
     let lines: Vec<&str> = text.lines().rev().take(6).collect();
@@ -2667,8 +2724,9 @@ fn db_env(state: &State, engine: Engine, series: &str, port: u16, name: &str) ->
 }
 
 /// Each engine's server for `status` (D-061): the series in use, its port and state, and the
-/// installed series.
-fn db_status(state: &State, config: &Config) -> Value {
+/// installed series. With `health`, also what a running Valkey holds and a warning (D-073); `status` runs
+/// every few seconds while the app is open, so it does not ask for that.
+fn db_status(state: &State, config: &Config, health: bool) -> Value {
     let procs = state.supervisor.state();
     let paused = state.paused.lock().unwrap().clone();
     let download = state.db_download.lock().unwrap().clone();
@@ -2693,14 +2751,26 @@ fn db_status(state: &State, config: &Config) -> Value {
                     d.port,
                     ports::holder(d.port).unwrap_or_else(|| "another program".into())
                 ),
-                false => format!("{} keeps stopping; see {}", engine.label(), db::log(&state.paths, engine).display()),
+                false => series
+                    .as_ref()
+                    .filter(|_| engine == Engine::Valkey)
+                    .and_then(|s| valkey::damaged(&state.paths, s))
+                    .unwrap_or_else(|| {
+                        format!("{} keeps stopping; see {}", engine.label(), db::log(&state.paths, engine).display())
+                    }),
             });
+            let now = (health && engine == Engine::Valkey && status == "running")
+                .then(|| valkey::health(&state.paths, d.port).ok())
+                .flatten();
             let sock = db::socket(&state.paths, engine, d.port);
             json!({
                 "engine": engine.name(), "label": engine.label(), "series": series, "enabled": d.enabled,
                 "port": (d.port != 0).then_some(d.port),
                 "version": series.as_ref().and_then(|s| db::version(&state.paths, engine, s)),
                 "state": status, "pid": pid, "error": error,
+                "warning": now.as_ref().and_then(|h| h.warning.clone()),
+                "memory": (engine == Engine::Valkey)
+                    .then(|| json!({"limit": d.memory.unwrap_or(valkey::MEMORY_MB), "used": now.as_ref().map(|h| h.used)})),
                 "socket": (d.port != 0 && db::socket_fits(&sock)).then(|| sock.display().to_string()),
                 "installed": db::installed_series(&state.paths, engine),
                 "data": series.as_ref().map(|s| db::data(&state.paths, engine, s).display().to_string()),

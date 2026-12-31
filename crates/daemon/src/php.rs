@@ -419,6 +419,8 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
             ready_file: Some(socket(paths, version)),
             ready_in_pid_file: false,
             ready_greeting: false,
+            ready_pong: false,
+            cut_off_saves: None,
             restricted: false,
             console: false,
         };
@@ -447,6 +449,8 @@ pub fn spec(paths: &Paths, version: &str) -> Spec {
         ready_file: None,
         ready_in_pid_file: false,
         ready_greeting: false,
+        ready_pong: false,
+        cut_off_saves: None,
         restricted: false,
         console: false,
     }

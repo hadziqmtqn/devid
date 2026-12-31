@@ -351,6 +351,10 @@ pub enum InputFor {
     Database(String),
     /// This engine's port.
     DbPort(String),
+    /// Valkey's memory limit in MB (D-073).
+    DbMemory,
+    /// The site whose `.env` lines for Valkey to copy (D-073).
+    ValkeyEnv,
 }
 
 /// What a pick list is for.
@@ -713,18 +717,33 @@ impl App {
             };
             return vec![('s', format!("Start {label}{first}"))];
         }
-        let main = devid_daemon::db::Engine::parse(&s(&d["engine"])).map_or("root", devid_daemon::db::main_account);
-        vec![
-            ('a', "Accounts… (add, new password, copy .env)".to_string()),
-            ('c', format!("Copy the .env lines of {main}, the main account")),
-            ('n', "New database…".to_string()),
+        let mut menu = match devid_daemon::db::Engine::parse(&s(&d["engine"])) {
+            // D-073: no accounts and no databases to make.
+            Some(devid_daemon::db::Engine::Valkey) => vec![
+                ('c', "Copy a site's .env lines…".to_string()),
+                ('m', format!("Memory limit… ({} MB)", d["memory"]["limit"])),
+            ],
+            engine => vec![
+                ('a', "Accounts… (add, new password, copy .env)".to_string()),
+                (
+                    'c',
+                    format!(
+                        "Copy the .env lines of {}, the main account",
+                        engine.map_or("root", devid_daemon::db::main_account)
+                    ),
+                ),
+                ('n', "New database…".to_string()),
+            ],
+        };
+        menu.extend([
             ('o', format!("Port… ({})", d["port"])),
             ('r', format!("Restart {label}")),
             match d["state"] == "paused" {
                 true => ('s', format!("Start {label}")),
                 false => ('s', format!("Stop {label} (its data stays)")),
             },
-        ]
+        ]);
+        menu
     }
 
     fn db_action(&mut self, row: usize, choice: char) -> Action {
@@ -734,7 +753,10 @@ impl App {
         match choice {
             's' if d["enabled"] != true => daemon(
                 Request::DbStart { engine: engine.clone(), series: None },
-                format!("{label} runs; enter → Accounts… adds one"),
+                match engine.as_str() {
+                    "valkey" => format!("{label} runs; enter → c copies a site's .env lines"),
+                    _ => format!("{label} runs; enter → Accounts… adds one"),
+                },
             ),
             's' if d["state"] == "paused" => {
                 daemon(Request::ServiceStart { service: engine.clone() }, format!("started {label}"))
@@ -749,6 +771,15 @@ impl App {
             }
             'r' => daemon(Request::Restart { service: engine }, format!("restarted {label}")),
             'a' => Action::Do(Effect::LoadAccounts(engine)),
+            'c' if engine == "valkey" => {
+                self.mode = Mode::Input { purpose: InputFor::ValkeyEnv, text: String::new() };
+                Action::None
+            }
+            'm' => {
+                let text = d["memory"]["limit"].as_u64().map(|mb| mb.to_string()).unwrap_or_default();
+                self.mode = Mode::Input { purpose: InputFor::DbMemory, text };
+                Action::None
+            }
             'c' => Action::Do(Effect::DbCopy { engine, name: None, password: false }),
             'n' => {
                 self.mode = Mode::Input { purpose: InputFor::Database(engine), text: String::new() };
@@ -1825,8 +1856,24 @@ impl App {
                             self.message = Some((format!("{text:?} is not a port (1024–65535)"), true));
                             return Action::None;
                         };
-                        let done = format!("{} is on port {port}; update DB_PORT in your apps", engine_label(engine));
+                        let key = devid_daemon::db::Engine::parse(engine).map_or("DB_PORT", |e| e.port_key());
+                        let done = format!("{} is on port {port}; update {key} in your apps", engine_label(engine));
                         (Request::DbPort { engine: engine.clone(), port }, done)
+                    }
+                    InputFor::DbMemory => {
+                        let Ok(megabytes) = text.parse::<u32>() else {
+                            self.message = Some((format!("{text:?} is not a number of MB"), true));
+                            return Action::None;
+                        };
+                        let request = Request::DbMemory { engine: "valkey".into(), megabytes: Some(megabytes) };
+                        (request, format!("Valkey keeps at most {megabytes} MB, without a restart"))
+                    }
+                    InputFor::ValkeyEnv => {
+                        if text.is_empty() {
+                            return Action::None;
+                        }
+                        let (engine, name) = ("valkey".to_string(), Some(text.to_string()));
+                        return Action::Do(Effect::DbCopy { engine, name, password: false });
                     }
                 };
                 return Action::Do(Effect::Daemon { request, done });
@@ -2647,15 +2694,53 @@ mod tests {
              "port": 3307, "installed": ["8.4"]},
             {"engine": "postgresql", "label": "PostgreSQL", "series": null, "enabled": false, "state": "off",
              "port": null, "installed": []},
+            {"engine": "valkey", "label": "Valkey", "series": "9.1", "enabled": true, "state": "running",
+             "port": 6380, "installed": ["9.1"], "memory": {"limit": 128, "used": null}},
         ]}));
         app
+    }
+
+    /// D-073: Valkey has no accounts and no databases to make; it has a memory limit, and its `.env` lines
+    /// are a site's.
+    #[test]
+    fn valkey_in_the_databases_page() {
+        let mut app = with_databases();
+        app.row = 2;
+        let menu = App::db_menu(&app.databases()[2]);
+        assert_eq!(menu.iter().map(|(k, _)| *k).collect::<String>(), "cmors");
+        assert!(menu[1].1.contains("(128 MB)"), "{}", menu[1].1);
+        let mut type_after = |choice: char, text: &str| {
+            app.handle_key(key(KeyCode::Enter));
+            app.handle_key(ch(choice));
+            for _ in 0..4 {
+                app.handle_key(key(KeyCode::Backspace));
+            }
+            for c in text.chars() {
+                app.handle_key(ch(c));
+            }
+            app.handle_key(key(KeyCode::Enter))
+        };
+        assert_eq!(
+            daemon_json(type_after('m', "256")),
+            json!({"cmd": "db_memory", "engine": "valkey", "megabytes": 256})
+        );
+        assert!(matches!(
+            type_after('c', "blog"),
+            Action::Do(Effect::DbCopy { engine, name: Some(n), password: false }) if engine == "valkey" && n == "blog"
+        ));
+        match type_after('o', "6381") {
+            Action::Do(Effect::Daemon { done, .. }) => assert!(done.contains("update REDIS_PORT"), "{done}"),
+            other => panic!("expected a new port, got {other:?}"),
+        }
+        assert!(matches!(type_after('m', "lots"), Action::None));
+        assert!(app.message.as_ref().is_some_and(|m| m.0.contains("not a number of MB")));
     }
 
     /// D-061: start and stop a database, and its main account's `.env` lines.
     #[test]
     fn databases_page() {
         let mut app = with_databases();
-        assert_eq!(app.rows(), 2);
+        assert_eq!(app.rows(), 3);
         let keys = |d: &Value| App::db_menu(d).iter().map(|(k, _)| *k).collect::<String>();
         assert_eq!(keys(&app.databases()[0]), "acnors");
         assert_eq!(keys(&app.databases()[1]), "s", "an engine that is off only starts");

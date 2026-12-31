@@ -26,7 +26,7 @@ const LIST_TTL_MS: u64 = 3_600_000;
 
 const ABOUT: &str = "Devid serves this computer's local PHP and Node.js sites at \
 https://<name>.test, with PHP 8.3 to 8.6 and nginx, Caddy or Apache, its own MySQL, MariaDB, \
-PostgreSQL and MongoDB on 127.0.0.1, and Mail, which catches every message the sites send. The \
+PostgreSQL, MongoDB and Valkey (compatible with Redis) on 127.0.0.1, and Mail, which catches every message the sites send. The \
 site tools look at the folder this server was started in unless you name a site.";
 
 /// What the server tells the client about itself, which says whether its tools change anything.

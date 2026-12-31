@@ -470,11 +470,12 @@ fn draw_databases(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
         lines.push(Line::raw(format!("{label} is off. Enter starts it; the first time, Devid downloads it.")));
     } else {
         let main = devid_daemon::db::Engine::parse(engine).map_or("root", devid_daemon::db::main_account);
-        let password = match engine {
-            "mongodb" => "its password is kept by Devid (Accounts… copies it)",
-            _ => "no password from this computer",
-        };
-        lines.push(Line::raw(format!("Main account: {main}, {password}")));
+        lines.push(Line::raw(match engine {
+            "mongodb" => format!("Main account: {main}, its password is kept by Devid (Accounts… copies it)"),
+            // D-073: no accounts.
+            "valkey" => format!("Memory:       at most {} MB; no password from this computer", d["memory"]["limit"]),
+            _ => format!("Main account: {main}, no password from this computer"),
+        }));
         if let Some(sock) = d["socket"].as_str() {
             lines.push(Line::raw(format!("Socket:       {}", tilde(sock))));
         }
@@ -489,8 +490,11 @@ fn draw_databases(frame: &mut Frame, app: &App, status: &Value, area: Rect) {
             lines.push(Line::styled(format!("Problem:      {e}"), bad(app)));
         }
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::styled("Another series: `devid db use <engine> <series>` (each has its own data).", dim));
+    // Valkey has one series (D-073).
+    if engine != "valkey" {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Another series: `devid db use <engine> <series>` (each has its own data).", dim));
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), info);
 }
 
@@ -668,6 +672,12 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
                 ),
                 InputFor::DbPort(engine) => {
                     (format!("{} port", label_of(engine)), "port", " from 1024; it restarts there · enter · esc")
+                }
+                InputFor::DbMemory => {
+                    ("Valkey's memory limit".to_string(), "MB", " 32 to 8192; it changes at once · enter · esc")
+                }
+                InputFor::ValkeyEnv => {
+                    ("Copy the .env lines for Valkey".to_string(), "site", " a site's name, as in blog · enter · esc")
                 }
             };
             popup(frame, 70, 5, &title, vec![Line::raw(format!(" {label}: {text}█")), hint(help)]);

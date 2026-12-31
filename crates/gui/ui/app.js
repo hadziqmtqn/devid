@@ -1731,6 +1731,8 @@ const DB_IDLE = { off: 'is off', paused: 'is stopped', stopped: 'is stopped', st
 const DB_NAME = /^[a-z_][a-z0-9_]{0,31}$/;
 /** A password of the user's own (db::check_password). */
 const DB_PASSWORD = /^[A-Za-z0-9._~!@#%^*+=-]{8,64}$/;
+/** The status with the databases this page has a tab for: Valkey's comes with its viewer (D-073, C4). */
+const knownDatabases = (st) => st.databases ? { ...st, databases: st.databases.filter((d) => DB_ENGINES[d.engine]) } : st;
 const dbLabel = (eng) => DB_ENGINES[eng]?.label || eng;
 const dbRunning = (st) => (st?.databases || []).filter((d) => d.state === 'running').length;
 const copyDb = (engine, name, password) => invoke('copy_db', { engine, name, password }).then((m) => toast(m), (e) => toast(String(e), true));
@@ -2486,7 +2488,7 @@ const forgetNode = () => { S.nd.asking = null; };
 /** After a change: the new list, before the page draws it. */
 async function nodeChanged(reply) {
   try {
-    S.status = await daemon({ cmd: 'status' });
+    S.status = knownDatabases(await daemon({ cmd: 'status' }));
     await askNode();
   } catch { /* the page's own load asks again */ }
   return reply;
@@ -3791,7 +3793,7 @@ function go(key) {
 
 async function refresh(force = false) {
   try {
-    S.status = await daemon({ cmd: 'status' });
+    S.status = knownDatabases(await daemon({ cmd: 'status' }));
     S.error = null;
   } catch (e) {
     S.status = null;

@@ -4,8 +4,8 @@
 //! - `php8.3`, `php8.4`, `php8.5`, `php8.6`: that version, wherever you are (D-053).
 //! - `nginx`, `caddy`, `mailpit`: Devid's own copies, set up to act on Devid's config (D-053).
 //! - `wp`: WP-CLI on the current folder's PHP, once `devid new wordpress` has downloaded it (D-063).
-//! - `mysql`, `mysqldump`, `mariadb`, `mariadb-dump`, `psql`, `pg_dump`, `pg_restore`, `mongosh`: the
-//!   clients of the series Devid runs, set to reach Devid's server unless told where to go (D-061).
+//! - `mysql`, `mysqldump`, `mariadb`, `mariadb-dump`, `psql`, `pg_dump`, `pg_restore`, `mongosh`,
+//!   `valkey-cli`: the clients of the series Devid runs, set to reach Devid's server unless told where to go (D-061).
 //!   Linked only once their engine is installed.
 //! - `node`, `npm`, `npx`, `corepack`, `yarn`, `pnpm`, `bun`, `bunx`, and the commands of packages
 //!   installed with `npm install -g`: on the Node.js of the current folder (`node::choose`), linked
@@ -302,6 +302,14 @@ fn db_client_command(paths: &Paths, name: &str, args: Vec<OsString>) -> Result<C
             }
             cmd.args(args);
         }
+        (Engine::Valkey, Some(port)) => {
+            // Its own options come first; what follows the command's name belongs to the command.
+            let given = valkey_options(&words).iter().any(|w| ["-h", "-p", "-s", "-u"].contains(w));
+            if !given {
+                cmd.arg("-p").arg(port.to_string());
+            }
+            cmd.args(args);
+        }
         (Engine::Mongodb, Some(port)) => {
             // A `host:port[/db]` address, unlike a script such as `db.x.find({a:1})`.
             let address = |w: &str| {
@@ -329,6 +337,57 @@ fn installed_bin(bin: PathBuf, engine: Engine, series: &str) -> Result<PathBuf, 
         bin.clone(),
         &format!("{} is missing; `devid db install {} {series}` puts it back", bin.display(), engine.name()),
     )
+}
+
+/// The options in front of `valkey-cli`'s command, without their values, so that `valkey-cli -n 1 set -h x`
+/// has only `-n`. The list is 9.1's options that take a value, less those of `--cluster`, which names its own server.
+fn valkey_options<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    const WITH_VALUE: [&str; 35] = [
+        "-h",
+        "-p",
+        "-s",
+        "-u",
+        "-t",
+        "-r",
+        "-i",
+        "-n",
+        "-a",
+        "-d",
+        "-D",
+        "-X",
+        "--pass",
+        "--user",
+        "--pattern",
+        "--quoted-pattern",
+        "--count",
+        "--lru-test",
+        "--intrinsic-latency",
+        "--rdb",
+        "--functions-rdb",
+        "--pipe-timeout",
+        "--memkeys-samples",
+        "--hotkeys-count",
+        "--eval",
+        "--show-pushes",
+        "--sni",
+        "--cacert",
+        "--cacertdir",
+        "--cert",
+        "--key",
+        "--tls-ciphers",
+        "--tls-ciphersuites",
+        "--test_hint",
+        "--test_hint_file",
+    ];
+    let mut options = Vec::new();
+    let mut rest = words.iter();
+    while let Some(word) = rest.next().filter(|w| w.starts_with('-')) {
+        options.push(*word);
+        if WITH_VALUE.contains(word) {
+            rest.next();
+        }
+    }
+    options
 }
 
 /// Whether the arguments of a MySQL or MariaDB client set one of these options: `--name`, `--name=…`, `-x`
@@ -391,8 +450,8 @@ mod tests {
         std::fs::remove_dir_all(&paths.home).unwrap();
     }
 
-    /// A Devid home with MySQL 8.4, MariaDB 11.8, PostgreSQL 18 and MongoDB 8.0 "installed", and `port`
-    /// saved for each engine (0: never started).
+    /// A Devid home with MySQL 8.4, MariaDB 11.8, PostgreSQL 18, MongoDB 8.0 and Valkey 9.1 "installed", and
+    /// `port` saved for each engine (0: never started).
     fn db_home(tag: &str, port: u16) -> Paths {
         let paths = home(tag);
         for (engine, series, programs) in [
@@ -400,6 +459,7 @@ mod tests {
             (Engine::Mariadb, "11.8", &["mariadbd", "mariadb", "mariadb-dump"][..]),
             (Engine::Postgresql, "18", &["postgres", "psql", "pg_dump", "pg_restore"][..]),
             (Engine::Mongodb, "8.0", &["mongod"][..]),
+            (Engine::Valkey, "9.1", &["valkey-server", "valkey-cli"][..]),
         ] {
             for program in programs {
                 let bin = db::bin(&paths, engine, series, program);
@@ -410,10 +470,12 @@ mod tests {
         std::fs::create_dir_all(db::mongosh(&paths).parent().unwrap()).unwrap();
         std::fs::write(db::mongosh(&paths), "").unwrap();
         let mut config = Config::load_or_create(&paths.config()).unwrap();
-        for (engine, series) in [("mysql", "8.4"), ("mariadb", "11.8"), ("postgresql", "18"), ("mongodb", "8.0")] {
+        for (engine, series) in
+            [("mysql", "8.4"), ("mariadb", "11.8"), ("postgresql", "18"), ("mongodb", "8.0"), ("valkey", "9.1")]
+        {
             config.databases.insert(
                 engine.into(),
-                devid_daemon::config::Database { series: series.into(), port, enabled: port != 0 },
+                devid_daemon::config::Database { series: series.into(), port, enabled: port != 0, memory: None },
             );
         }
         config.save(&paths.config()).unwrap();
@@ -445,6 +507,23 @@ mod tests {
         let maria = command("mariadb-dump", args(&["shop"]), &paths).unwrap();
         assert_eq!(maria.get_program(), db::bin(&paths, Engine::Mariadb, "11.8", "mariadb-dump"));
         assert_eq!(argv(&maria), ["--host=127.0.0.1", "--port=3307", "--user=root", "shop"]);
+        std::fs::remove_dir_all(&paths.home).unwrap();
+    }
+
+    #[test]
+    fn valkey_cli_reaches_devids_server_unless_told_otherwise() {
+        let paths = db_home("valkey", 6380);
+        let run = |list: &[&str]| argv(&command("valkey-cli", args(list), &paths).unwrap());
+        let cmd = command("valkey-cli", args(&[]), &paths).unwrap();
+        assert_eq!(cmd.get_program(), db::bin(&paths, Engine::Valkey, "9.1", "valkey-cli"));
+        assert_eq!(argv(&cmd), ["-p", "6380"]);
+        assert_eq!(run(&["-n", "1", "get", "a"]), ["-p", "6380", "-n", "1", "get", "a"]);
+        for own in [&["-p", "6379", "ping"][..], &["-h", "10.0.0.2"], &["-s", "/x.sock"], &["-u", "redis://h:1"]] {
+            assert_eq!(run(own), own, "the user's address wins");
+        }
+        assert_eq!(run(&["set", "-h", "x"])[..2], ["-p", "6380"], "a command's own words are no address");
+        assert_eq!(run(&["-n", "-h", "ping"])[..2], ["-p", "6380"], "nor is an option's value");
+        assert!(command("redis-cli", args(&[]), &paths).is_err(), "nobody's own command changes its server");
         std::fs::remove_dir_all(&paths.home).unwrap();
     }
 

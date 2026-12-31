@@ -1,7 +1,7 @@
 //! Phase 14 D2 (D-061): Devid installs a database from its database release, sets up the data,
 //! runs the server with the daemon and gives Devid its own account. Fake servers (a shell script
 //! and perl, which listen on the port and make the socket as the real ones do) stand in for MySQL,
-//! MariaDB, PostgreSQL and MongoDB; the real ones run in scripts/db-e2e.sh and windows-e2e.ps1. On
+//! MariaDB, PostgreSQL, MongoDB and Valkey; the real ones run in scripts/db-e2e.sh and windows-e2e.ps1. On
 //! Windows the stand-in program plays them, and each server stops through its own tool (D-066).
 
 mod common;
@@ -9,10 +9,6 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use std::{fs, net::TcpListener, path::Path};
-
-fn free_tcp_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
 
 /// The accounts file is the user's alone: mode 0600 on Unix. Windows' files under the profile
 /// inherit its access list, which W3d's checks look at.
@@ -42,6 +38,7 @@ fn unix_program(name: &str) -> String {
         "mariadbd" => mariadbd(),
         "postgres" => postgres(),
         "mongod" => mongod(),
+        "valkey-server" => valkey_server(),
         "initdb" => initdb(),
         "mysql" => client("mysql", "root"),
         "mariadb" => client("mariadb", "root"),
@@ -143,6 +140,50 @@ fn mongod() -> String {
     )
 }
 
+/// Valkey with the few commands the daemon sends, one connection at a time. What it holds is fixed, and
+/// whether it can save is up to a file in $DEVID_HOME.
+#[cfg(unix)]
+fn valkey_server() -> String {
+    logged(
+        "valkey-server",
+        r#"while [ $# -gt 0 ]; do case "$1" in
+  --port) shift; port="$1" ;;
+  --unixsocket) shift; sock="$1" ;;
+  --dir) shift; dir="$1" ;;
+  --include) shift; settings="$1" ;;
+esac; shift; done
+limit=$(sed -n 's/^maxmemory \([0-9]*\)mb$/\1/p' "$settings")
+echo "* Server initialized"
+if grep -q '^damaged' "$dir/dump.rdb" 2> /dev/null; then echo "\# Wrong signature trying to load DB from file"; exit 1; fi
+exec perl -MIO::Socket::INET -e '
+my ($port, $sock, $dir, $limit) = @ARGV;
+$limit *= 1048576;
+my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 5, ReuseAddr => 1)
+    or die "listen on $port: $!\n";
+if ($sock) { open(my $f, ">", $sock) or die; close $f; }
+$SIG{TERM} = sub { open(my $f, ">", "$dir/dump.rdb") or die; print $f "saved"; close $f; unlink $sock if $sock; exit 0 };
+$SIG{PIPE} = "IGNORE";
+while (1) {
+    my $c = $s->accept or next;
+    while (my $count = <$c>) {
+        my @words;
+        for (1 .. substr($count, 1)) { my $length = <$c>; my $word = <$c>; $word =~ s/\r\n//; push @words, $word; }
+        my $answer = "-ERR unknown command\r\n";
+        if ($words[0] eq "PING") { $answer = "+PONG\r\n"; }
+        if ($words[0] eq "CONFIG" and $words[3] =~ /^(\d+)mb$/) { $limit = $1 * 1048576; $answer = "+OK\r\n"; }
+        if ($words[0] eq "INFO") {
+            my $save = -e "$ENV{DEVID_HOME}/valkey-cannot-save" ? "err" : "ok";
+            my $info = "used_memory:1000000\r\nmaxmemory:$limit\r\nrdb_last_bgsave_status:$save\r\n";
+            $answer = "\$" . length($info) . "\r\n$info\r\n";
+        }
+        print $c $answer;
+    }
+    close $c;
+}
+' "$port" "$sock" "$dir" "$limit""#,
+    )
+}
+
 /// A client: logs its arguments, and its script (stdin, or mongosh's --file). It keeps the accounts
 /// a server would have in $DEVID_HOME/db-users-<name>, starting with the main one, so listing,
 /// new passwords and removals see the accounts made before (D3).
@@ -228,6 +269,7 @@ fn publish(root: &Path, rel: &Path, tag: &str, mysql: &str) {
         "mariadb": {"11.8": asset(root, rel, "mariadb-11.8", "11.8.10", &["mariadbd", "mariadb", "mariadb-admin", "mariadb-dump"])},
         "postgresql": {"18": asset(root, rel, "postgresql-18", "18.7", &["postgres", "initdb", "psql", "pg_ctl"])},
         "mongodb": {"8.0": asset(root, rel, "mongodb-8.0", "8.0.38", &["mongod"])},
+        "valkey": {"9.1": asset(root, rel, "valkey-9.1", "9.1.5", &["valkey-server", "valkey-cli"])},
         "mongosh": asset(root, rel, "mongosh", "2.14.3", &["mongosh"]),
     });
     fs::write(rel.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
@@ -259,26 +301,27 @@ fn password_in(text: &str) -> String {
 }
 
 /// A home with a database release and each engine's port in config.toml, and the daemon's env.
-fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 4], [(String, String); 2]) {
+fn setup(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, [u16; 5], [(String, String); 2]) {
     let root = temp_root(tag);
     let home = root.join("home");
     let rel = root.join("release");
     fs::create_dir_all(&rel).unwrap();
     fs::create_dir_all(&home).unwrap();
     publish(&root, &rel, "db-test-1", "8.4.13");
-    let ports = [free_tcp_port(), free_tcp_port(), free_tcp_port(), free_tcp_port()];
+    let ports = [(); 5].map(|()| free_tcp_port());
     fs::write(
         home.join("config.toml"),
         format!(
             "{}dns_port = {}\nupdate_check_minutes = 0\n\
              [databases.mysql]\nport = {}\n[databases.postgresql]\nport = {}\n[databases.mongodb]\nport = {}\n\
-             [databases.mariadb]\nport = {}\n",
+             [databases.mariadb]\nport = {}\n[databases.valkey]\nport = {}\n",
             test_ports(),
             free_udp_port(),
             ports[0],
             ports[1],
             ports[2],
-            ports[3]
+            ports[3],
+            ports[4]
         ),
     )
     .unwrap();
@@ -363,7 +406,7 @@ fn databases_install_start_stop_and_come_back() {
     // A series the release does not build for this computer.
     let missing = devid(&home, &["db", "install", "mysql", "9.7"]);
     assert!(stderr(&missing).contains("MySQL 9.7 is not built for this computer; it has 8.4"), "{}", stderr(&missing));
-    assert!(stderr(&devid(&home, &["db", "start", "redis"])).contains("unknown database"));
+    assert!(stderr(&devid(&home, &["db", "start", "sqlite"])).contains("unknown database"));
 
     // `devid stop` pauses a database like any service; `devid db stop` turns it off for good.
     let pid = pid_of(&home, "mysql");
@@ -412,7 +455,7 @@ fn databases_install_start_stop_and_come_back() {
 /// with a certificate and a temporary folder of its own, and has accounts and clients of its own.
 #[test]
 fn mariadb_runs_next_to_mysql() {
-    let (root, home, [my, _, _, maria], env) = setup("devid-db-maria");
+    let (root, home, [my, _, _, maria, _], env) = setup("devid-db-maria");
     let command = |name: &str| home.join(format!("bin/{name}{}", std::env::consts::EXE_SUFFIX));
     // The clients are links to an installed devid.
     fs::create_dir_all(home.join("bin")).unwrap();
@@ -483,7 +526,7 @@ fn mariadb_runs_next_to_mysql() {
 /// port, and removing a series while its data stays.
 #[test]
 fn accounts_env_port_and_remove() {
-    let (root, home, [my, pg, mongo, _], env) = setup("devid-db-acc");
+    let (root, home, [my, pg, mongo, ..], env) = setup("devid-db-acc");
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let daemon = start_daemon_env(&home, &env);
     let ok = |args: &[&str]| {
@@ -619,6 +662,106 @@ fn accounts_env_port_and_remove() {
     assert!(!home.join("db/mysql-8.4").exists() && home.join("data/mysql-8.4/mysql").is_dir());
     assert!(fails(&["db", "remove", "mysql", "8.4"]).contains("not installed"));
     assert!(fails(&["db", "remove", "mysql", "../../x"]).contains("not installed"));
+    daemon.stop();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Phase 22 (D-073): Valkey has no accounts and no databases to make. It has a memory limit that changes
+/// without a restart, `.env` lines for a site, and it says why it cannot start.
+#[test]
+fn valkey_memory_env_lines_and_damaged_data() {
+    let (root, home, [my, .., port], env) = setup("devid-db-valkey");
+    let command = |name: &str| home.join(format!("bin/{name}{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(home.join("bin")).unwrap();
+    fs::write(command("devid"), "").unwrap();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let daemon = start_daemon_env(&home, &env);
+    let ok = |args: &[&str]| {
+        let o = devid(&home, args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        out(&o)
+    };
+    let fails = |args: &[&str]| {
+        let o = devid(&home, args);
+        assert!(!o.status.success(), "{args:?} should fail: {}", out(&o));
+        stderr(&o)
+    };
+
+    // Off until it is started; Redis' name works too, and nothing takes over Redis' own command.
+    assert_eq!(database(&home, "valkey")["state"], "off");
+    let text = ok(&["db", "start", "redis"]);
+    assert!(text.contains(&format!("Valkey 9.1.5 runs on 127.0.0.1:{port}")), "{text}");
+    let log = calls(&home);
+    assert!(log.contains(&format!("valkey-server --bind 127.0.0.1 --port {port} ")), "{log}");
+    assert!(log.contains("--save 300 1 --maxmemory-policy volatile-lru"), "{log}");
+    assert!(command("valkey-cli").is_file() && !command("redis-cli").exists() && !command("valkey-server").exists());
+
+    // Its memory limit: a new one needs no restart, and the next start keeps it.
+    let pid = pid_of(&home, "valkey");
+    assert_eq!(ok(&["db", "memory", "valkey"]), "Valkey keeps at most 128 MB; it holds 1 MB\n");
+    let text = ok(&["db", "memory", "valkey", "256"]);
+    assert_eq!(text, "Valkey keeps at most 256 MB now, without a restart; it holds 1 MB\n");
+    assert_eq!(pid_of(&home, "valkey"), pid, "the same server");
+    assert!(ok(&["db"]).contains("memory: 1 MB of 256 MB"), "{}", ok(&["db"]));
+    assert!(fails(&["db", "memory", "valkey", "8"]).contains("from 32 to 8192 MB"));
+    assert!(fails(&["db", "memory", "mysql", "256"]).contains("only Valkey has a memory limit"));
+
+    // The lines of a site: the one of this folder, or the named one. No accounts, no databases.
+    let blog = root.join("sites/blog");
+    fs::create_dir_all(blog.join("app")).unwrap();
+    ok(&["link", "--path", blog.to_str().unwrap()]);
+    let here = std::process::Command::new(BIN)
+        .args(["db", "env", "valkey"])
+        .env("DEVID_HOME", &home)
+        .current_dir(blog.join("app"))
+        .output()
+        .unwrap();
+    let lines = out(&here);
+    assert!(lines.starts_with(&format!("REDIS_CLIENT=phpredis\nREDIS_HOST=127.0.0.1\nREDIS_PORT={port}\n")), "{lines}");
+    assert!(lines.contains("\nREDIS_PREFIX=blog:\nHORIZON_PREFIX=blog:horizon:\n"), "{lines}");
+    assert_eq!(stderr(&here), "", "no hint about DB_DATABASE");
+    assert_eq!(ok(&["db", "env", "valkey", "blog"]), lines);
+    assert!(fails(&["db", "env", "valkey"]).contains("name the site"));
+    assert!(fails(&["db", "env", "valkey", "Blog App"]).contains("use a site's name"));
+    for args in [&["db", "user", "add", "valkey", "blog"][..], &["db", "user", "list", "valkey"]] {
+        assert!(fails(args).contains("Valkey has no accounts"), "{args:?}");
+    }
+    assert!(fails(&["db", "create", "valkey", "blog"]).contains("Valkey has no databases to make"));
+
+    // A save that failed is a warning, not a stop.
+    fs::write(home.join("valkey-cannot-save"), "").unwrap();
+    assert!(ok(&["db"]).contains("warning: Valkey could not save its data"), "{}", ok(&["db"]));
+    fs::remove_file(home.join("valkey-cannot-save")).unwrap();
+    assert!(!ok(&["db"]).contains("warning"));
+
+    // Another port, which Laravel reads from a line of its own.
+    let port = free_tcp_port();
+    let text = ok(&["db", "port", "valkey", &port.to_string()]);
+    assert!(text.contains(&format!("runs on 127.0.0.1:{port} now; update REDIS_PORT")), "{text}");
+    assert!(fails(&["db", "port", "valkey", &my.to_string()]).contains("the port of Devid's MySQL"));
+
+    // With the daemon it stops, saves and comes back, and the files of a save cut off are gone.
+    let pid = pid_of(&home, "valkey");
+    let data = home.join("data").join("valkey-9.1");
+    daemon.stop();
+    assert!(!alive(pid), "the daemon stopped it");
+    assert_eq!(fs::read_to_string(data.join("dump.rdb")).unwrap(), "saved");
+    fs::write(data.join("temp-4242.rdb"), "half").unwrap();
+    let daemon = start_daemon_env(&home, &env);
+    wait_for("valkey again", || database(&home, "valkey")["state"] == "running");
+    assert!(!data.join("temp-4242.rdb").exists());
+    assert!(ok(&["db", "memory", "valkey"]).contains("at most 256 MB"));
+
+    // Data it cannot read: the reason and the file to move away, which then helps.
+    ok(&["db", "stop", "valkey"]);
+    fs::write(data.join("dump.rdb"), "damaged").unwrap();
+    let text = fails(&["db", "start", "valkey"]);
+    assert!(text.contains("cannot read its saved data") && text.contains("dump.rdb is damaged"), "{text}");
+    fs::remove_file(data.join("dump.rdb")).unwrap();
+    ok(&["db", "start", "valkey"]);
+    ok(&["db", "stop", "valkey"]);
+    assert!(ok(&["db", "remove", "valkey", "9.1"]).contains("its data stays in"));
+    assert!(data.is_dir() && !command("valkey-cli").exists());
     daemon.stop();
     fs::remove_dir_all(&root).unwrap();
 }

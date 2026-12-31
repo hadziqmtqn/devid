@@ -38,8 +38,8 @@ pub struct Spec {
     /// macOS's `ps -o comm=` shows the whole path; on Linux the orphan check compares the
     /// executable's path itself, since `comm` there is only the program's name.
     pub comm: &'static str,
-    /// Graceful stop: SIGQUIT for php-fpm and nginx, SIGTERM for Caddy, Apache, Mailpit, MySQL and
-    /// MongoDB (SIGQUIT makes Caddy quit abruptly and is not handled by Apache), SIGINT for
+    /// Graceful stop: SIGQUIT for php-fpm and nginx, SIGTERM for Caddy, Apache, Mailpit, MySQL, Valkey
+    /// and MongoDB (SIGQUIT makes Caddy quit abruptly and is not handled by Apache), SIGINT for
     /// PostgreSQL (its fast shutdown).
     pub stop_signal: Signal,
     /// How the service stops on Windows, which has no signals (D-066). None ends it at once, which
@@ -74,6 +74,12 @@ pub struct Spec {
     /// With this set, the service counts as starting until `ready_port` greets a connection
     /// (`ports::greets`), and a stop asks it only from then on.
     pub ready_greeting: bool,
+    /// Valkey listens before it has read its saved data, and ends if it cannot read it. With this set,
+    /// the service counts as starting until it answers a command on `ready_port` (`valkey::answers`).
+    pub ready_pong: bool,
+    /// Valkey's data folder: the files of saves that a kill cut off are deleted before each start
+    /// (`valkey::remove_cut_off_saves`).
+    pub cut_off_saves: Option<PathBuf>,
     /// Windows: start it with a restricted token, as pg_ctl starts PostgreSQL, which refuses to run
     /// with an administrator's token (`sys::start_restricted`). A daemon started from an elevated
     /// terminal, or with UAC off as on CI's runner, has one. Unix starts every service alike.
@@ -104,7 +110,8 @@ pub enum StopCommand {
     /// program runs if the event cannot be set.
     Event(&'static str, PathBuf, Vec<OsString>),
     /// A database's own shutdown (`db::Admin::shutdown`): `mysqladmin shutdown`, `pg_ctl stop`
-    /// in fast mode, and MongoDB's `shutdown` command, since `mongod --shutdown` is Linux-only.
+    /// in fast mode, Valkey's `SHUTDOWN`, and MongoDB's `shutdown` command, since `mongod --shutdown` is
+    /// Linux-only.
     Database { home: PathBuf, engine: crate::db::Engine, series: String, port: u16 },
 }
 
@@ -293,6 +300,9 @@ fn watch(name: &str, slot: &Slot) {
         if let Some(file) = &slot.spec.ready_file {
             let _ = fs::remove_file(file);
         }
+        if let Some(data) = &slot.spec.cut_off_saves {
+            crate::valkey::remove_cut_off_saves(data);
+        }
         let spawning = Instant::now();
         let mut child = match start(&slot.spec) {
             Ok(child) => child,
@@ -346,9 +356,10 @@ fn wait_ready(name: &str, spawned: Instant, slot: &Slot, child: &mut Running) ->
         // port every 100 ms left about 70 of them waiting at once (2026-12-18).
         if spec.ready_file.as_ref().is_none_or(|f| f.exists())
             && (!spec.ready_in_pid_file || fs::read_to_string(&spec.pid_file).is_ok_and(|t| says_ready(&t, child.id())))
-            && spec.ready_port.is_none_or(|port| match spec.ready_greeting {
-                true => crate::ports::greets(port),
-                false => spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port),
+            && spec.ready_port.is_none_or(|port| match (spec.ready_greeting, spec.ready_pong) {
+                (true, _) => crate::ports::greets(port),
+                (_, true) => crate::valkey::answers(port),
+                _ => spec.ready_redirect.is_some_and(crate::ports::in_use) || crate::ports::in_use(port),
             })
         {
             slot.ready.store(true, Ordering::SeqCst);
@@ -603,6 +614,8 @@ mod tests {
             ready_file: None,
             ready_in_pid_file: false,
             ready_greeting: false,
+            ready_pong: false,
+            cut_off_saves: None,
             restricted: false,
             console: false,
         }
@@ -864,6 +877,43 @@ mod tests {
         };
         run("late", false);
         run("early", true);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D-073: Valkey accepts connections while it still reads its data, so it is running only once it
+    /// answers a command; the files of a save that a kill cut off are gone before it starts.
+    #[test]
+    fn a_valkey_server_counts_as_starting_until_it_answers() {
+        let dir = temp_dir("valkey");
+        for name in ["temp-4242.rdb", "dump.rdb"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut spec = service("exec sleep 30");
+        spec.ready_port = Some(listener.local_addr().unwrap().port());
+        spec.ready_pong = true;
+        spec.cut_off_saves = Some(dir.clone());
+        let loaded = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&loaded);
+        thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = conn.unwrap();
+                let _ = io::Read::read(&mut conn, &mut [0; 64]);
+                let answer: &[u8] = match told.load(Ordering::SeqCst) {
+                    true => b"+PONG\r\n",
+                    false => b"-LOADING Valkey is loading the dataset in memory\r\n",
+                };
+                let _ = io::Write::write_all(&mut conn, answer);
+            }
+        });
+        let sup = Supervisor::new();
+        sup.reconcile(&BTreeMap::from([("valkey".to_string(), spec)]));
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(sup.state()["valkey"], ProcState::Starting, "it still reads its data");
+        assert!(!dir.join("temp-4242.rdb").exists() && dir.join("dump.rdb").exists());
+        loaded.store(true, Ordering::SeqCst);
+        wait_until("running", || matches!(sup.state()["valkey"], ProcState::Running(_)));
+        sup.stop_all();
         fs::remove_dir_all(&dir).unwrap();
     }
 

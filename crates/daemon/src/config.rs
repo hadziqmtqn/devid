@@ -37,8 +37,8 @@ pub struct Config {
     pub apps: BTreeMap<String, App>,
     /// Mail (D-049): Mailpit catches the mail apps send.
     pub mail: Mail,
-    /// Databases (D-061): one server per engine ("mysql", "mariadb", "postgresql", "mongodb"), off until
-    /// `devid db start` starts it.
+    /// Databases (D-061): one server per engine ("mysql", "mariadb", "postgresql", "mongodb",
+    /// "valkey"), off until `devid db start` starts it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub databases: BTreeMap<String, Database>,
     /// Node.js, Bun and pnpm (D-072): whose copy is the default, and the sites with a Node.js of
@@ -91,6 +91,9 @@ pub struct Database {
     pub port: u16,
     /// Starts with the daemon; `devid db stop` turns it off.
     pub enabled: bool,
+    /// Valkey's memory limit in MB, once the user changed it (D-073).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
 }
 
 /// `[mail]`: whether Devid runs Mailpit (D-049) and how.
@@ -274,7 +277,7 @@ mod tests {
 
         fs::write(&path, "[databases.mysql]\nseries = \"8.4\"\nport = 3307\nenabled = true\n").unwrap();
         let dbs = Config::load_or_create(&path).unwrap().databases;
-        assert_eq!(dbs["mysql"], Database { series: "8.4".into(), port: 3307, enabled: true });
+        assert_eq!(dbs["mysql"], Database { series: "8.4".into(), port: 3307, enabled: true, memory: None });
         Config::default().save(&path).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("databases"), "no empty [databases] table");
 

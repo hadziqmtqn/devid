@@ -1,12 +1,14 @@
-//! Databases (D-061, Phase 14): Devid installs MySQL, MariaDB (D-071, Phase 20), PostgreSQL and
-//! MongoDB from devid-binaries' `db-latest` release (D-058) and runs one server per engine under the
-//! supervisor, on 127.0.0.1. Binaries live in `db/<engine>-<series>`; data lives in
+//! Databases (D-061, Phase 14): Devid installs MySQL, MariaDB (D-071, Phase 20), PostgreSQL, MongoDB
+//! and Valkey (D-073, Phase 22; see `valkey`) from devid-binaries' `db-latest` release (D-058) and runs
+//! one server per engine under the supervisor, on 127.0.0.1. Binaries live in `db/<engine>-<series>`; data lives in
 //! `data/<engine>-<series>`, which nothing in Devid deletes without being asked. The settings are D1's
 //! (docs/roadmap/phase-14.md), and K1's for MariaDB (docs/roadmap/phase-20.md).
 
 use crate::{
+    config,
     paths::Paths,
     supervisor::{Spec, StopCommand},
+    valkey,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,15 +28,16 @@ pub enum Engine {
     Mariadb,
     Postgresql,
     Mongodb,
+    Valkey,
 }
 
-pub const ENGINES: [Engine; 4] = [Engine::Mysql, Engine::Mariadb, Engine::Postgresql, Engine::Mongodb];
+pub const ENGINES: [Engine; 5] = [Engine::Mysql, Engine::Mariadb, Engine::Postgresql, Engine::Mongodb, Engine::Valkey];
 
 /// A database gets this long to stop cleanly before SIGKILL; D1's idle servers stopped within 1.5 s.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The longest unix socket path: macOS's sun_path holds 104 bytes with the final NUL. MySQL and
-/// MariaDB refuse to start with a longer one (D1); PostgreSQL and MongoDB then run without a socket.
+/// MariaDB refuse to start with a longer one (D1); the others then run without a socket.
 pub const SOCKET_MAX: usize = 103;
 
 /// pg_hba.conf for Devid's PostgreSQL (D-061, D1): the socket in `run/` (only the user can open it)
@@ -70,6 +73,7 @@ impl Engine {
             Engine::Mariadb => "mariadb",
             Engine::Postgresql => "postgresql",
             Engine::Mongodb => "mongodb",
+            Engine::Valkey => "valkey",
         }
     }
 
@@ -79,6 +83,7 @@ impl Engine {
             Engine::Mariadb => "MariaDB",
             Engine::Postgresql => "PostgreSQL",
             Engine::Mongodb => "MongoDB",
+            Engine::Valkey => "Valkey",
         }
     }
 
@@ -88,6 +93,8 @@ impl Engine {
             "mariadb" | "maria" => Some(Engine::Mariadb),
             "postgresql" | "postgres" | "pgsql" | "pg" => Some(Engine::Postgresql),
             "mongodb" | "mongo" => Some(Engine::Mongodb),
+            // The word people know for it (D-073).
+            "valkey" | "redis" => Some(Engine::Valkey),
             _ => None,
         }
     }
@@ -98,6 +105,7 @@ impl Engine {
             Engine::Mysql | Engine::Mariadb => 3306,
             Engine::Postgresql => 5432,
             Engine::Mongodb => 27017,
+            Engine::Valkey => 6379,
         }
     }
 
@@ -108,6 +116,7 @@ impl Engine {
             Engine::Mariadb => "11.8",
             Engine::Postgresql => "18",
             Engine::Mongodb => "8.0",
+            Engine::Valkey => "9.1",
         }
     }
 
@@ -117,6 +126,7 @@ impl Engine {
             Engine::Mariadb => "mariadbd",
             Engine::Postgresql => "postgres",
             Engine::Mongodb => "mongod",
+            Engine::Valkey => "valkey-server",
         }
     }
 
@@ -128,6 +138,21 @@ impl Engine {
             Engine::Mariadb => "/db/mariadb-",
             Engine::Postgresql => "/db/postgresql-",
             Engine::Mongodb => "/db/mongodb-",
+            Engine::Valkey => "/db/valkey-",
+        }
+    }
+
+    /// Whether it has accounts, and databases to make; Valkey has neither (D-073).
+    pub fn has_accounts(self) -> bool {
+        self != Engine::Valkey
+    }
+
+    /// The line of a Laravel app's `.env` that holds the server's port. MongoDB's is part of `DB_URI`.
+    pub fn port_key(self) -> &'static str {
+        match self {
+            Engine::Mongodb => "DB_URI",
+            Engine::Valkey => "REDIS_PORT",
+            _ => "DB_PORT",
         }
     }
 
@@ -240,7 +265,7 @@ pub fn installed_series(paths: &Paths, engine: Engine) -> Vec<String> {
     out
 }
 
-/// Where the server's unix socket goes: one MySQL and one MariaDB run at a time, PostgreSQL and
+/// Where the server's unix socket goes: one server of each engine runs at a time, and PostgreSQL and
 /// MongoDB name theirs after the port.
 pub fn socket(paths: &Paths, engine: Engine, port: u16) -> PathBuf {
     paths.run_dir().join(match engine {
@@ -248,6 +273,7 @@ pub fn socket(paths: &Paths, engine: Engine, port: u16) -> PathBuf {
         Engine::Mariadb => "mariadb.sock".to_string(),
         Engine::Postgresql => format!(".s.PGSQL.{port}"),
         Engine::Mongodb => format!("mongodb-{port}.sock"),
+        Engine::Valkey => "valkey.sock".to_string(),
     })
 }
 
@@ -311,7 +337,7 @@ pub(crate) fn put_in_place(from: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Whether the data folder is set up: MySQL's system schema, MariaDB's and its certificate,
-/// PostgreSQL's PG_VERSION, or MongoDB's folder.
+/// PostgreSQL's PG_VERSION, or MongoDB's or Valkey's folder.
 pub fn initialized(paths: &Paths, engine: Engine, series: &str) -> bool {
     let d = data(paths, engine, series);
     match engine {
@@ -321,14 +347,14 @@ pub fn initialized(paths: &Paths, engine: Engine, series: &str) -> bool {
             d.join("mysql").is_dir() && cert.is_file() && key.is_file()
         }
         Engine::Postgresql => d.join("PG_VERSION").is_file(),
-        Engine::Mongodb => d.is_dir(),
+        Engine::Mongodb | Engine::Valkey => d.is_dir(),
     }
 }
 
 /// Set up the data folder once (D1): MySQL and MariaDB without a root password; PostgreSQL with
 /// `trust` and Devid's own pg_hba.conf, since initdb refuses a password method for TCP unless the
-/// superuser has a password; an empty folder for MongoDB, whose accounts come at its first start
-/// (`bootstrap`).
+/// superuser has a password; an empty folder for Valkey, and for MongoDB, whose accounts come at its
+/// first start (`bootstrap`).
 pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
     if initialized(paths, engine, series) {
         return Ok(());
@@ -360,7 +386,7 @@ pub fn init(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
             "initdb",
         )
         .and_then(|_| fs::write(d.join("pg_hba.conf"), PG_HBA)),
-        Engine::Mongodb => fs::create_dir_all(&d),
+        Engine::Mongodb | Engine::Valkey => fs::create_dir_all(&d),
     };
     if let Err(e) = done {
         // A half-made folder would make the next try fail ("the data directory has files in it").
@@ -449,7 +475,8 @@ fn tail(text: &str, n: usize) -> &str {
 ///   of its own (K1);
 /// - PostgreSQL with 32 MB of shared buffers and 50 connections;
 /// - MongoDB with access control, a 0.25 GB cache, no diagnostic data, and on Linux its bundled
-///   OpenSSL 3 (D-058).
+///   OpenSSL 3 (D-058);
+/// - Valkey as `valkey::args` says (D-073).
 pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
     let d = data(paths, engine, series);
     let sock = socket(paths, engine, port);
@@ -546,13 +573,20 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
             ]);
             (args, pid, crate::sys::SIGTERM)
         }
+        // SIGTERM saves first. It takes about a second, since Valkey looks for it once a second (C1).
+        Engine::Valkey => (
+            valkey::args(paths, series, port, sockets.then_some(sock.as_path())),
+            run_dir.join("valkey.pid"),
+            crate::sys::SIGTERM,
+        ),
     };
     Spec {
         program: bin(paths, engine, series, engine.server()),
         args,
         env: library_path(paths, engine, series),
         pid_file,
-        write_pid: false,
+        // On Windows Valkey would write MSYS2's pid of itself, which is not Windows'.
+        write_pid: engine == Engine::Valkey,
         comm: engine.comm(),
         stop_signal,
         // Windows has no signals (D-066): the server's own shutdown, as Devid's account.
@@ -572,6 +606,8 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
         // PostgreSQL listens on both while it still starts up, and turns connections away.
         ready_in_pid_file: engine == Engine::Postgresql,
         ready_greeting: engine == Engine::Mariadb,
+        ready_pong: engine == Engine::Valkey,
+        cut_off_saves: (engine == Engine::Valkey).then_some(d),
         // PostgreSQL refuses an administrator's token on Windows; pg_ctl starts it with a
         // restricted one, and so does the supervisor (D-066).
         restricted: engine == Engine::Postgresql,
@@ -579,11 +615,13 @@ pub fn spec(paths: &Paths, engine: Engine, series: &str, port: u16) -> Spec {
     }
 }
 
-/// Make what a server needs besides its data before it starts: MariaDB's folder for temporary files,
-/// in `run/`, which may have been emptied since the last start.
-pub fn prepare(paths: &Paths, engine: Engine, series: &str) -> io::Result<()> {
+/// Make what a server needs besides its data before it starts, in `run/`, which may have been emptied
+/// since the last start: MariaDB's folder for temporary files, and Valkey's memory limit. It also runs
+/// while the server does, after any change in Devid.
+pub fn prepare(paths: &Paths, engine: Engine, d: &config::Database) -> io::Result<()> {
     match engine {
-        Engine::Mariadb => fs::create_dir_all(mariadb_tmp(paths, series)),
+        Engine::Mariadb => fs::create_dir_all(mariadb_tmp(paths, &d.series)),
+        Engine::Valkey => valkey::write_settings(paths, d.memory.unwrap_or(valkey::MEMORY_MB)),
         _ => Ok(()),
     }
 }
@@ -672,7 +710,7 @@ pub fn password() -> String {
     out
 }
 
-/// Each engine's main account: `root`, or PostgreSQL's `postgres`.
+/// Each engine's main account: `root`, or PostgreSQL's `postgres`. Valkey has none (`has_accounts`).
 pub fn main_account(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgresql => "postgres",
@@ -710,10 +748,11 @@ pub fn check_password(password: &str) -> Result<(), String> {
 /// Devid's own way into a server it just started for the first time (D-061): MySQL and MariaDB get the
 /// account `devid`, MongoDB the administrator `devid` (through MongoDB's localhost exception, D1) and the
 /// main account `root`, all with generated passwords kept in `accounts.toml`. PostgreSQL needs
-/// none: its socket and `postgres` from this computer are trusted. Does nothing once done.
+/// none: its socket and `postgres` from this computer are trusted. Valkey has no accounts. Does nothing
+/// once done.
 pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::Result<()> {
     let file = accounts_file(paths, engine, series);
-    if engine == Engine::Postgresql || file.exists() {
+    if matches!(engine, Engine::Postgresql | Engine::Valkey) || file.exists() {
         return Ok(());
     }
     let mut accounts = Accounts { devid: password(), users: BTreeMap::new() };
@@ -747,7 +786,7 @@ pub fn bootstrap(paths: &Paths, engine: Engine, series: &str, port: u16) -> io::
             )?;
             accounts.users.insert("root".into(), Account { password: root, database: Some("admin".into()) });
         }
-        Engine::Postgresql => unreachable!(),
+        Engine::Postgresql | Engine::Valkey => unreachable!(),
     }
     write_accounts(&file, &accounts)
 }
@@ -847,6 +886,7 @@ impl<'a> Admin<'a> {
 
     fn accounts(&self) -> io::Result<Accounts> {
         match self.engine {
+            Engine::Valkey => Err(err(valkey::NO_ACCOUNTS)),
             Engine::Postgresql => Ok(read_accounts(self.paths, self.engine, self.series).unwrap_or_default()),
             _ => read_accounts(self.paths, self.engine, self.series).filter(|a| !a.devid.is_empty()).ok_or_else(|| {
                 err(format!(
@@ -875,7 +915,7 @@ impl<'a> Admin<'a> {
                     .env_remove("PGPASSWORD");
                 feed(&mut cmd, sql, "psql")
             }
-            Engine::Mongodb => unreachable!("MongoDB takes scripts"),
+            Engine::Mongodb | Engine::Valkey => unreachable!("neither takes SQL"),
         }
     }
 
@@ -904,19 +944,21 @@ impl<'a> Admin<'a> {
     /// while Windows ends the session (on the VM, 2026-12-18): MySQL's event `mysqld<pid>_shutdown`
     /// (the pid is its monitor's, the process Devid starts), MariaDB's `MySQLShutdown<pid>` (K1), and
     /// PostgreSQL's signal pipe, which gets SIGINT (2), a fast shutdown, as `pg_ctl stop -m fast` sends
-    /// it. MongoDB has neither.
+    /// it. MongoDB and Valkey have neither.
     pub fn signal_shutdown(engine: Engine, pid: u32) -> io::Result<()> {
         match engine {
             Engine::Mysql => crate::sys::set_named_event(&format!("mysqld{pid}_shutdown")),
             Engine::Mariadb => crate::sys::set_named_event(&format!("MySQLShutdown{pid}")),
             Engine::Postgresql => crate::sys::call_pipe(&format!(r"\\.\pipe\pgsignal_{pid}"), 2),
             Engine::Mongodb => Err(io::Error::new(io::ErrorKind::Unsupported, "MongoDB stops through mongosh")),
+            Engine::Valkey => Err(io::Error::new(io::ErrorKind::Unsupported, "Valkey stops through its port")),
         }
     }
 
     /// Ask the server to stop cleanly, where no signal can (Windows, D-066): `mysqladmin shutdown` or
-    /// `mariadb-admin shutdown` as Devid's account, `pg_ctl stop` in fast mode, or MongoDB's `shutdown`
-    /// command as its administrator. Before Devid's account exists, `root` has no password and MongoDB's
+    /// `mariadb-admin shutdown` as Devid's account, `pg_ctl stop` in fast mode, Valkey's `SHUTDOWN`, sent
+    /// from here so that it also works at a sign-out, or MongoDB's `shutdown` command as its
+    /// administrator. Before Devid's account exists, `root` has no password and MongoDB's
     /// localhost exception lets this computer in. MongoDB closes the connection as it stops, so
     /// mongosh may report a failure that is none.
     pub fn shutdown(&self) -> io::Result<()> {
@@ -935,6 +977,9 @@ impl<'a> Admin<'a> {
                 let mut cmd = Command::new(bin(self.paths, Engine::Postgresql, self.series, "pg_ctl"));
                 cmd.args(["stop", "-D"]).arg(data(self.paths, self.engine, self.series)).args(["-m", "fast", "-W"]);
                 feed(&mut cmd, "", "pg_ctl").map(drop)
+            }
+            (Engine::Valkey, _) => {
+                valkey::shutdown(self.port, &bin(self.paths, self.engine, self.series, self.engine.server()))
             }
             (Engine::Mongodb, devid) => {
                 let auth = devid
@@ -972,6 +1017,7 @@ impl<'a> Admin<'a> {
                 "db.getSiblingDB('admin').system.users.find({user: {$ne: 'devid'}}, {user: 1}).toArray()\
                  .forEach(u => print(u.user));",
             )?,
+            Engine::Valkey => return Err(err(valkey::NO_ACCOUNTS)),
         };
         let mut users: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
         users.sort();
@@ -1025,6 +1071,7 @@ impl<'a> Admin<'a> {
                     quote(password)
                 ))?;
             }
+            Engine::Valkey => return Err(err(valkey::NO_ACCOUNTS)),
         }
         let database = match self.engine {
             Engine::Mongodb => Some(database.unwrap_or(name).to_string()),
@@ -1058,6 +1105,7 @@ impl<'a> Admin<'a> {
                     quote(password)
                 ))?;
             }
+            Engine::Valkey => return Err(err(valkey::NO_ACCOUNTS)),
         }
         let entry = accounts.users.entry(name.into()).or_default();
         entry.password = password.into();
@@ -1088,6 +1136,7 @@ impl<'a> Admin<'a> {
                 let db = self.mongo_db(&accounts, name)?;
                 self.js(&format!("db.getSiblingDB({}).dropUser({});", quote(&db), quote(name)))?;
             }
+            Engine::Valkey => return Err(err(valkey::NO_ACCOUNTS)),
         }
         accounts.users.remove(name);
         self.save(&accounts)
@@ -1127,6 +1176,7 @@ impl<'a> Admin<'a> {
                 self.sql("postgres", &format!("ALTER ROLE {name} {createdb};\n")).map(|_| ())
             }
             Engine::Mongodb => Err(err(NO_MONGO_CREATE)),
+            Engine::Valkey => Err(err(valkey::NO_ACCOUNTS)),
         }
     }
 
@@ -1143,7 +1193,7 @@ impl<'a> Admin<'a> {
             Engine::Postgresql => {
                 self.sql("postgres", &format!("SELECT 1 FROM pg_roles WHERE rolname = '{name}' AND rolcreatedb;\n"))?
             }
-            Engine::Mongodb => return Ok(false),
+            Engine::Mongodb | Engine::Valkey => return Ok(false),
         };
         Ok(out.trim().parse::<u64>().is_ok_and(|n| n > 0))
     }
@@ -1154,6 +1204,7 @@ impl<'a> Admin<'a> {
             Engine::Mysql | Engine::Mariadb => self.sql("", &format!("CREATE DATABASE `{name}`;\n")).map(|_| ()),
             Engine::Postgresql => self.sql("postgres", &format!("CREATE DATABASE {name};\n")).map(|_| ()),
             Engine::Mongodb => Ok(()),
+            Engine::Valkey => Err(err(valkey::NO_DATABASES)),
         }
     }
 
@@ -1229,7 +1280,7 @@ fn quote(text: &str) -> String {
 }
 
 /// The `.env` lines a Laravel app needs for an account (D-061). On MongoDB, `DB_URI` carries the
-/// account and the database it lives in (laravel-mongodb reads it).
+/// account and the database it lives in (laravel-mongodb reads it). Valkey's are `valkey::env_lines`.
 pub fn env_lines(engine: Engine, port: u16, user: &str, password: &str, database: Option<&str>) -> Vec<String> {
     match engine {
         Engine::Mongodb => {
@@ -1273,15 +1324,17 @@ fn uri_escape(text: &str) -> String {
 
 /// The clients Devid puts in `~/.devid/bin` once an engine is installed (D-053), each set to reach
 /// Devid's own server unless told otherwise.
-pub const CLIENTS: [&str; 8] =
-    ["mysql", "mysqldump", "mariadb", "mariadb-dump", "psql", "pg_dump", "pg_restore", "mongosh"];
+pub const CLIENTS: [&str; 9] =
+    ["mysql", "mysqldump", "mariadb", "mariadb-dump", "psql", "pg_dump", "pg_restore", "mongosh", "valkey-cli"];
 
 pub fn clients(engine: Engine) -> &'static [&'static str] {
     match engine {
         Engine::Mysql => &CLIENTS[0..2],
         Engine::Mariadb => &CLIENTS[2..4],
         Engine::Postgresql => &CLIENTS[4..7],
-        Engine::Mongodb => &CLIENTS[7..],
+        Engine::Mongodb => &CLIENTS[7..8],
+        // Never `redis-cli`, so nobody's own command changes its server (D-073).
+        Engine::Valkey => &CLIENTS[8..],
     }
 }
 
@@ -1326,9 +1379,10 @@ mod tests {
         assert_eq!(Engine::parse("postgres"), Some(Engine::Postgresql));
         assert_eq!(Engine::parse("pg"), Some(Engine::Postgresql));
         assert_eq!(Engine::parse("mongo"), Some(Engine::Mongodb));
-        assert_eq!(Engine::parse("redis"), None);
+        assert_eq!((Engine::parse("valkey"), Engine::parse("Redis")), (Some(Engine::Valkey), Some(Engine::Valkey)));
+        assert_eq!(Engine::parse("memcached"), None);
         let ports: Vec<u16> = ENGINES.iter().map(|e| e.usual_port()).collect();
-        assert_eq!(ports, [3306, 3306, 5432, 27017]);
+        assert_eq!(ports, [3306, 3306, 5432, 27017, 6379]);
     }
 
     /// D1's settings, and the paths: binaries in db/, data in data/, logs in log/. Paths are compared
@@ -1441,7 +1495,7 @@ mod tests {
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&key).unwrap().permissions()) & 0o777, 0o600);
         init(&p, Engine::Mariadb, "11.8").unwrap();
         assert_eq!(fs::read_to_string(&key).unwrap(), made, "made once");
-        prepare(&p, Engine::Mariadb, "11.8").unwrap();
+        prepare(&p, Engine::Mariadb, &config::Database { series: "11.8".into(), ..Default::default() }).unwrap();
         assert!(mariadb_tmp(&p, "11.8").is_dir());
         fs::remove_dir_all(&home).unwrap();
     }
@@ -1589,6 +1643,8 @@ mod tests {
         assert_eq!(clients(Engine::Mariadb), ["mariadb", "mariadb-dump"]);
         assert_eq!(clients(Engine::Postgresql), ["psql", "pg_dump", "pg_restore"]);
         assert_eq!(clients(Engine::Mongodb), ["mongosh"]);
+        assert_eq!(clients(Engine::Valkey), ["valkey-cli"]);
+        assert_eq!(client_engine("redis-cli"), None, "nobody's own command changes its server");
         assert_eq!(client_engine("mongosh"), Some(Engine::Mongodb));
         assert_eq!(client_engine("mysqldump"), Some(Engine::Mysql), "MariaDB never takes MySQL's names");
         assert_eq!(client_engine("php"), None);

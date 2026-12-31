@@ -61,6 +61,20 @@ pub fn holder(port: u16) -> Option<String> {
     crate::sys::port_holders(port, false).first().map(|(pid, program)| describe(*pid, program.as_deref()))
 }
 
+/// Whether the program listening on `port` is `program`, for a server Devid is about to stop through its
+/// port. Only Windows asks (D-066); elsewhere a signal goes to the process itself.
+pub fn held_by(port: u16, program: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    return crate::sys::port_holders(port, false)
+        .iter()
+        .any(|(pid, _)| crate::sys::runs_program(*pid as i32, program) == Some(true));
+    #[cfg(unix)]
+    {
+        let _ = program;
+        in_use(port)
+    }
+}
+
 /// A process that holds a port, as setup and `devid doctor` name it. On Windows, pid 4 is the
 /// System process: HTTP.sys, which IIS and other Windows services listen through (D-066).
 pub fn describe(pid: u32, program: Option<&std::path::Path>) -> String {
