@@ -569,7 +569,7 @@ const server = (more) => ({ engine: 'valkey', state: 'running', enabled: true, s
 let valkey = server(), health = { names: 5, memory: { limit: 128, used: 3 * 1048576, raise: null }, warning: null };
 const hex = (name) => Buffer.from(name).toString('hex');
 const item = (full, kind, site, name, more = {}) => ({ id: hex(full), db: 0, kind, site, name, full, helper: false, left: null, ...more });
-const code = '5c785c036466adea360111aa28563bfd556b5fba', token = '8fK2aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uVq9Zt';
+const code = '5c785c03' + '0'.repeat(32), token = '8fK2' + 'x'.repeat(32) + 'q9Zt';
 const jobs = { waiting: 2, later: 1, running: 1 };
 let things = [
   item('shop:queues:default', 'queue', 'shop', 'default', { jobs }),
