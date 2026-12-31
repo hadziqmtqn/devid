@@ -194,6 +194,10 @@ enum Command {
         /// runs the dev server. Your own copy if you have one, else Devid's, which it asks to install
         #[arg(long, value_parser = ["npm", "pnpm", "yarn", "bun"])]
         pm: Option<String>,
+        /// Laravel: Devid's Valkey for the cache, the queue and sessions, started if it is off. The names in it
+        /// start with the project's own
+        #[arg(long)]
+        valkey: bool,
         /// Open the site in the browser when it is ready
         #[arg(long)]
         open: bool,
@@ -866,13 +870,15 @@ fn run(command: Command, paths: &Paths) -> Result<(), String> {
             })
         }
         Command::ShellPath { state } => shell_path(paths, state.as_deref()),
-        Command::New { template, name, path, php, db, kit, multisite, pm, open, yes, list } => match (template, name) {
-            (Some(template), Some(name)) if !list => {
-                new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, pm, open, yes })
+        Command::New { template, name, path, php, db, kit, multisite, pm, valkey, open, yes, list } => {
+            match (template, name) {
+                (Some(template), Some(name)) if !list => {
+                    new_project(paths, NewArgs { template, name, path, php, db, kit, multisite, pm, valkey, open, yes })
+                }
+                (Some(_), None) if !list => Err("name the project: `devid new <template> <name>`".into()),
+                _ => send(Request::NewTemplates).map(|v| print_templates(&v["templates"])),
             }
-            (Some(_), None) if !list => Err("name the project: `devid new <template> <name>`".into()),
-            _ => send(Request::NewTemplates).map(|v| print_templates(&v["templates"])),
-        },
+        }
         Command::Park { path } => {
             send(Request::Park { path: abs(path)? }).map(|v| println!("parked {}", v["parked"].as_str().unwrap_or("?")))
         }
@@ -1845,6 +1851,7 @@ struct NewArgs {
     kit: Option<String>,
     multisite: Option<String>,
     pm: Option<String>,
+    valkey: bool,
     open: bool,
     yes: bool,
 }
@@ -1892,6 +1899,7 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
         kit: a.kit,
         multisite: a.multisite,
         pm: a.pm,
+        valkey: a.valkey,
     };
     // D-072: without a Node.js that fits, or without the package manager, the job stops before it
     // makes anything. Each is offered once.
@@ -1920,6 +1928,9 @@ fn new_project(paths: &Paths, a: NewArgs) -> Result<(), String> {
             s(&acc["name"]),
             s(&acc["password"])
         );
+    }
+    if let Some(port) = v["valkey"].as_u64() {
+        println!("  Valkey   cache, queue and sessions, on port {port}; its names there start with {}:", s(&v["name"]));
     }
     if v["admin"].is_object() {
         println!(

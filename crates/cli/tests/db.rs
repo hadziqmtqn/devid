@@ -689,6 +689,12 @@ fn valkey_memory_env_lines_and_damaged_data() {
 
     // Off until it is started; Redis' name works too, and nothing takes over Redis' own command.
     assert_eq!(database(&home, "valkey")["state"], "off");
+    // What the app says before that: the build it would download, and that there is nothing to look at.
+    let offered = request_json(&home, r#"{"cmd":"db_list","available":true}"#);
+    assert_eq!(offered["builds"]["valkey"]["version"], "9.1.5", "{offered}");
+    assert!(offered["builds"]["valkey"]["size"].as_u64().is_some_and(|n| n > 0), "{offered}");
+    let look = request_json(&home, r#"{"cmd":"valkey_browse"}"#);
+    assert!(look["error"].as_str().is_some_and(|e| e.contains("Valkey is not on")), "{look}");
     let text = ok(&["db", "start", "redis"]);
     assert!(text.contains(&format!("Valkey 9.1.5 runs on 127.0.0.1:{port}")), "{text}");
     let log = calls(&home);

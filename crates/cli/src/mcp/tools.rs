@@ -410,6 +410,7 @@ fn new_project_input() -> Value {
         "kit": {"type": "string", "description": "A starter kit, where the template offers them"},
         "multisite": {"type": "string", "enum": ["subdomain", "subdir"], "description": "WordPress only: a Multisite network"},
         "pm": {"type": "string", "enum": ["npm", "pnpm", "yarn", "bun"], "description": "Node.js templates other than Ghost: the package manager (default: npm)"},
+        "valkey": {"type": "boolean", "description": "Laravel only: keep its cache, queue and sessions in Devid's Valkey (compatible with Redis), started if it is off"},
     }, "required": ["template", "name"]})
 }
 
@@ -600,6 +601,7 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
                 kit: string_arg(args, "kit")?,
                 multisite: string_arg(args, "multisite")?,
                 pm: string_arg(args, "pm")?,
+                valkey: bool_arg(args, "valkey")?.unwrap_or(false),
             })
         }
         _ => Err(format!("Unknown tool: {name}")),
@@ -969,10 +971,13 @@ mod tests {
             kit: None,
             multisite: None,
             pm: None,
+            valkey: false,
         };
         assert_eq!(reqs, [want]);
         let (_, reqs) = sent("/q", "new_project", json!({"template": "next", "name": "web", "pm": "pnpm"}));
         assert!(matches!(&reqs[..], [Request::NewProject { pm: Some(pm), .. }] if pm == "pnpm"), "{reqs:?}");
+        let (_, reqs) = sent("/q", "new_project", json!({"template": "laravel", "name": "shop", "valkey": true}));
+        assert!(matches!(&reqs[..], [Request::NewProject { valkey: true, .. }]), "{reqs:?}");
         let (_, reqs) = sent("/q", "node_versions", json!({}));
         assert_eq!(reqs, [Request::NodeList]);
     }

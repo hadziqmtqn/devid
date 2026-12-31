@@ -23,6 +23,7 @@ pub mod phpext;
 pub mod platform;
 pub mod ports;
 pub mod protocol;
+pub mod readable;
 pub mod releases;
 pub mod server;
 pub mod sites;
@@ -30,6 +31,7 @@ pub mod supervisor;
 pub mod sys;
 pub mod timing;
 pub mod valkey;
+pub mod valkey_view;
 pub mod webserver;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -134,17 +134,18 @@ fn tail(path: &Path, bytes: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// What an answer holds. Errors come back as `io::Error`s.
+/// What an answer holds. `Client::call` makes an `io::Error` of a refusal.
 #[derive(Debug, Clone, PartialEq)]
-enum Reply {
+pub(crate) enum Reply {
     Text(Vec<u8>),
     Number(i64),
     None,
     List(Vec<Reply>),
+    Refused(String),
 }
 
 impl Reply {
-    fn number(&self) -> Option<i64> {
+    pub(crate) fn number(&self) -> Option<i64> {
         match self {
             Reply::Number(n) => Some(*n),
             _ => None,
@@ -157,33 +158,51 @@ const MAX_REPLY: i64 = 16 * 1024 * 1024;
 
 /// A connection to Devid's own Valkey. The supervisor counts the server as running only once its socket
 /// is there, so another program on the port is never asked; `shutdown` looks again itself.
-struct Client {
+pub(crate) struct Client {
     conn: BufReader<TcpStream>,
 }
 
 impl Client {
-    fn connect(port: u16) -> io::Result<Client> {
+    pub(crate) fn connect(port: u16) -> io::Result<Client> {
         let conn = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300))?;
         conn.set_read_timeout(Some(Duration::from_secs(1)))?;
         conn.set_write_timeout(Some(Duration::from_secs(1)))?;
         Ok(Client { conn: BufReader::new(conn) })
     }
 
-    fn call<A: AsRef<[u8]>>(&mut self, command: &[A]) -> io::Result<Reply> {
-        let mut out = format!("*{}\r\n", command.len()).into_bytes();
-        for part in command {
-            let part = part.as_ref();
-            out.extend(format!("${}\r\n", part.len()).bytes());
-            out.extend(part);
-            out.extend(b"\r\n");
+    pub(crate) fn call<A: AsRef<[u8]>>(&mut self, command: &[A]) -> io::Result<Reply> {
+        let mut out = Vec::new();
+        write_command(&mut out, command);
+        self.conn.get_mut().write_all(&out)?;
+        match read_reply(&mut self.conn, 0)? {
+            Reply::Refused(why) => Err(err(why)),
+            reply => Ok(reply),
+        }
+    }
+
+    /// Many commands at once, and one answer for each, which may be a refusal.
+    pub(crate) fn call_all<C: AsRef<[Vec<u8>]>>(&mut self, commands: &[C]) -> io::Result<Vec<Reply>> {
+        let mut out = Vec::new();
+        for command in commands {
+            write_command(&mut out, command.as_ref());
         }
         self.conn.get_mut().write_all(&out)?;
-        read_reply(&mut self.conn, 0)
+        commands.iter().map(|_| read_reply(&mut self.conn, 0)).collect()
+    }
+}
+
+fn write_command<A: AsRef<[u8]>>(out: &mut Vec<u8>, command: &[A]) {
+    out.extend(format!("*{}\r\n", command.len()).bytes());
+    for part in command {
+        let part = part.as_ref();
+        out.extend(format!("${}\r\n", part.len()).bytes());
+        out.extend(part);
+        out.extend(b"\r\n");
     }
 }
 
 /// One answer in Valkey's protocol (RESP2).
-fn read_reply(from: &mut impl BufRead, depth: u8) -> io::Result<Reply> {
+pub(crate) fn read_reply(from: &mut impl BufRead, depth: u8) -> io::Result<Reply> {
     let mut line = Vec::new();
     from.take(64 * 1024).read_until(b'\n', &mut line)?;
     let Some(line) = line.strip_suffix(b"\r\n").filter(|l| !l.is_empty()) else {
@@ -193,7 +212,7 @@ fn read_reply(from: &mut impl BufRead, depth: u8) -> io::Result<Reply> {
     let number = || text.parse::<i64>().map_err(|_| err(format!("not an answer of Valkey: {text:?}")));
     match line[0] {
         b'+' => Ok(Reply::Text(line[1..].into())),
-        b'-' => Err(err(text)),
+        b'-' => Ok(Reply::Refused(text)),
         b':' => number().map(Reply::Number),
         b'$' | b'*' if number()? < 0 => Ok(Reply::None),
         b'$' | b'*' if number()? > MAX_REPLY => Err(err("Valkey's answer is too large")),
@@ -238,6 +257,10 @@ pub fn shutdown(port: u16, program: &Path) -> io::Result<()> {
 pub struct Health {
     /// The data it holds, in bytes.
     pub used: u64,
+    /// How many names it holds.
+    pub names: u64,
+    /// The limit in MB to raise it to, while the memory is filling up with what Valkey never removes.
+    pub raise: Option<u32>,
     /// What the user should know: the last save failed, or the memory is filling up with what Valkey
     /// never removes.
     pub warning: Option<String>,
@@ -250,22 +273,25 @@ pub fn health(paths: &Paths, port: u16) -> io::Result<Health> {
         return Err(err("Valkey's INFO has no text"));
     };
     let info = Info::parse(&String::from_utf8_lossy(&info));
+    let raise = (info.nearly_full() && client.removable(&info)? < info.limit / 10).then(|| twice(info.limit));
     let warning = if info.save_failed {
         Some(format!(
             "Valkey could not save its data the last time; what changed since then is lost if it is killed or the \
              power fails. Is the disk full? {} has the reason",
             db::log(paths, Engine::Valkey).display()
         ))
-    } else if info.nearly_full() && client.removable(&info)? < info.limit / 10 {
-        Some(full(info.used, info.limit))
     } else {
-        None
+        raise.map(|more| full(info.used, info.limit, more))
     };
-    Ok(Health { used: info.used, warning })
+    Ok(Health { used: info.used, names: info.names, raise, warning })
 }
 
-fn full(used: u64, limit: u64) -> String {
-    let more = u32::try_from(limit / MB * 2).unwrap_or(u32::MAX).clamp(*MEMORY_RANGE.start(), *MEMORY_RANGE.end());
+/// Twice a limit in bytes, in MB and within what Devid takes.
+fn twice(limit: u64) -> u32 {
+    u32::try_from(limit / MB * 2).unwrap_or(u32::MAX).clamp(*MEMORY_RANGE.start(), *MEMORY_RANGE.end())
+}
+
+fn full(used: u64, limit: u64, more: u32) -> String {
     format!(
         "Valkey's memory is nearly full ({} of {} MB), mostly with what it never removes by itself, such as waiting \
          jobs; once it is full, every write fails. Run the queue workers, or raise the limit: `devid db memory valkey \
@@ -281,6 +307,7 @@ struct Info {
     used: u64,
     limit: u64,
     save_failed: bool,
+    names: u64,
     /// Each database that holds names with an end date, and how many.
     expiring: Vec<(String, u64)>,
 }
@@ -295,8 +322,10 @@ impl Info {
                 "rdb_last_bgsave_status" => info.save_failed = value != "ok",
                 _ => {
                     // db0:keys=2,expires=1,avg_ttl=0,…
-                    let expires = value.split(',').find_map(|f| f.strip_prefix("expires=")?.parse().ok());
-                    if let (Some(db), Some(n @ 1..)) = (key.strip_prefix("db"), expires) {
+                    let field = |name: &str| value.split(',').find_map(|f| f.strip_prefix(name)?.parse::<u64>().ok());
+                    let Some(db) = key.strip_prefix("db").filter(|db| db.parse::<u32>().is_ok()) else { continue };
+                    info.names += field("keys=").unwrap_or(0);
+                    if let Some(n @ 1..) = field("expires=") {
                         info.expiring.push((db.into(), n));
                     }
                 }
@@ -366,6 +395,15 @@ pub fn env_lines(port: u16, name: &str) -> Vec<String> {
         "# QUEUE_CONNECTION=redis".into(),
         "# SESSION_DRIVER=redis".into(),
     ]
+}
+
+/// The same lines for a new project that uses Valkey for all three (`devid new laravel --valkey`).
+pub fn project_env(port: u16, name: &str) -> Vec<(String, String)> {
+    env_lines(port, name)
+        .iter()
+        .filter_map(|l| l.trim_start_matches("# ").split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -482,7 +520,7 @@ mod tests {
         assert_eq!(read(b"$4\r\na\r\n\xff\r\n").unwrap(), Reply::Text(b"a\r\n\xff".into()), "any bytes");
         let list = read(b"*2\r\n$1\r\n0\r\n*1\r\n$1\r\nk\r\n").unwrap();
         assert_eq!(list, Reply::List(vec![Reply::Text(b"0".into()), Reply::List(vec![Reply::Text(b"k".into())])]));
-        assert_eq!(read(b"-LOADING wait\r\n").unwrap_err().to_string(), "LOADING wait");
+        assert_eq!(read(b"-LOADING wait\r\n").unwrap(), Reply::Refused("LOADING wait".into()));
         for bad in [&b""[..], b"HTTP/1.1 400\r\n", b"$999999999999\r\n", b"$5\r\nab", b"+OK"] {
             assert!(read(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
@@ -537,13 +575,16 @@ mod tests {
     fn a_warning_only_when_the_user_can_lose_something() {
         let p = Paths { home: PathBuf::from("/h/.devid") };
         let warning = |port| health(&p, port).unwrap().warning;
-        assert_eq!(health(&p, nearly(3, 0, 0, "ok")).unwrap(), Health { used: 3 * MB, warning: None });
+        let fine = Health { used: 3 * MB, names: 900_009, raise: None, warning: None };
+        assert_eq!(health(&p, nearly(3, 0, 0, "ok")).unwrap(), fine);
         assert_eq!(warning(nearly(127, 500_000, 200, "ok")), None, "a full cache makes room by itself");
-        let jobs = warning(nearly(121, 2_000, 200, "ok")).expect("nearly full of jobs");
+        let full_of_jobs = health(&p, nearly(121, 2_000, 200, "ok")).unwrap();
+        assert_eq!(full_of_jobs.raise, Some(256));
+        let jobs = full_of_jobs.warning.expect("nearly full of jobs");
         assert!(jobs.contains("121 of 128 MB") && jobs.contains("devid db memory valkey 256"), "{jobs}");
         assert_eq!(warning(nearly(100, 0, 0, "ok")), None, "there is room left");
         assert!(warning(nearly(3, 0, 0, "err")).unwrap().contains("could not save"));
-        assert!(full(8000 * MB, 8192 * MB).contains("valkey 8192`"), "never more than Devid takes");
+        assert_eq!(twice(8192 * MB), 8192, "never more than Devid takes");
     }
 
     #[test]
@@ -600,6 +641,12 @@ mod tests {
             ]
         );
         assert!(lines[6..].iter().all(|l| l.starts_with('#')), "nothing changes how the app works: {lines:?}");
+        let on = project_env(6380, "blog");
+        assert_eq!(on.len(), 9);
+        for key in ["CACHE_STORE", "QUEUE_CONNECTION", "SESSION_DRIVER"] {
+            assert!(on.contains(&(key.into(), "redis".into())), "{on:?}");
+        }
+        assert!(on.contains(&("REDIS_PREFIX".into(), "blog:".into())), "{on:?}");
         assert!(check_name("my-blog").is_ok());
         for bad in ["", "Blog", "a b", "x:y", "a\nREDIS_HOST=h"] {
             assert!(check_name(bad).is_err(), "{bad:?}");

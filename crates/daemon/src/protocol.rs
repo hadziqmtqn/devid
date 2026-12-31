@@ -361,6 +361,32 @@ pub enum Request {
         #[serde(default)]
         megabytes: Option<u32>,
     },
+    /// D-073: about 200 names in Valkey, for the app's viewer: those with `text` in them, in any case, of one
+    /// `kind` ("queue", "cache", "session" or "other") and one `site` ("" for none). `from` is the `next`
+    /// of the reply before, to go on.
+    ValkeyBrowse {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        site: Option<String>,
+        #[serde(default)]
+        from: Option<String>,
+    },
+    /// What a name in Valkey holds, by the `db` and `id` that `ValkeyBrowse` gave: its first 64 KB or 100 rows,
+    /// or a queue's jobs.
+    ValkeyRead {
+        db: u32,
+        id: String,
+    },
+    /// Delete a name in Valkey, or one `job` of a queue, by the id that `ValkeyRead` gave.
+    ValkeyDelete {
+        db: u32,
+        id: String,
+        #[serde(default)]
+        job: Option<String>,
+    },
     /// Remove an installed series that is not in use; its data stays unless `delete_data`.
     DbRemove {
         engine: String,
@@ -438,6 +464,9 @@ pub enum Request {
         /// D-072: a Node.js template's package manager, "npm" (the default), "pnpm", "yarn" or "bun".
         #[serde(default)]
         pm: Option<String>,
+        /// D-073: Laravel's cache, queue and sessions in Devid's Valkey, which is started if it is off.
+        #[serde(default)]
+        valkey: bool,
     },
     /// The running (or the last) `NewProject`: its steps, and how it ended.
     NewProjectProgress,

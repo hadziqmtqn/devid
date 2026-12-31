@@ -139,6 +139,8 @@ pub enum NewField {
     Network,
     /// D-072: the Node.js templates but Ghost: an index into `newproject::Pm::ALL`.
     Manager,
+    /// D-073: Laravel only: its cache, queue and sessions in Devid's Valkey, or not.
+    Valkey,
     Create,
 }
 
@@ -158,6 +160,7 @@ pub struct NewView {
     pub network: usize,
     /// An index into `Pm::ALL`.
     pub pm: usize,
+    pub valkey: bool,
     pub field: NewField,
     pub error: Option<String>,
 }
@@ -172,6 +175,7 @@ impl Default for NewView {
             db: 0,
             network: 0,
             pm: 0,
+            valkey: false,
             field: NewField::Template,
             error: None,
         }
@@ -215,6 +219,9 @@ impl NewView {
         if self.template().takes_pm() {
             fields.push(NewField::Manager);
         }
+        if self.template().takes_valkey() {
+            fields.push(NewField::Valkey);
+        }
         fields.push(NewField::Create);
         fields
     }
@@ -224,12 +231,13 @@ impl NewView {
         match self.field {
             NewField::Template => {
                 self.template = step(self.template, TEMPLATES.len());
-                (self.kit, self.db, self.network, self.pm) = (0, 0, 0, 0);
+                (self.kit, self.db, self.network, self.pm, self.valkey) = (0, 0, 0, 0, false);
             }
             NewField::Kit => self.kit = step(self.kit, self.template().kits.len()),
             NewField::Db => self.db = step(self.db, self.template().dbs.len()),
             NewField::Network => self.network = step(self.network, NETWORKS.len()),
             NewField::Manager => self.pm = step(self.pm, newproject::Pm::ALL.len()),
+            NewField::Valkey => self.valkey = !self.valkey,
             NewField::Name | NewField::Create => {}
         }
     }
@@ -249,6 +257,7 @@ impl NewView {
                 .filter(|m| !m.is_empty())
                 .map(str::to_string),
             pm: (t.takes_pm() && self.manager() != newproject::Pm::Npm).then(|| self.manager().name().to_string()),
+            valkey: t.takes_valkey() && self.valkey,
         }
     }
 }
@@ -2873,9 +2882,11 @@ mod tests {
         app.handle_key(ch('n'));
         let Mode::NewProject(v) = &app.mode else { panic!("wizard opens on n") };
         assert_eq!(v.template().key, "laravel");
-        assert_eq!(v.fields(), [NewField::Template, NewField::Name, NewField::Kit, NewField::Db, NewField::Create]);
+        assert_eq!(v.fields()[2..], [NewField::Kit, NewField::Db, NewField::Valkey, NewField::Create]);
+        let Request::NewProject { valkey, .. } = v.request() else { panic!() };
+        assert!(!valkey, "off unless it is asked for (D-073)");
         // An empty name is refused at Create, and focus goes to the name.
-        for _ in 0..4 {
+        for _ in 0..5 {
             app.handle_key(key(KeyCode::Down));
         }
         app.handle_key(key(KeyCode::Enter));
@@ -2889,6 +2900,8 @@ mod tests {
         app.handle_key(key(KeyCode::Right)); // react
         app.handle_key(key(KeyCode::Down)); // db
         app.handle_key(key(KeyCode::Right)); // mysql
+        app.handle_key(key(KeyCode::Down)); // Valkey
+        app.handle_key(key(KeyCode::Right));
         app.handle_key(key(KeyCode::Down));
         let Action::Do(Effect::NewProject(v)) = app.handle_key(key(KeyCode::Enter)) else { panic!("create") };
         assert_eq!(
@@ -2902,6 +2915,7 @@ mod tests {
                 kit: Some("react".into()),
                 multisite: None,
                 pm: None,
+                valkey: true,
             }
         );
         // Symfony's skeleton has no database field; Node.js templates have neither.
@@ -2921,6 +2935,7 @@ mod tests {
                 kit: Some("skeleton".into()),
                 multisite: None,
                 pm: None,
+                valkey: false,
             }
         );
         // D-065: WordPress offers a network; the request carries it unless it is one site.

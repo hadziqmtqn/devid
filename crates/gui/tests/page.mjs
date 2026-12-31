@@ -47,7 +47,7 @@ const page = vm.createContext({
   document: { getElementById: (id) => ids[id] || null, createElement: () => new Element(), documentElement: new Element(), body: new Element(),
     activeElement: null, hidden: false, addEventListener(on, run) { if (on === 'keydown') keys.push(run); }, querySelector: () => null, querySelectorAll: () => [] },
   addEventListener() {}, setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
-  innerWidth: 1080, innerHeight: 680, URL,
+  innerWidth: 1080, innerHeight: 680, URL, CSS: { escape: (s) => s },
   DEVID_APP_VERSION: '0.26.0', DEVID_PLATFORM: 'macos', __TAURI__: { core: { invoke: daemon } },
 });
 page.window = page;
@@ -115,9 +115,7 @@ versions.forEach((a, i) => versions.forEach((b, j) => assert.equal(run(`older('$
 // Every database engine the daemon runs has its entries, and every database a template offers is on
 // one of those engines (page.rs passes both, as the daemon has them).
 const engines = process.argv[2].split(','), templates = JSON.parse(process.argv[3]);
-// Valkey's tab comes with its viewer (D-073, C4); until then the page leaves the server out.
-const withTab = engines.filter((engine) => engine !== 'valkey');
-for (const engine of withTab)
+for (const engine of engines)
   assert(run(`DB_ENGINES['${engine}']?.label && DB_CLIENT['${engine}']`), engine + ' has no entry in app.js');
 for (const { template, dbs } of templates) {
   page.np = { tpl: template, kit: '', templates };
@@ -137,7 +135,7 @@ assert.equal(run('PRESETS.map((p) => p.join("=")).join(",")'), process.argv[5]);
 status = { ...status, databases: engines.map((engine, i) => ({ engine, state: i < 2 ? 'running' : 'off', port: 3306 + i, installed: [] })) };
 page.fresh = status;
 const [tabs] = run(`S.status = knownDatabases(fresh); dbRender({ list: S.status.databases, eng: 'mariadb' })`);
-assert.deepEqual(tabs.kids.map((t) => t.textContent), ['MySQL:3306', 'MariaDB:3307', 'PostgreSQL', 'MongoDB']);
+assert.deepEqual(tabs.kids.map((t) => t.textContent), ['MySQL:3306', 'MariaDB:3307', 'PostgreSQL', 'MongoDB', 'Valkey']);
 assert.deepEqual(tabs.kids.filter((t) => t.attrs['aria-selected'] === 'true').map((t) => t.textContent), ['MariaDB:3307']);
 
 // ---------- Node.js (D-072) ----------
@@ -563,3 +561,216 @@ button(ids.overlay, 'Copy').onclick();
 await settle();
 await esc();
 assert(!dialog() && !over() && !run('S.np'));
+
+// ---------- Valkey and what is in it (D-073) ----------
+
+const server = (more) => ({ engine: 'valkey', state: 'running', enabled: true, series: '9.1', version: '9.1.5', port: 6379, installed: ['9.1'],
+  data: '/Users/me/.devid/data/valkey-9.1', memory: { limit: 128 }, ...more });
+let valkey = server(), health = { names: 5, memory: { limit: 128, used: 3 * 1048576, raise: null }, warning: null };
+const hex = (name) => Buffer.from(name).toString('hex');
+const item = (full, kind, site, name, more = {}) => ({ id: hex(full), db: 0, kind, site, name, full, helper: false, left: null, ...more });
+const code = '5c785c036466adea360111aa28563bfd556b5fba', token = '8fK2aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uVq9Zt';
+const jobs = { waiting: 2, later: 1, running: 1 };
+let things = [
+  item('shop:queues:default', 'queue', 'shop', 'default', { jobs }),
+  item('shop:cache-products', 'cache', 'shop', 'products', { left: 720 }),
+  item('blog:cache-rates', 'cache', 'blog', 'rates'),
+  item('shop:cache-' + code, 'cache', 'shop', code, { helper: true, left: 40 }),
+  item('shop:cache-' + token, 'session', 'shop', token, { left: 7000 }),
+  item('blog:scores', 'other', 'blog', 'scores'),
+  item('blog:horizon:masters', 'other', 'blog', 'horizon:masters', { helper: true }),
+  item('bin:\\xff', 'other', null, 'bin:\\xff'),
+];
+let next = null;
+const job = (id, more = {}) => ({ id, name: 'SendReceipt', tries: 0, added: Date.now() / 1000 - 125, due: null, data: { list: false, class: null, total: 1, rows: [['orderId', '7']] }, ...more });
+const text = (value, more = {}) => ({ type: 'string', left: null, bytes: 2048, as: 'text', format: 'text', class: null, cut: null, total: 0, value, ...more });
+const table = (rows, list = false) => ({ list, class: null, total: rows.length, rows });
+const values = {
+  'shop:queues:default': { queue: { names: ['shop:queues:default', 'shop:queues:default:delayed'], running: { total: 1, jobs: [job('r', { name: 'Export', tries: 1 })] },
+    waiting: { total: 2, jobs: [job('a'), job('b')] }, later: { total: 1, jobs: [job('l', { name: 'Remind', due: Date.now() / 1000 + 239 })] } } },
+  'shop:cache-products': text(table([['0', table([['name', 'Red shoes'], ['tags', table([['0', 'new']], true)], ['none', null], ['photo', { odd: 2048 }]])]], true), { as: 'table', format: 'php', left: 720 }),
+  'blog:cache-rates': text('{', { format: 'text', cut: 65536, bytes: 412 * 1024 }),
+  'blog:scores': { type: 'zset', left: null, bytes: 96, as: 'scores', format: 'scores', value: [['ani', '120'], ['budi', '98.5']], total: 5204 },
+  ['shop:cache-' + token]: text(table([['user', '7']]), { as: 'table', format: 'json', left: 7000 }),
+  'bin:\\xff': { type: 'string', left: null, bytes: 412 * 1024, as: 'odd', format: 'odd', value: { odd: 65536 }, cut: 65536, total: 0 },
+};
+Object.assign(replies, {
+  status: () => ({ ...status, databases: engines.map((engine) => engine === 'valkey' ? valkey : { engine, state: 'off', installed: [] }) }),
+  sites: () => ({ parked: [], sites: [{ name: 'blog' }, { name: 'shop' }] }),
+  db_list: ({ available }) => ({ databases: [{ ...valkey, ...health, memory: { ...health.memory } }], ...(available ? { available: { valkey: ['9.1'] }, builds: { valkey: { version: '9.1.5', size: 1363149 } } } : {}) }),
+  valkey_browse: ({ text: q, kind, site }) => {
+    const items = things.filter((x) => x.full.toLowerCase().includes(q.toLowerCase()) && (!kind || x.kind === kind) && (site === null || (x.site || '') === site));
+    return { items, next, looked: next ? 200 : things.length, names: next ? 1000000 : things.length, memory: health.memory };
+  },
+  valkey_read: ({ id }) => { const full = Buffer.from(id, 'hex').toString(); return things.some((x) => x.full === full) ? values[full] || text('hello') : { gone: true }; },
+  valkey_delete: ({ id, job: one }) => { if (!one) things = things.filter((x) => x.id !== id); return { deleted: true }; },
+});
+const names = () => all(ids.page, (k) => k.attrs.role === 'option').map((k) => k.kids.flat(Infinity)[0].textContent);
+const picked = () => all(ids.page, (k) => k.attrs['aria-selected'] === 'true' && k.attrs.role === 'option').map((k) => k.kids.flat(Infinity)[0].textContent).join();
+const pick = async (name) => { all(ids.page, (k) => k.attrs.role === 'option' && k.kids.flat(Infinity)[0].textContent === name)[0].onclick(); await settle(); };
+const view = () => all(ids.page, (k) => k.attrs.id === 'vk-view')[0]?.textContent || '';
+const tap = async (label, el = ids.page) => { button(el, label).onclick({ currentTarget: new Element() }); await settle(); };
+
+// Its tab: how full it is, a site's .env lines, and the numbers that Apply saves.
+run('S.page = "databases"; S.db.eng = "valkey"; S.data = {}');
+await run('refresh(true)');
+await settle();
+assert(shows('Valkey 9.1') && shows('5 items') && shows('3 MB of 128 MB') && shows('Use it in a site'), ids.page.textContent);
+assert(!shows('Accounts') && !shows('Series') && !shows('as root') && !button(ids.page, 'Raise to 256 MB'));
+sent.length = 0;
+await run('refresh()');
+await run('refresh()');
+assert.deepEqual(sent.map((r) => r.cmd), ['status', 'status'], 'a poll asks Valkey nothing');
+health = { ...health, memory: { limit: 128, used: 121 * 1048576, raise: 256 }, warning: 'nearly full' };
+run('S.vk.healthAt = 0');
+await run('refresh(true)');
+assert(shows('Nearly full, mostly with data that stays') && !shows('nearly full'), 'said once');
+replies.db_memory = ({ megabytes }) => { valkey = server({ memory: { limit: megabytes } }); health = { ...health, memory: { limit: megabytes, used: 121 * 1048576, raise: null }, warning: null }; return {}; };
+await tap('Raise to 256 MB');
+assert.deepEqual(asked('db_memory'), [{ engine: 'valkey', megabytes: 256 }]);
+assert(shows('121 MB of 256 MB') && !shows('Nearly full'), ids.page.textContent);
+assert.equal(run('S.vk.typed.port = "80"; vkTab(S.status.databases.find((d) => d.engine === "valkey"), S.vk.health).flat().map((x) => x?.textContent || "").join("")').includes('Use a port from 1024 to 65535.'), true);
+run('S.vk.typed = {}');
+
+// The viewer: by kind, with Laravel's coded names and Horizon's own folded; the first one is open.
+await run('vkOpen()');
+await settle();
+assert.equal(run('PAGES.databases.heading()'), 'What is in Valkey');
+assert.equal(run('PAGES.databases.sub()'), '8 items · 121 MB of 256 MB');
+assert.deepEqual(names(), ['default', 'rates', 'products', '8fK2…q9Zt', 'scores', 'bin:\\xff']);
+assert(shows('1 with coded names') && shows('Horizon’s own data, 1 name') && shows('shop · 2 waiting, 1 later, 1 running') && shows('no site'), ids.page.textContent);
+assert(/^defaultQueue of shop · 4 jobsEach job stays until a worker runs it/.test(view()), view());
+assert(view().includes('Exporttry 1 · added 2 min ago') && view().includes('SendReceiptadded 2 min agoorderId7') && view().includes('Remindruns in 4 minutes'), view());
+assert(!button(ids.page, 'Delete…') && !button(ids.page, 'Delete this Export job…'), 'neither a whole queue nor a job a worker has');
+all(ids.page, (k) => k.className === 'vk-fold')[0].onclick();
+assert(names().includes('5c785c03…') && shows('Laravel names its rate limits, tags and locks like this.'));
+
+// Each kind of value.
+await pick('products');
+assert(view().includes('Cache of shop · 2 KBGoes away by itself in 12 minutes') && view().includes('14 fieldsnameRed shoestags1 rownonenullphotoData that cannot be shown as text, 2 KB'), view());
+all(ids.page, (k) => k.className === 'vk-twist')[0].onclick();
+assert(!view().includes('Red shoes'), 'a row closes');
+await tap('Details');
+assert(view().includes('Nameshop:cache-productsTypestringWritten asPHP’s own formatDatabase0'), view());
+await pick('rates');
+assert(view().includes('Stays until it is deleted') && view().includes('Only the first 64 KB of 412 KB.') && !view().includes('Database'), view());
+await pick('scores');
+assert(view().includes('NameScoreani120budi98.5The first 2 of 5,204 rows.'), view());
+await pick('bin:\\xff');
+assert(view().includes('Other data, of no site Devid can name · 412 KB') && view().includes('Data that cannot be shown as text, 412 KB'), view());
+
+// Deleting asks first, says what happens, and shows the next one.
+await pick('products');
+void tap('Delete…');
+await settle();
+assert.match(dialog(), /Delete products\?shop makes it again when it needs it\./);
+await answer('Cancel');
+assert.deepEqual([asked('valkey_delete'), picked()], [[], 'products']);
+void tap('Delete…');
+await settle();
+await answer('Delete');
+assert.deepEqual(asked('valkey_delete'), [{ db: 0, id: hex('shop:cache-products') }]);
+assert(!names().includes('products') && picked() === '5c785c03…' && run('PAGES.databases.sub()').startsWith('7 items'), picked());
+assert(toasts().includes('Deleted products'), toasts().join());
+for (const [name, says] of [['8fK2…q9Zt', /Delete this session\?Whoever uses this session is signed out of shop\./], ['scores', /Delete scores\?Devid cannot tell what blog uses it for, and it cannot be brought back\./]]) {
+  await pick(name);
+  void tap('Delete…');
+  await settle();
+  assert.match(dialog(), says);
+  await answer('Cancel');
+}
+await pick('default');
+sent.length = 0;
+void tap('Delete this SendReceipt job…');
+await settle();
+assert.match(dialog(), /Delete this SendReceipt job\?Added 2 min ago\. This job will not run\./);
+await answer('Delete');
+assert.deepEqual(sent.filter((r) => r.cmd.startsWith('valkey')).map((r) => [r.cmd, r.job]), [['valkey_delete', 'a'], ['valkey_read', undefined]]);
+assert(toasts().includes('Deleted a SendReceipt jobIt will not run.'), toasts().join());
+
+// Looking for a name goes by the daemon: folded names show, and a late answer of an older search is dropped.
+run('S.vk.q = "5C78"');
+await run('vkLook()');
+assert.deepEqual([names(), all(ids.page, (k) => k.className === 'vk-hit').map((k) => k.textContent)], [[code], ['5c78']]);
+const wait = [], look = replies.valkey_browse;
+replies.valkey_browse = (r) => new Promise((done) => { wait.push(() => done(look(r))); });
+run('S.vk.q = "scores"; void vkLook(); S.vk.q = "rates"; void vkLook()');
+await settle();
+wait[1]();
+await settle();
+wait[0]();
+await settle();
+assert.deepEqual(names(), ['rates']);
+replies.valkey_browse = look;
+run('S.vk.q = "zzz"');
+await run('vkLook()');
+assert(shows('Nothing found') && shows('No name has “zzz” in it.') && shows('Pick a name to see what is in it.'), ids.page.textContent);
+await tap('Show all');
+assert(names().length === 6 && !run('S.vk.q'), names().join());
+next = '0:77';
+run('S.vk.kind = "session"');
+await run('vkLook()');
+assert(shows('Looked through 200 of 1,000,000 names') && button(ids.page, 'Look further'), ids.page.textContent);
+run('S.vk.kind = ""');
+await run('vkLook()');
+sent.length = 0;
+next = null;
+await tap('Show 200 more');
+assert.equal(asked('valkey_browse')[0].from, '0:77');
+assert(names().length === 6 && !shows('of 1,000,000 names'), 'a name that comes twice is one row');
+
+// The time left counts down here, with nothing asked; at its end the page says so.
+await pick('8fK2…q9Zt');
+sent.length = 0;
+run('S.vk.item.ends = Date.now() - 1; vkTick()');
+assert(view().includes('It is goneIts time was over, or the site removed it.') && !sent.length, view());
+// Something else deleted it meanwhile.
+things = things.filter((x) => x.name !== 'scores');
+await pick('scores');
+assert(view().includes('It is gone'));
+await tap('Refresh', all(ids.page, (k) => k.attrs.id === 'vk-view')[0]);
+assert(!names().includes('scores'));
+
+// Nothing in it, off, and back to the tab, which keeps none of what it saw.
+things = [];
+await run('vkLook()');
+assert(shows('Nothing in Valkey yet') && button(ids.page, 'Copy .env') && !shows('Nothing found'), ids.page.textContent);
+valkey = server({ state: 'off', enabled: false });
+await run('refresh(true)');
+assert(shows('Valkey is off') && shows('What was in it stays on this Mac.') && button(ids.page, 'Start Valkey'), ids.page.textContent);
+await run('vkClose()');
+await settle();
+assert(shows('Valkey is off. What was in it stays in /Users/me/.devid/data/valkey-9.1.') && !run('S.vk.shown || S.vk.list || S.vk.value'), ids.page.textContent);
+valkey = { engine: 'valkey', state: 'not installed', installed: [], enabled: false, memory: { limit: 128 } };
+await run('refresh(true)');
+await settle();
+assert(shows('Run Valkey on this Mac') && shows('Downloads Valkey 9.1.5 (1.3 MB) from Devid\'s releases') && !shows('account'), ids.page.textContent);
+
+// New project: only Laravel offers it, off by default; what it needs first is said, and what was made leads to the viewer.
+replies.new_templates = () => here({ node: theirs });
+const tick_valkey = () => all(ids.overlay, (k) => k.attrs['aria-label'] === 'Use Valkey for the cache, the queue and sessions')[0];
+wizard('wordpress', { valkey: true, users: {} }, here({ node: theirs }));
+run('npDraw()');
+assert(!tick_valkey() && !run('npValkey(S.np)'));
+wizard('laravel', { valkey: false, users: {} }, here({ node: theirs }));
+run('npDraw()');
+assert(tick_valkey() && !dialog().includes('Valkey is'), dialog());
+tick_valkey().onchange({ target: { checked: true } });
+await settle();
+assert(dialog().includes('Valkey is not installed: Devid downloads it first (1.3 MB)') && button(ids.overlay, 'Install and create'), dialog());
+valkey = server({ state: 'off', enabled: false });
+await run('refresh(true)');
+run('npDraw()');
+assert(dialog().includes('Valkey is off: Devid starts it first (port 6379)') && button(ids.overlay, 'Create project'), dialog());
+valkey = server();
+await run('refresh(true)');
+run('npDraw()');
+assert(dialog().includes('Valkey runs on port 6379'), dialog());
+replies.new_project = () => ({ name: 'web', url: 'https://web.test', path: '/s/web', template: 'laravel', log: '/l', php: '8.5', commands: [], valkey: 6379 });
+await start('npCreate(S.np)');
+assert.equal(asked('new_project')[0].valkey, true);
+assert(dialog().includes('ValkeyCache, queue and sessions') && button(ids.overlay, 'Browse'), dialog());
+things = [item('web:cache-a', 'cache', 'web', 'a'), item('blog:cache-b', 'cache', 'blog', 'b')];
+await answer('Browse');
+assert(!dialog() && !run('S.np') && run('S.page') === 'databases', dialog());
+assert.deepEqual(names(), ['a'], 'what the new project keeps there');

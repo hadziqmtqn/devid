@@ -14,7 +14,7 @@ use crate::{
     sites::{self, Mode, Site},
     supervisor::{ProcState, Spec, Supervisor},
     sys::{self, Listener, Stream},
-    timing, valkey, webserver,
+    timing, valkey, valkey_view, webserver,
 };
 use serde_json::{Value, json};
 use std::{
@@ -965,6 +965,15 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                     .map(|e| (e.name().to_string(), json!(releases::db_series(&manifest, e.name()))))
                     .collect::<serde_json::Map<_, _>>()
                     .into();
+                // What a first start downloads.
+                reply["builds"] = db::ENGINES
+                    .iter()
+                    .filter_map(|e| {
+                        let build = releases::db_artifact(&manifest, e.name(), Some(e.default_series()))?;
+                        Some((e.name().to_string(), json!({"version": build.version, "size": build.size})))
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
                 reply["release"] = manifest["tag"].clone();
             }
             Ok(reply)
@@ -1165,6 +1174,33 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
             Ok(reply)
         }
         Request::DbMemory { engine, megabytes } => db_memory(state, parse_engine(&engine)?, megabytes),
+        Request::ValkeyBrowse { text, kind, site, from } => {
+            let kind = match kind {
+                Some(k) => Some(valkey_view::Kind::parse(&k).ok_or_else(|| format!("unknown kind {k:?}"))?),
+                None => None,
+            };
+            let search = valkey_view::Search { text: text.trim().to_string(), kind, site };
+            let (_, port) = db_running(state, Engine::Valkey)?;
+            let mut reply =
+                valkey_view::browse(port, &site_names(state), &search, from.as_deref()).map_err(|e| e.to_string())?;
+            let now = valkey::health(&state.paths, port).map_err(|e| e.to_string())?;
+            let limit = db_memory(state, Engine::Valkey, None)?["memory"].take();
+            reply["names"] = now.names.into();
+            reply["memory"] = json!({"limit": limit, "used": now.used, "raise": now.raise});
+            Ok(reply)
+        }
+        Request::ValkeyRead { db, id } => {
+            let name = valkey_view::from_id(&id)?;
+            let (_, port) = db_running(state, Engine::Valkey)?;
+            valkey_view::read(port, &site_names(state), db, &name).map_err(|e| e.to_string())
+        }
+        Request::ValkeyDelete { db, id, job } => {
+            let name = valkey_view::from_id(&id)?;
+            let (_, port) = db_running(state, Engine::Valkey)?;
+            let deleted =
+                valkey_view::delete(port, &site_names(state), db, &name, job.as_deref()).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "deleted": deleted}))
+        }
         Request::DbRemove { engine, series, delete_data } => {
             let engine = parse_engine(&engine)?;
             let d = state.config.lock().unwrap().databases.get(engine.name()).cloned().unwrap_or_default();
@@ -1278,9 +1314,14 @@ fn dispatch(req: Request, state: &Arc<State>) -> Result<Value, String> {
                     .collect::<Vec<_>>(),
             }))
         }
-        Request::NewProject { template, name, path, php, db, kit, multisite, pm } => {
-            let choices =
-                Choices { db: db.as_deref(), kit: kit.as_deref(), multisite: multisite.as_deref(), pm: pm.as_deref() };
+        Request::NewProject { template, name, path, php, db, kit, multisite, pm, valkey } => {
+            let choices = Choices {
+                db: db.as_deref(),
+                kit: kit.as_deref(),
+                multisite: multisite.as_deref(),
+                pm: pm.as_deref(),
+                valkey,
+            };
             let reply = new_project(state, &template, &name, path, php, choices);
             // D-054: a Node.js project is on demand, and may be the first site that is, so the
             // daemon must listen for its first visit now.
@@ -2405,6 +2446,12 @@ fn db_memory(state: &State, engine: Engine, megabytes: Option<u32>) -> Result<Va
               "running": running, "used": used}))
 }
 
+/// The names of the sites, which begin what each site keeps in Valkey (D-073).
+fn site_names(state: &State) -> BTreeSet<String> {
+    let config = state.config.lock().unwrap().clone();
+    sites::resolve(&config).into_iter().map(|s| s.name).collect()
+}
+
 /// Why a database did not start: Valkey's damaged data, or the end of its log.
 fn db_failure(state: &State, engine: Engine) -> String {
     let series = db_series_in_use(state, engine);
@@ -2493,12 +2540,14 @@ impl newproject::Host for JobHost<'_> {
     }
 }
 
-/// A template's options in `devid new`: `--db`, `--kit`, `--multisite` (D-065) and `--pm` (D-072).
+/// A template's options in `devid new`: `--db`, `--kit`, `--multisite` (D-065), `--pm` (D-072) and
+/// `--valkey` (D-073).
 struct Choices<'a> {
     db: Option<&'a str>,
     kit: Option<&'a str>,
     multisite: Option<&'a str>,
     pm: Option<&'a str>,
+    valkey: bool,
 }
 
 /// `devid new` (D-063): check everything that can be checked first, run the template's steps,
@@ -2517,6 +2566,7 @@ fn new_project(
     let (kit, engine, sqlite) = newproject::choose(t, choices.kit, choices.db)?;
     let multisite = newproject::multisite(t, choices.multisite)?;
     let pm = newproject::package_manager(t, choices.pm)?;
+    newproject::check_valkey(t, choices.valkey)?;
     let config = state.config.lock().unwrap().clone();
     if let Some(engine) = engine {
         t.check_series(engine, &db_series_in_use(state, engine))?;
@@ -2577,6 +2627,7 @@ fn new_project(
         },
         multisite,
         pm,
+        valkey: choices.valkey,
     };
     let log = state.paths.log_dir().join(format!("new-{name}.log"));
     {
@@ -2638,6 +2689,8 @@ fn new_project(
             "port": options.port,
             "linked": !parked,
             "account": account,
+            // The port of the Valkey it uses for its cache, queue and sessions (D-073).
+            "valkey": made.valkey,
             "admin": made.admin.as_ref().map(|(user, password)| json!({"user": user, "password": password})),
             "commands": made.commands.iter().map(|(n, r)| json!({"name": n, "run": r})).collect::<Vec<_>>(),
             // What its commands run on (D-072).
@@ -2770,7 +2823,9 @@ fn db_status(state: &State, config: &Config, health: bool) -> Value {
                 "state": status, "pid": pid, "error": error,
                 "warning": now.as_ref().and_then(|h| h.warning.clone()),
                 "memory": (engine == Engine::Valkey)
-                    .then(|| json!({"limit": d.memory.unwrap_or(valkey::MEMORY_MB), "used": now.as_ref().map(|h| h.used)})),
+                    .then(|| json!({"limit": d.memory.unwrap_or(valkey::MEMORY_MB), "used": now.as_ref().map(|h| h.used),
+                                    "raise": now.as_ref().and_then(|h| h.raise)})),
+                "names": now.as_ref().map(|h| h.names),
                 "socket": (d.port != 0 && db::socket_fits(&sock)).then(|| sock.display().to_string()),
                 "installed": db::installed_series(&state.paths, engine),
                 "data": series.as_ref().map(|s| db::data(&state.paths, engine, s).display().to_string()),

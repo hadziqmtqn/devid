@@ -874,6 +874,10 @@ fn draw_new(frame: &mut Frame, app: &App, v: &NewView) {
     if v.fields().contains(&NewField::Manager) {
         lines.push(row(NewField::Manager, "Packages", format!("‹ {} ›", v.manager().label())));
     }
+    if v.fields().contains(&NewField::Valkey) {
+        let uses = if v.valkey { "for the cache, the queue and sessions" } else { "not used" };
+        lines.push(row(NewField::Valkey, "Valkey", format!("‹ {uses} ›")));
+    }
     lines.push(Line::raw(""));
     lines.push(row(NewField::Create, "", "[ Create ]".into()));
     lines.push(Line::raw(""));

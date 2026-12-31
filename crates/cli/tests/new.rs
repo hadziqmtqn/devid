@@ -106,6 +106,7 @@ fn new_projects_from_the_php_templates() {
     // D-065: networks are WordPress's; clap refuses other kinds before the daemon sees them.
     assert!(fails(&home, &["new", "laravel", "blog", "--multisite", "subdir"]).contains("is for WordPress"));
     assert!(fails(&home, &["new", "wordpress", "blog", "--multisite", "both"]).contains("subdomain"));
+    assert!(fails(&home, &["new", "symfony", "blog", "--valkey"]).contains("takes no --valkey"));
     fs::create_dir_all(sites.join("full")).unwrap();
     fs::write(sites.join("full/index.php"), "").unwrap();
     assert!(fails(&home, &["new", "php", "full"]).contains("a site named full exists"));

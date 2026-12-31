@@ -42,6 +42,7 @@ CASES=(
   "wp-mariadb|wordpress --db mariadb|200|wp-content|wp MariaDB"
   "laravel-pgsql|laravel --db pgsql|200|Laravel|env DB_CONNECTION=pgsql"
   "symfony-pgsql|symfony --db pgsql|404|Welcome to Symfony|sql"
+  "laravel-valkey|laravel --valkey|200|Laravel|valkey"
   "kit-react|laravel --kit react|200|Laravel|build"
   "kit-vue|laravel --kit vue|200|Laravel|build"
   "kit-svelte|laravel --kit svelte|200|Laravel|build"
@@ -109,7 +110,8 @@ visit() {
 # the text in its database's version), network <kind> (a WordPress network, D-065: a
 # second site, its page and its admin, which sends the visitor to its login page), node (stop the
 # dev server again), ghost <database> (the first visit got the site and no 503, and through the web
-# server an account is made, signs in and uploads an image; then stop it).
+# server an account is made, signs in and uploads an image; then stop it), valkey (Laravel's cache,
+# sessions and queue are in Devid's Valkey, where the app's viewer names them).
 more() {
   local name="$1" dir="$2" check="$3"
   case "$check" in
@@ -136,9 +138,37 @@ more() {
       visit "$host" 200 "Shop2" "$base/" || { echo "the second site: $VISIT"; return 1; }
       visit "$host" 200 user_login "$base/wp-admin/" || { echo "its admin: $VISIT"; return 1; }
       ;;
+    valkey) in_valkey "$name" "$dir" || return 1 ;;
     ghost\ *) ghost_admin "$name" "$dir" "${check#ghost }" && more "$name" "$dir" node || return 1 ;;
     node) "$DEVID" cmd stop "$name" dev >/dev/null || { echo "devid cmd stop $name dev failed"; return 1; } ;;
   esac
+}
+
+# in_valkey <name> <dir>: the first visit left a session; the project adds a cached list and a job, and
+# a worker runs that job. `valkey_browse` is what the app's viewer asks (D-073).
+in_valkey() {
+  local name="$1" dir="$2" seen out
+  viewer() {
+    python3 - "$DEVID_HOME/run/devid.sock" "$name" <<'EOF'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+def ask(**r):
+    s.sendall(json.dumps(r).encode() + b"\n")
+    return json.loads(lines.readline())
+lines = s.makefile("rb")
+items = ask(cmd="valkey_browse", site=sys.argv[2])["items"]
+print(" ".join(sorted({x["kind"] + (":" + x["name"] if x["kind"] != "session" and not x["helper"] else "") + (":%d" % x["jobs"]["waiting"] if x.get("jobs") else "") for x in items})))
+EOF
+  }
+  # The queued command takes the cached list away again.
+  out="$(cd "$dir" && "$BIN/php" artisan tinker --execute \
+    "Cache::put('products', ['a', 'b'], 600); Artisan::queue('cache:forget', ['key' => 'products']);" 2>&1)" || { echo "artisan tinker: $out"; return 1; }
+  seen="$(viewer)"
+  [[ "$seen" == *"cache:products"*"queue:default:1"*"session"* ]] || { echo "Valkey has: $seen $out"; return 1; }
+  out="$(cd "$dir" && "$BIN/php" artisan queue:work --once 2>&1)" || { echo "artisan queue:work: $out"; return 1; }
+  seen="$(viewer)"
+  [[ "$seen" == *session* && "$seen" != *products* && "$seen" != *queue* ]] || { echo "after the worker, Valkey has: $seen $out"; return 1; }
 }
 
 # ghost_admin <name> <dir> <database>: what a person does first in a new Ghost, over its admin API.
@@ -183,7 +213,7 @@ update_check_minutes = 0
 port = 12525
 EOF
 if [ -n "${SPARE_PORTS:-}" ]; then
-  printf '\n[databases.%s]\nport = %s\n' mysql 13306 mariadb 13307 postgresql 15432 >>"$DEVID_HOME/config.toml"
+  printf '\n[databases.%s]\nport = %s\n' mysql 13306 mariadb 13307 postgresql 15432 valkey 16380 >>"$DEVID_HOME/config.toml"
 fi
 
 # The tools run as on a user's computer: some skip their prompts, or more, when they see CI.
