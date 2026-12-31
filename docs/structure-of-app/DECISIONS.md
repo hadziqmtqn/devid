@@ -1776,4 +1776,8 @@ See ARCHITECTURE, "PHP runtime".
   - **Start on demand,** for D-061's reason.
 - **Plan:** `docs/roadmap/phase-22.md`, milestones C1 to C5, towards 0.29.0, with the owner's answers of 2026-12-30.
 - **Owner's answer (2026-12-30):** "Setuju semua saran, teruskan ke sesi Phase 22", for all seven recommendations in the plan.
-- **Status:** accepted on 2026-12-30. Nothing is built: C1, the spike, comes next, and the viewer waits for its board (D-026).
+- **C1 (2026-12-30):** the decision holds on macOS, Linux and Windows, where five hours of a worker with a save every minute passed too (`phase-22.md`, "C1 results"). So Valkey ships on all three at once. Two additions:
+  - **`hz 1`:** Devid's Valkey wakes once a second while idle, instead of 10 to 12 times. A stop then takes a second.
+  - **`HORIZON_PREFIX`** joins the lines of `devid db env`, since Horizon does not use `REDIS_PREFIX`.
+  - Measured on the owner's M1: 2.9 MB when empty, and 133 MB at the limit.
+- **Status:** accepted on 2026-12-30. C1, the spike, is done. No Devid code is written yet, and the viewer waits for its board (D-026).
