@@ -29,6 +29,7 @@ pub mod sites;
 pub mod supervisor;
 pub mod sys;
 pub mod timing;
+pub mod valkey;
 pub mod webserver;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

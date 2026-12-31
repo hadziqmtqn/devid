@@ -316,7 +316,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<MailAction>,
     },
-    /// MySQL, MariaDB, PostgreSQL and MongoDB, run by Devid on this computer. With no action: their status
+    /// MySQL, MariaDB, PostgreSQL, MongoDB and Valkey (or `redis`), run by Devid on this computer. With no
+    /// action: their status
     Db {
         #[command(subcommand)]
         action: Option<DbAction>,
@@ -363,7 +364,7 @@ enum DbAction {
         available: bool,
     },
     /// Download a database without starting it (default series: the one in use, else MySQL 8.4,
-    /// MariaDB 11.8, PostgreSQL 18, MongoDB 8.0)
+    /// MariaDB 11.8, PostgreSQL 18, MongoDB 8.0, Valkey 9.1)
     Install { engine: String, series: Option<String> },
     /// Run a database from now on, with Devid; the first time, Devid downloads it, sets it up and
     /// picks its port (the usual one, or the next free one)
@@ -374,9 +375,12 @@ enum DbAction {
     Use { engine: String, series: String },
     /// Move a database to another port; it restarts there
     Port { engine: String, port: u16 },
+    /// Valkey's memory limit in MB: without a number what it is, with one the new limit, without a restart
+    Memory { engine: String, megabytes: Option<u32> },
     /// Make a database without an account of its own
     Create { engine: String, database: String },
-    /// Print an account's .env lines (default: the main account), e.g. `devid db env mysql shop >> .env`
+    /// Print an account's .env lines (default: the main account), e.g. `devid db env mysql shop >> .env`;
+    /// for Valkey, those of a site (default: the one of the current folder)
     Env { engine: String, name: Option<String> },
     /// Remove an installed series that is not in use; its data stays unless --delete-data
     Remove {
@@ -1080,10 +1084,22 @@ fn db(action: Option<DbAction>, paths: &Paths) -> Result<(), String> {
         Some(DbAction::Port { engine, port }) => {
             let v = send(Request::DbPort { engine, port })?;
             let engine = v["engine"].as_str().unwrap_or("?");
+            let key = devid_daemon::db::Engine::parse(engine).map_or("DB_PORT", |e| e.port_key());
             match (v["changed"] == true, v["enabled"] == true) {
                 (false, _) => println!("{} is on port {port} already", label(engine)),
-                (true, true) => println!("{} runs on 127.0.0.1:{port} now; update DB_PORT in your apps", label(engine)),
-                (true, false) => println!("{} will run on port {port}; update DB_PORT in your apps", label(engine)),
+                (true, true) => println!("{} runs on 127.0.0.1:{port} now; update {key} in your apps", label(engine)),
+                (true, false) => println!("{} will run on port {port}; update {key} in your apps", label(engine)),
+            }
+            Ok(())
+        }
+        Some(DbAction::Memory { engine, megabytes }) => {
+            let v = send(Request::DbMemory { engine, megabytes })?;
+            let limit = &v["memory"];
+            let holds = v["used"].as_u64().map(|u| format!("; it holds {}", megabytes_of(u))).unwrap_or_default();
+            match (megabytes.is_some() && v["changed"] == true, v["running"] == true) {
+                (true, true) => println!("Valkey keeps at most {limit} MB now, without a restart{holds}"),
+                (true, false) => println!("Valkey will keep at most {limit} MB once it runs"),
+                (false, _) => println!("Valkey keeps at most {limit} MB{holds}"),
             }
             Ok(())
         }
@@ -1100,9 +1116,20 @@ fn db(action: Option<DbAction>, paths: &Paths) -> Result<(), String> {
             Ok(())
         }
         Some(DbAction::Env { engine, name }) => {
+            let valkey = devid_daemon::db::Engine::parse(&engine) == Some(devid_daemon::db::Engine::Valkey);
+            // D-073: Valkey's lines are a site's, not an account's.
+            let name = match name {
+                None if valkey => {
+                    let sites = send(Request::Sites)?;
+                    site_at(sites["sites"].as_array().map_or(&[], Vec::as_slice), &cwd()?)
+                        .and_then(|s| s["name"].as_str())
+                        .map(String::from)
+                }
+                name => name,
+            };
             let v = send(Request::DbEnv { engine, name })?;
             print_lines(&v["env"]);
-            if !v["env"].to_string().contains("DB_DATABASE") {
+            if !valkey && !v["env"].to_string().contains("DB_DATABASE") {
                 eprintln!("(DB_DATABASE stays as your app has it; Laravel's `migrate` offers to create a missing one)");
             }
             Ok(())
@@ -1234,6 +1261,13 @@ fn print_databases(v: &serde_json::Value, available: bool) {
         if let Some(problem) = d["error"].as_str() {
             println!("            problem: {problem}");
         }
+        // D-073: Valkey says how full it is.
+        if let Some(used) = d["memory"]["used"].as_u64() {
+            println!("            memory: {} of {} MB", megabytes_of(used), d["memory"]["limit"]);
+        }
+        if let Some(warning) = d["warning"].as_str() {
+            println!("            warning: {warning}");
+        }
         let installed: Vec<&str> = d["installed"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect();
         if installed.len() > 1 {
             println!("            installed: {}", installed.join(", "));
@@ -1247,6 +1281,11 @@ fn print_databases(v: &serde_json::Value, available: bool) {
             println!("  {engine:<11} {shown}");
         }
     }
+}
+
+/// "3 MB" from bytes, for what Valkey holds.
+fn megabytes_of(bytes: u64) -> String {
+    format!("{} MB", bytes.div_ceil(1024 * 1024))
 }
 
 fn plural(n: u64, word: &str) -> String {

@@ -93,9 +93,10 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "databases",
         title: "Devid's databases",
-        description: "Devid's own MySQL, MariaDB, PostgreSQL and MongoDB servers (not DBngin's or \
-            any other database server on this computer): for each, whether it runs, its series and \
-            version, and its port on 127.0.0.1.",
+        description: "Devid's own MySQL, MariaDB, PostgreSQL, MongoDB and Valkey (compatible with \
+            Redis) servers, not DBngin's or any other database server on this computer: for each, \
+            whether it runs, its series and version, and its port on 127.0.0.1; for Valkey also its \
+            memory in bytes and its limit in MB.",
         input: no_input,
     },
     Tool {
@@ -103,7 +104,7 @@ const TOOLS: &[Tool] = &[
         title: "Database accounts",
         description: "The accounts on one of Devid's own database servers, which must be running: \
             each account's name, its own database, whether it is the server's main account, and \
-            whether Devid keeps its password (db_env gives it).",
+            whether Devid keeps its password (db_env gives it). Valkey has no accounts.",
         input: engine_input,
     },
     Tool {
@@ -112,7 +113,9 @@ const TOOLS: &[Tool] = &[
         description: "The lines to put in a project's .env (Laravel's DB_CONNECTION, DB_HOST, \
             DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD; DB_URI for MongoDB) for one account on \
             one of Devid's own database servers, password included. Every server listens on \
-            127.0.0.1 only. Without an account name: the server's main account.",
+            127.0.0.1 only. Without an account name: the server's main account. For Valkey, which \
+            has no accounts: a site's REDIS_ lines, with prefixes that keep its jobs and cache apart \
+            from other sites'.",
         input: env_input,
     },
     Tool {
@@ -215,8 +218,8 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
         tool: Tool {
             name: "db_start",
             title: "Start a database server",
-            description: "Start Devid's own MySQL, MariaDB, PostgreSQL or MongoDB server (never \
-                DBngin's) and keep it running. The first start downloads the server, which can take \
+            description: "Start Devid's own MySQL, MariaDB, PostgreSQL, MongoDB or Valkey \
+                (compatible with Redis) server (never DBngin's) and keep it running. The first start downloads the server, which can take \
                 a few minutes.",
             input: db_start_input,
         },
@@ -228,7 +231,7 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
             name: "db_create",
             title: "Create a database",
             description: "Create a database on one of Devid's own running database servers, \
-                without an account of its own (db_user_add makes both).",
+                without an account of its own (db_user_add makes both). Not on Valkey.",
             input: db_create_input,
         },
         destructive: false,
@@ -240,7 +243,8 @@ const CHANGE_TOOLS: &[ChangeTool] = &[
             title: "Create a database account",
             description: "Create an account on one of Devid's own running database servers, with a \
                 generated password and, by default, a database of its own named after it. The \
-                answer has the .env lines to put in the project.",
+                answer has the .env lines to put in the project. Not on Valkey, which has no \
+                accounts (db_env gives a site's lines).",
             input: db_user_add_input,
         },
         destructive: false,
@@ -282,7 +286,7 @@ const MAX_BODY_BYTES: usize = 32 * 1024;
 const DEFAULT_MAIL: u64 = 20;
 /// The most messages one answer lists: 100 real ones came to 48 KB, and the answer carries it twice.
 const MAX_MAIL: u64 = 50;
-const ENGINES: [&str; 4] = ["mysql", "mariadb", "postgresql", "mongodb"];
+const ENGINES: [&str; 5] = ["mysql", "mariadb", "postgresql", "mongodb", "valkey"];
 
 fn no_input() -> Value {
     json!({"type": "object", "properties": {}})
@@ -317,6 +321,7 @@ fn env_input() -> Value {
     json!({"type": "object", "properties": {
         "engine": {"type": "string", "enum": ENGINES, "description": "Which of Devid's database servers"},
         "account": {"type": "string", "description": "An account's name, as db_accounts lists it (default: the main account)"},
+        "site": {"type": "string", "description": "Only for valkey: a site's name (default: the site of the folder you work in)"},
     }, "required": ["engine"]})
 }
 
@@ -481,7 +486,14 @@ pub fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> Result<Value, S
         }
         "databases" => ask(Request::DbList { available: false }),
         "db_accounts" => ask(Request::DbUserList { engine: engine_arg(args)? }),
-        "db_env" => ask(Request::DbEnv { engine: engine_arg(args)?, name: string_arg(args, "account")? }),
+        "db_env" => {
+            let engine = engine_arg(args)?;
+            let name = match engine.as_str() {
+                "valkey" => Some(valkey_site(ctx, string_arg(args, "site")?)?),
+                _ => string_arg(args, "account")?,
+            };
+            ask(Request::DbEnv { engine, name })
+        }
         "mail" => {
             let limit = match args.get("limit") {
                 None | Some(Value::Null) => DEFAULT_MAIL,
@@ -635,13 +647,24 @@ fn head(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-/// The `engine` argument, which must name one of Devid's servers.
+/// The `engine` argument, which must name one of Devid's servers; other names the daemon knows, such as
+/// redis for Valkey, count too.
 fn engine_arg(args: &Map<String, Value>) -> Result<String, String> {
-    let engine = string_arg(args, "engine")?.ok_or("engine is needed: mysql, mariadb, postgresql or mongodb")?;
-    match ENGINES.contains(&engine.as_str()) {
-        true => Ok(engine),
-        false => Err(format!("engine must be mysql, mariadb, postgresql or mongodb, not {engine}")),
+    let engine =
+        string_arg(args, "engine")?.ok_or("engine is needed: mysql, mariadb, postgresql, mongodb or valkey")?;
+    match devid_daemon::db::Engine::parse(&engine) {
+        Some(e) => Ok(e.name().to_string()),
+        None => Err(format!("engine must be mysql, mariadb, postgresql, mongodb or valkey, not {engine}")),
     }
+}
+
+/// The site whose `.env` lines for Valkey to give (D-073): the named one, else this folder's.
+fn valkey_site(ctx: &Ctx, name: Option<String>) -> Result<String, String> {
+    let found = site(ctx, name)?;
+    found["site"]["name"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or("Devid does not serve this folder; name the site whose lines you need".to_string())
 }
 
 /// This folder's site, or the named one; for a folder no site holds, what `devid link` would make.
@@ -801,8 +824,20 @@ mod tests {
         assert!(env.get("ok").is_none());
         assert_eq!(ENGINES, devid_daemon::db::ENGINES.map(|e| e.name()), "every server the daemon runs");
         assert_eq!(call(&ctx("/"), "db_env", &args(json!({"engine": "mongodb"}))).unwrap()["name"], Value::Null);
-        assert!(call(&ctx("/"), "db_env", &args(json!({"engine": "redis"}))).unwrap_err().contains("not redis"));
+        let unknown = call(&ctx("/"), "db_env", &args(json!({"engine": "sqlite"}))).unwrap_err();
+        assert!(unknown.contains("not sqlite"), "{unknown}");
         assert!(call(&ctx("/"), "db_accounts", &Map::new()).unwrap_err().contains("engine is needed"));
+    }
+
+    /// D-073: Valkey has no accounts, so its lines are a site's: the named one, or this folder's.
+    #[test]
+    fn valkeys_env_lines_are_a_sites() {
+        let ask = |cwd, a| call(&ctx(cwd), "db_env", &args(a));
+        let here = ask("/p/blog/app", json!({"engine": "redis"})).unwrap();
+        assert_eq!((here["engine"].as_str(), here["name"].as_str()), (Some("valkey"), Some("blog")));
+        assert_eq!(ask("/q", json!({"engine": "valkey", "site": "api"})).unwrap()["name"], "api");
+        assert!(ask("/q/shop", json!({"engine": "valkey"})).unwrap_err().contains("name the site"));
+        assert!(ask("/q", json!({"engine": "valkey", "site": "nope"})).unwrap_err().contains("no site named nope"));
     }
 
     #[test]
@@ -950,7 +985,7 @@ mod tests {
             ("php_extension", json!({"extension": "xdebug", "enabled": "yes"}), "true or false"),
             ("commands", json!({"action": "restart"}), "start or stop"),
             ("restart", json!({}), "restart needs service"),
-            ("db_start", json!({"engine": "redis"}), "not redis"),
+            ("db_start", json!({"engine": "sqlite"}), "not sqlite"),
             ("db_create", json!({"engine": "mysql"}), "database's name"),
             ("new_project", json!({"name": "shop"}), "needs a template"),
         ] {

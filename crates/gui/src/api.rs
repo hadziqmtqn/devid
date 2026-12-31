@@ -496,6 +496,7 @@ pub async fn open_db_client(engine: String, app: String) -> Result<String, Strin
         Engine::Mariadb => "mariadb",
         Engine::Postgresql => "psql",
         Engine::Mongodb => "mongosh",
+        Engine::Valkey => "valkey-cli",
     };
     let shim = install::command_file(&paths, client);
     if !shim.is_file() {

@@ -115,7 +115,9 @@ versions.forEach((a, i) => versions.forEach((b, j) => assert.equal(run(`older('$
 // Every database engine the daemon runs has its entries, and every database a template offers is on
 // one of those engines (page.rs passes both, as the daemon has them).
 const engines = process.argv[2].split(','), templates = JSON.parse(process.argv[3]);
-for (const engine of engines)
+// Valkey's tab comes with its viewer (D-073, C4); until then the page leaves the server out.
+const withTab = engines.filter((engine) => engine !== 'valkey');
+for (const engine of withTab)
   assert(run(`DB_ENGINES['${engine}']?.label && DB_CLIENT['${engine}']`), engine + ' has no entry in app.js');
 for (const { template, dbs } of templates) {
   page.np = { tpl: template, kit: '', templates };
@@ -134,7 +136,7 @@ assert.equal(run('PRESETS.map((p) => p.join("=")).join(",")'), process.argv[5]);
 // The Databases page: a tab per engine, with the port of a server that runs.
 status = { ...status, databases: engines.map((engine, i) => ({ engine, state: i < 2 ? 'running' : 'off', port: 3306 + i, installed: [] })) };
 page.fresh = status;
-const [tabs] = run(`S.status = fresh; dbRender({ list: fresh.databases, eng: 'mariadb' })`);
+const [tabs] = run(`S.status = knownDatabases(fresh); dbRender({ list: S.status.databases, eng: 'mariadb' })`);
 assert.deepEqual(tabs.kids.map((t) => t.textContent), ['MySQL:3306', 'MariaDB:3307', 'PostgreSQL', 'MongoDB']);
 assert.deepEqual(tabs.kids.filter((t) => t.attrs['aria-selected'] === 'true').map((t) => t.textContent), ['MariaDB:3307']);
 

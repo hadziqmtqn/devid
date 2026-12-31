@@ -1781,4 +1781,8 @@ See ARCHITECTURE, "PHP runtime".
   - **`HORIZON_PREFIX`** joins the lines of `devid db env`, since Horizon does not use `REDIS_PREFIX`.
   - Measured on the owner's M1: 2.9 MB when empty, and 133 MB at the limit.
 - **C2 (2026-12-31):** Valkey 9.1.5 is in the database release for macOS on both chips, Linux and Windows since db-2026.12.31-31 (`phase-22.md`, "C2 results").
-- **Status:** accepted on 2026-12-30. C1, the spike, and C2, the builds, are done. No Devid code is written yet, and the viewer waits for its board (D-026).
+- **C3 (2026-12-31):** the server runs in the daemon, the CLI, the TUI and `devid mcp` (`phase-22.md`, "C3 results"). What it adds to the decision:
+  - **The memory limit** can be 32 to 8192 MB, and changes without a restart.
+  - **Devid asks the running server** for its memory and its last save, only in `devid db`, the doctor and `devid mcp`, and never reads what it holds. To tell a full cache from a full queue it looks at the size of some names with an end date.
+  - **The app** leaves Valkey out until its tab comes with the viewer.
+- **Status:** accepted on 2026-12-30. C1, the spike, C2, the builds, and C3, the server, are done, in no release yet. The viewer and `devid new --valkey` wait for the board (D-026).

@@ -273,8 +273,9 @@ pub enum Request {
         id: String,
         part: String,
     },
-    /// Databases (D-061): each engine's server and installed series. With `available`, also the
-    /// series the database release offers for this computer (it downloads the database manifest).
+    /// Databases (D-061): each engine's server and installed series, as in `Status`, and how a running
+    /// Valkey is doing (D-073), for which this asks the server. With `available`, also the series the
+    /// database release offers for this computer (it downloads the database manifest).
     DbList {
         #[serde(default)]
         available: bool,
@@ -336,7 +337,8 @@ pub enum Request {
         engine: String,
         name: String,
     },
-    /// The `.env` lines for an account (default: the main one).
+    /// The `.env` lines for an account (default: the main one). Valkey has no accounts: there `name` is
+    /// the site whose names the lines keep apart, and it is needed (D-073).
     DbEnv {
         engine: String,
         #[serde(default)]
@@ -351,6 +353,13 @@ pub enum Request {
     DbPort {
         engine: String,
         port: u16,
+    },
+    /// Valkey's memory limit (D-073): what it is, or a new one of `megabytes`, which a running server takes
+    /// at once.
+    DbMemory {
+        engine: String,
+        #[serde(default)]
+        megabytes: Option<u32>,
     },
     /// Remove an installed series that is not in use; its data stays unless `delete_data`.
     DbRemove {

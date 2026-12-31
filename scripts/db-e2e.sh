@@ -7,13 +7,17 @@
 # servers come back after the daemon restarts, and `devid db stop` stops them. No sudo: it runs on a
 # throwaway DEVID_HOME under /tmp, short enough for MySQL's and MariaDB's socket paths (103 bytes).
 # MariaDB (D-071) runs next to MySQL, and stops cleanly even when the stop comes as it starts.
-#   scripts/db-e2e.sh <path to devid>
+# Valkey (D-073) has no accounts, and checks of its own: another server on 6379, its memory limit, a
+# kill, data it cannot read, and the warning before its memory is full.
+#   scripts/db-e2e.sh <path to devid> [engine…]     (default: all five)
 set -euo pipefail
 DEVID="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 DEVID_HOME="$(mktemp -d /tmp/dbe2e.XXXXXX)"
 export DEVID_HOME
 DAEMON=""
-engines="mysql mariadb postgresql mongodb"
+shift
+engines="${*:-mysql mariadb postgresql mongodb valkey}"
+OTHER=""
 
 fail() {
   echo "FAIL: $*" >&2
@@ -25,6 +29,7 @@ fail() {
 cleanup() {
   "$DEVID" daemon stop >/dev/null 2>&1 || true
   [ -n "$DAEMON" ] && wait "$DAEMON" 2>/dev/null || true
+  [ -n "$OTHER" ] && kill "$OTHER" 2>/dev/null || true
   rm -rf "$DEVID_HOME"
 }
 trap cleanup EXIT
@@ -47,6 +52,11 @@ import json, sys
 d = {x["engine"]: x for x in json.load(sys.stdin)["databases"]}[sys.argv[1]]
 v = d.get(sys.argv[2])
 print("" if v is None else v)' "$1" "$2"
+}
+has() { [[ " $engines " == *" $1 "* ]]; }
+running() {
+  for _ in $(seq 150); do [ "$(field "$1" state)" = running ] && return 0; sleep 0.2; done
+  fail "$1 is $(field "$1" state)"
 }
 listening() { python3 -c 'import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))))' "$1"; }
 secret() { sed -n "s/^$2 = \"\(.*\)\"$/\1/p" "$1"; }
@@ -164,6 +174,91 @@ accounts() {
   echo "ok: $engine accounts: add, new password, remove (the data stays)"
 }
 
+# D-073 (Phase 22 C3): Devid's Valkey, which this leaves running with one name in it.
+vk() { "$bin/valkey-cli" -h 127.0.0.1 -p "$(field valkey port)" "$@"; }
+# 115 values of a quarter of a megabyte, 29 of the 32 MB the limit is then, through valkey-cli's bulk
+# mode: `<command and name> VALUE <options>`.
+fill() {
+  python3 -c '
+import sys
+for i in range(115):
+    words = [w.replace("#", str(i)) for w in sys.argv[1:]]
+    words = ["x" * 250000 if w == "VALUE" else w for w in words]
+    sys.stdout.write("*%d\r\n" % len(words) + "".join("$%d\r\n%s\r\n" % (len(w), w) for w in words))' "$@" |
+    vk --pipe >/dev/null || fail "valkey-cli --pipe"
+}
+valkey() {
+  local port series data pid out want
+  # Another server on the usual port, unless this computer has one: Devid leaves it alone.
+  if ! listening 6379; then
+    python3 -c 'import signal, socket
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 6379)); s.listen(); signal.pause()' &
+    OTHER=$!
+    for _ in $(seq 50); do listening 6379 && break; sleep 0.1; done
+  fi
+  "$DEVID" db start redis || fail "devid db start redis"
+  [ "$(field valkey state)" = running ] || fail "valkey is $(field valkey state)"
+  port="$(field valkey port)"
+  [ "$port" != 6379 ] && listening 6379 || fail "Valkey on $port next to another server on 6379"
+  if [ -n "$OTHER" ]; then kill "$OTHER"; wait "$OTHER" 2>/dev/null || true; OTHER=""; fi
+  series="$(field valkey series)"
+  bin="$DEVID_HOME/db/valkey-$series/bin"
+  data="$DEVID_HOME/data/valkey-$series"
+  [ "$(vk ping)" = PONG ] || fail "Valkey over TCP"
+  [ "$("$bin/valkey-cli" -s "$DEVID_HOME/run/valkey.sock" ping)" = PONG ] || fail "Valkey's socket"
+  for want in "bind 127.0.0.1" "maxmemory 134217728" "maxmemory-policy volatile-lru" "hz 1" "save 300 1" \
+    "stop-writes-on-bgsave-error no"; do
+    out="$(vk config get "${want%% *}" | paste -sd ' ' -)"
+    [ "$out" = "$want" ] || fail "Valkey's settings: $out, not $want"
+  done
+  # Devid's own `valkey-cli` finds the port, with options of the user's own.
+  ln -s "$DEVID" "$DEVID_HOME/valkey-cli"
+  [ "$("$DEVID_HOME/valkey-cli" -n 1 ping)" = PONG ] || fail "devid's valkey-cli"
+  echo "ok: valkey $(field valkey version) on 127.0.0.1:$port, next to another server on 6379"
+
+  out="$("$DEVID" db env valkey blog)" || fail "devid db env valkey blog"
+  [[ "$out" == *"REDIS_PORT=$port"*"REDIS_PREFIX=blog:"* ]] || fail "Valkey's .env lines: $out"
+  ! "$DEVID" db user add valkey blog >/dev/null 2>&1 || fail "Valkey has accounts"
+
+  # A new limit, without a restart.
+  pid="$(field valkey pid)"
+  "$DEVID" db memory valkey 32 || fail "devid db memory valkey 32"
+  [ "$(vk config get maxmemory | tail -1)" = 33554432 ] || fail "Valkey's new limit"
+  # Full of cache is normal, full of jobs is not.
+  fill SET "blog:cache:#" VALUE EX 3600
+  [[ "$("$DEVID" db)" != *warning* ]] || fail "a warning for a full cache: $("$DEVID" db)"
+  vk flushall >/dev/null
+  fill RPUSH blog:queues:default VALUE
+  [[ "$("$DEVID" db)" == *"memory is nearly full"* ]] || fail "no warning for a queue that fills it: $("$DEVID" db)"
+  "$DEVID" db memory valkey 128 >/dev/null || fail "devid db memory valkey 128"
+  [[ "$("$DEVID" db)" != *warning* ]] || fail "a warning after the limit went up"
+  [ "$(field valkey pid)" = "$pid" ] || fail "Valkey restarted for a new limit"
+  vk flushall >/dev/null
+  echo "ok: valkey's memory limit, and the warning before jobs fill it"
+
+  # A kill: it comes back with what the last save has, and without the file of a save cut off.
+  vk set blog:greeting hello >/dev/null
+  vk save >/dev/null
+  echo half >"$data/temp-1.rdb"
+  kill -9 "$pid"
+  for _ in $(seq 100); do [ "$(field valkey pid)" != "$pid" ] && break; sleep 0.1; done
+  running valkey
+  [ "$(vk get blog:greeting)" = hello ] || fail "Valkey's data after a kill"
+  [ ! -e "$data/temp-1.rdb" ] || fail "the file of a save that was cut off is still there"
+
+  # Data it cannot read: Devid names the file, and starts it again once that is gone or whole.
+  "$DEVID" db stop valkey >/dev/null || fail "devid db stop valkey"
+  cp "$data/dump.rdb" "$DEVID_HOME/whole.rdb"
+  head -c 60 "$DEVID_HOME/whole.rdb" >"$data/dump.rdb"
+  ! out="$("$DEVID" db start valkey 2>&1)" || fail "Valkey started from a cut-off file"
+  [[ "$out" == *"cannot read its saved data"*"$data/dump.rdb"* ]] || fail "a cut-off dump.rdb: $out"
+  cp "$DEVID_HOME/whole.rdb" "$data/dump.rdb"
+  "$DEVID" db start valkey >/dev/null || fail "Valkey with its data back"
+  [ "$(vk get blog:greeting)" = hello ] || fail "Valkey's data after its file came back"
+  echo "ok: valkey after a kill, and with data it cannot read"
+}
+
 mkdir -p "$DEVID_HOME"
 cat >"$DEVID_HOME/config.toml" <<EOF
 http_port = 18088
@@ -174,6 +269,10 @@ EOF
 start_daemon
 
 for engine in $engines; do
+  if [ "$engine" = valkey ]; then
+    valkey
+    continue
+  fi
   "$DEVID" db start "$engine" || fail "devid db start $engine"
   [ "$(field "$engine" state)" = running ] || fail "$engine is $(field "$engine" state)"
   port="$(field "$engine" port)"
@@ -215,7 +314,9 @@ for engine in $engines; do
       pw="$("$DEVID" db user add mariadb tls | pw_of)" || fail "devid db user add mariadb tls"
       [[ "$(as_user mariadb "$port" tls "$pw" tls "SHOW STATUS LIKE 'Ssl_cipher'")" == *TLS_* ]] || fail "MariaDB without TLS"
       "$DEVID" db user remove mariadb tls >/dev/null || fail "devid db user remove mariadb tls"
-      [ "$port" != "$(field mysql port)" ] && [ "$(field mysql state)" = running ] || fail "MySQL next to MariaDB"
+      if has mysql; then
+        [ "$port" != "$(field mysql port)" ] && [ "$(field mysql state)" = running ] || fail "MySQL next to MariaDB"
+      fi
       ;;
     postgresql)
       psql() { "$bin/psql" -X -q -A -t -w -v ON_ERROR_STOP=1 "$@"; }
@@ -244,14 +345,16 @@ for engine in $engines; do
 done
 
 # `devid db port` moves a server: it restarts there, and only there.
-old="$(field postgresql port)"
-new="$(free_port)"
-"$DEVID" db port postgresql "$new" >/dev/null || fail "devid db port postgresql $new"
-[ "$(field postgresql state)" = running ] && listening "$new" || fail "PostgreSQL does not run on $new"
-! listening "$old" || fail "PostgreSQL still listens on $old"
-bin="$DEVID_HOME/db/postgresql-$(field postgresql series)/bin"
-[ "$(as_main postgresql "$new" shop)" = 1 ] || fail "PostgreSQL's data after the move"
-echo "ok: PostgreSQL moved from $old to $new"
+if has postgresql; then
+  old="$(field postgresql port)"
+  new="$(free_port)"
+  "$DEVID" db port postgresql "$new" >/dev/null || fail "devid db port postgresql $new"
+  [ "$(field postgresql state)" = running ] && listening "$new" || fail "PostgreSQL does not run on $new"
+  ! listening "$old" || fail "PostgreSQL still listens on $old"
+  bin="$DEVID_HOME/db/postgresql-$(field postgresql series)/bin"
+  [ "$(as_main postgresql "$new" shop)" = 1 ] || fail "PostgreSQL's data after the move"
+  echo "ok: PostgreSQL moved from $old to $new"
+fi
 
 # The daemon stops its servers, and the ones that are on start again with it.
 ports=""
@@ -261,22 +364,26 @@ for port in $ports; do
   ! listening "$port" || fail "the server on $port still runs after the daemon stopped"
 done
 start_daemon
-for engine in $engines; do
-  for _ in $(seq 150); do [ "$(field "$engine" state)" = running ] && break; sleep 0.2; done
-  [ "$(field "$engine" state)" = running ] || fail "$engine did not start again with the daemon"
-done
-echo "ok: all four started again with the daemon"
+for engine in $engines; do running "$engine"; done
+if has valkey; then
+  bin="$DEVID_HOME/db/valkey-$(field valkey series)/bin"
+  [ "$(vk get blog:greeting)" = hello ] || fail "Valkey's data after the daemon restarted"
+fi
+echo "ok: started again with the daemon: $engines"
 
 # A stop that comes while MariaDB starts: a signal at the wrong moment leaves it running until it is
 # killed 60 s later (K1), so Devid waits until it can take one.
-for _ in 1 2 3 4 5; do
-  "$DEVID" stop mariadb >/dev/null || fail "devid stop mariadb"
-  "$DEVID" start mariadb >/dev/null || fail "devid start mariadb"
+# Valkey takes one at any time.
+for engine in mariadb valkey; do
+  has "$engine" || continue
+  for _ in 1 2 3 4 5; do
+    "$DEVID" stop "$engine" >/dev/null || fail "devid stop $engine"
+    "$DEVID" start "$engine" >/dev/null || fail "devid start $engine"
+  done
+  running "$engine"
+  echo "ok: $engine stops while it starts"
 done
-for _ in $(seq 150); do [ "$(field mariadb state)" = running ] && break; sleep 0.2; done
-[ "$(field mariadb state)" = running ] || fail "MariaDB is $(field mariadb state) after five restarts"
 ! grep -q "ignored its stop signal" "$DEVID_HOME/daemon.log" || fail "a server did not stop when asked"
-echo "ok: MariaDB stops while it starts"
 
 # `devid db stop` stops each one and keeps it off; the data stays.
 for engine in $engines; do

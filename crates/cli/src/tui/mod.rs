@@ -578,6 +578,8 @@ mod tests {
              "port": null, "installed": []},
             {"engine": "mongodb", "label": "MongoDB", "series": "8.0", "enabled": true, "state": "failed",
              "port": 27017, "error": "port 27017 is in use by mongod", "installed": ["8.0"]},
+            {"engine": "valkey", "label": "Valkey", "series": "9.1", "version": "9.1.5", "enabled": true,
+             "state": "running", "port": 6380, "installed": ["9.1"], "memory": {"limit": 256, "used": null}},
         ]);
         a.status = Ok(st);
         a.focus = Focus::Page;
@@ -599,6 +601,10 @@ mod tests {
         assert!(render(&a).0.contains("Problem:      port 27017 is in use by mongod"));
         a.row = 2;
         assert!(render(&a).0.contains("PostgreSQL is off. Enter starts it"));
+        a.row = 4;
+        let text = render(&a).0;
+        assert!(text.contains("127.0.0.1:6380") && text.contains("at most 256 MB; no password"), "{text}");
+        assert!(!text.contains("Main account") && !text.contains("Another series"), "{text}");
         a.row = 1;
         let text = render(&a).0;
         assert!(text.contains("11.8 (11.8.10)") && text.contains("127.0.0.1:3308"), "{text}");

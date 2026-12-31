@@ -2,7 +2,7 @@
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
 > Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). C3, the server in the daemon, the CLI, the TUI and `devid mcp`, is built ("C3 results") and in no release yet. The viewer and `devid new --valkey` (C4) wait for a board that the owner approves (D-026)
 
 ## Why
 
@@ -307,6 +307,30 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 - **It took one attempt** (run 52888273321, 34 minutes; the pull request's run took 38).
 - **Tried from the release on the owner's M1:** Valkey for Apple silicon passes the smoke test, and Devid 0.28.0 behaves as in 5.
 - **`db-latest` can lag behind:** for two to three minutes after the release, GitHub's public address still gave the manifest before it, from a cache. Nothing breaks meanwhile, since the old manifest points at the old release.
+
+## C3 results (2026-12-31)
+
+**Valkey runs in the daemon, the CLI, the TUI and `devid mcp`:** `devid db start|stop|port|env|memory|remove valkey`, or `redis` for the same, `devid update`, the doctor and uninstall. It is in no release yet. Updates and uninstall work per engine and needed no code.
+
+1. **Ready means it answers a command.** Valkey listens before it has read its saved data, and it ends if it cannot read it. So the daemon counts it as starting until `PING` gets `PONG` (`Spec.ready_pong`). A stop signal works at any moment, unlike MariaDB's.
+2. **The memory limit** is in `~/.devid/run/valkey.conf`, which Valkey reads when it starts, and not among its arguments, since a service whose arguments change is restarted. A running server gets the new limit through its own protocol. Devid takes 32 to 8192 MB.
+3. **What a kill leaves:** the `temp-*.rdb` files of a save that was cut off are deleted before each start, and only then, since a running server may be writing one.
+4. **Data it cannot read:** `devid db start valkey`, the doctor and the TUI name the `dump.rdb` and say how to go on without it.
+5. **Two warnings,** in `devid db`, the doctor and `devid mcp`'s `databases`:
+   - the last save failed. Valkey goes on taking changes, and tries again by itself;
+   - the memory is at least 90 % full, and less than a tenth of the limit can be removed. A full cache is normal and gives no warning; a full queue does, before its writes start to fail.
+   - **They are asked for only there.** `devid status` runs every few seconds while the app or the TUI is open, so it sends Valkey nothing.
+6. **On Windows** the daemon stops it with `SHUTDOWN` on its port, after a look at which program holds that port, so it can never stop somebody else's Redis. `maxclients` is 1000 there, which MSYS2 can give.
+7. **`.env` lines** are a site's: the named one, or the one of the current folder. In `devid mcp`, `db_env` has a `site` for that.
+8. **`valkey-cli`** goes to Devid's port unless it is told where to go. `redis-cli` is not touched.
+9. **The TUI** has the server with its switch, its port, its memory limit and a site's `.env` lines to copy. Its menu has no Accounts and no New database.
+10. **The app** leaves Valkey out of its Databases page until its tab comes with C4. Its menu-bar icon already lists a Valkey that runs.
+11. **An update starts nothing.** A copy of the installed 0.28.0 ran on a home of its own, then this build on the same home: Valkey is off, nothing was downloaded, and `config.toml` was the same. Going back to 0.28.0 with Valkey on works too: it leaves Valkey alone and keeps its settings.
+
+**Checked on the owner's M1,** in throwaway homes and on ports of their own, without touching DBngin's servers:
+- **All tests,** with a stand-in for Valkey, and Clippy for macOS and Windows. The Windows stand-in only runs in CI.
+- **`scripts/db-e2e.sh`** with the released Valkey 9.1.5, MariaDB and PostgreSQL. For Valkey: another server on 6379, the settings, the memory limit with the same process, both cases of a full memory, a kill, a cut-off `dump.rdb`, a restart of the daemon, and stops while it starts. It takes 13 seconds for Valkey alone.
+- **By hand:** Devid's PHP 8.5 with phpredis and the `.env` lines, `devid mcp` with the real server, and the doctor with a save that failed and then one that worked.
 
 ## Milestones
 

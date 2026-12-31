@@ -9,9 +9,11 @@ use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::Mutex,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -232,8 +234,19 @@ pub fn free_udp_port() -> u16 {
 /// since the fake web servers listen on it (the daemon calls a web server running only once it
 /// answers there) and tests run side by side.
 pub fn test_ports() -> String {
-    let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    format!("http_port = {http}\nhttps_port = {TEST_HTTPS_PORT}\n")
+    format!("http_port = {}\nhttps_port = {TEST_HTTPS_PORT}\n", free_tcp_port())
+}
+
+/// A free TCP port that no other test here was given: the system may offer one again as soon as it is
+/// let go, and the daemon refuses a port that two of its servers would share.
+pub fn free_tcp_port() -> u16 {
+    static GIVEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        if GIVEN.lock().unwrap().insert(port) {
+            return port;
+        }
+    }
 }
 
 /// The HTTP port in `home`'s config.toml.

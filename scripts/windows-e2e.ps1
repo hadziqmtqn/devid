@@ -8,10 +8,10 @@
 # no UAC prompt), curl.exe reaches a site by name with Schannel's checks, the CRL included, and
 # `devid helper uninstall` takes both away. PHP is the PHP project's own 8.5 build, checked against
 # its releases.json; nginx is nginx.org's Windows zip and Caddy its own release. They come from
-# upstream until a runtime release carries Windows builds. Mailpit, MySQL, MariaDB and PostgreSQL
-# come from Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches all three
+# upstream until a runtime release carries Windows builds. Mailpit, MySQL, MariaDB, PostgreSQL
+# and Valkey come from Devid's own releases, as users get them; PHP's mail() lands in Mail, PDO reaches all three
 # servers, also PostgreSQL, which runs with a restricted token since it refuses an administrator's
-# (the runner's daemon is one), `devid new laravel` makes a project with Composer, and
+# (the runner's daemon is one), Valkey (D-073) runs next to another server on 6379, `devid new laravel` makes a project with Composer, and
 # `devid new wordpress` one with WP-CLI on MariaDB. Devid's own Node.js, Bun and pnpm (D-072) come from
 # their makers next to the runner's Node.js, which stays the default until a switch, and `devid new
 # ghost` makes a site on SQLite and one on MySQL, whose first visitor waits for Ghost and never gets
@@ -252,6 +252,65 @@ echo $e['DB_CONNECTION'], ' ', $pdo->query('SELECT max(n) FROM t')->fetchColumn(
     Devid start mariadb | Write-Host
     WaitFor 'mariadb running again' { ((Status).databases | Where-Object engine -eq 'mariadb').state -eq 'running' } 120
     Write-Host "ok: MySQL, MariaDB and PostgreSQL from the release run, PostgreSQL under an administrator's daemon, and PHP reaches all three through PDO"
+
+    Step 'Valkey from the database release, next to another server on 6379'
+    # The runner's PHP is upstream's, without phpredis, so the page speaks Valkey's protocol itself.
+    Set-Content (Join-Path $public 'valkey.php') @'
+<?php
+$e = parse_ini_file(__DIR__ . '/valkey.env', false, INI_SCANNER_RAW);
+$s = fsockopen($e['REDIS_HOST'], (int) $e['REDIS_PORT'], $code, $why, 5) or exit("no connection: $why");
+stream_set_timeout($s, 5);
+$name = $e['REDIS_PREFIX'] . 'greeting';
+if (isset($_GET['set'])) { fwrite($s, "SET $name hello\r\n"); fgets($s); }
+fwrite($s, "GET $name\r\n");
+fgets($s);
+echo $name, '=', trim((string) fgets($s));
+'@
+    function Valkey { (Status).databases | Where-Object engine -eq 'valkey' }
+    $other = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 6379)
+    $other.Start()
+    try {
+        Devid db start redis | Write-Host
+        WaitFor 'valkey running' { (Valkey).state -eq 'running' } 300
+        $port = (Valkey).port
+        if ($port -eq 6379) { Fail 'Valkey took the port of another server' }
+        if (-not $other.Server.IsBound) { Fail 'the other server on 6379 is gone' }
+    } finally { $other.Stop() }
+    Devid db env valkey blog | Where-Object { $_ -match '^[A-Z_]+=' } | Set-Content (Join-Path $public 'valkey.env')
+    $page = Page 'blog.test' '/valkey.php?set=1'
+    if ($page -ne 'blog:greeting=hello') { Fail "PHP through the .env lines to Valkey: $page" }
+    # A new limit reaches the running server.
+    $id = (Valkey).pid
+    Devid db memory valkey 256 | Write-Host
+    $cli = Join-Path $env:DEVID_HOME "db\valkey-$((Valkey).series)\bin\valkey-cli.exe"
+    $limit = @(& $cli -h 127.0.0.1 -p $port config get maxmemory)[-1]
+    if ($limit -ne '268435456' -or (Valkey).pid -ne $id) { Fail "Valkey's new limit: $limit, process $((Valkey).pid) after $id" }
+    # Its own SHUTDOWN saves and stops it: 60 s would be the supervisor's kill.
+    $time = Measure-Command { Devid db stop valkey | Write-Host; WaitFor 'valkey-server to stop' { (Count 'valkey-server') -eq 0 } 70 }
+    if ($time.TotalSeconds -gt 30) { Fail "Valkey took $($time.TotalSeconds) s to stop" }
+    # Data it cannot read: Devid names the file, and starts it again once that is whole.
+    $dump = Join-Path $env:DEVID_HOME "data\valkey-$((Valkey).series)\dump.rdb"
+    $whole = [IO.File]::ReadAllBytes($dump)
+    [IO.File]::WriteAllBytes($dump, $whole[0..59])
+    $out = (& $Devid db start valkey 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'cannot read its saved data' -or -not $out.Contains($dump)) { Fail "a cut-off dump.rdb: $out" }
+    [IO.File]::WriteAllBytes($dump, $whole)
+    Devid db start valkey | Write-Host
+    WaitFor 'valkey running again' { (Valkey).state -eq 'running' } 60
+    $page = Page 'blog.test' '/valkey.php'
+    if ($page -ne 'blog:greeting=hello') { Fail "Valkey's data after a stop: $page" }
+    # A kill: it comes back with the data, and without the file of a save cut off.
+    $half = Join-Path (Split-Path $dump) 'temp-1.rdb'
+    Set-Content $half 'half'
+    $id = (Valkey).pid
+    Stop-Process -Id $id -Force
+    WaitFor 'valkey after a kill' { (Valkey).state -eq 'running' -and (Valkey).pid -ne $id } 60
+    if ((Page 'blog.test' '/valkey.php') -ne 'blog:greeting=hello') { Fail "Valkey's data after a kill" }
+    if (Test-Path $half) { Fail 'the file of a save that was cut off is still there' }
+    if (Select-String -Quiet -SimpleMatch 'maxclients has been reduced' (Join-Path $env:DEVID_HOME 'log\valkey.log')) {
+        Fail 'Valkey cannot have the connections Devid asks for'
+    }
+    Write-Host "ok: Valkey from the release runs next to another server on 6379, PHP reaches it, and its data stays"
 
     Step 'devid new laravel'
     # `devid setup` downloads Composer (windows-setup-e2e.ps1 runs it); this test home has no setup.
@@ -498,8 +557,8 @@ setTimeout(() => require('http').createServer((q, s) => s.end('node slow')).list
     Step 'the daemon stops, and everything with it'
     Devid daemon stop | Write-Host
     if (-not $daemon.WaitForExit(30000)) { Fail 'the daemon did not exit' }
-    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres') -eq 0 } 30
-    Write-Host 'ok: no php-cgi, nginx, Caddy, Mailpit, MySQL, MariaDB or PostgreSQL left'
+    WaitFor 'its children to end' { (Count 'php-cgi') + (Count 'caddy') + (Count 'nginx') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres') + (Count 'valkey-server') -eq 0 } 30
+    Write-Host 'ok: no php-cgi, nginx, Caddy, Mailpit, MySQL, MariaDB, PostgreSQL or Valkey left'
 
     Step 'sign-out stops the daemon before Windows ends it'
     $daemon = Start-Process -FilePath $Devid -ArgumentList 'daemon', 'run' -PassThru -NoNewWindow `
@@ -507,14 +566,15 @@ setTimeout(() => require('http').createServer((q, s) => s.end('node slow')).list
     WaitFor 'the daemon' { & $Devid status *> $null; $LASTEXITCODE -eq 0 }
     WaitFor 'Caddy running' { (Status).server_status -eq 'running' }
     # The databases that were on start again with the daemon; at sign-out they flush and stop.
-    foreach ($engine in 'mysql', 'mariadb', 'postgresql') {
+    foreach ($engine in 'mysql', 'mariadb', 'postgresql', 'valkey') {
         WaitFor "$engine running" { ((Status).databases | Where-Object engine -eq $engine).state -eq 'running' } 120
     }
+    WaitFor "Valkey's data after the daemon restarted" { (TryPage 'blog.test' '/valkey.php') -eq 'blog:greeting=hello' }
     WaitFor 'its window' { [SessionEnd]::Find($daemon.Id) -ne [IntPtr]::Zero }
     $window = [SessionEnd]::Find($daemon.Id)
     if ([SessionEnd]::Send($window) -lt 0) { Fail 'the daemon refused the sign-out' }
     # WM_ENDSESSION has returned, so Windows would end the daemon now: the stop must be done.
-    $left = (Count 'php-cgi') + (Count 'caddy') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres')
+    $left = (Count 'php-cgi') + (Count 'caddy') + (Count 'mailpit') + (Count 'mysqld') + (Count 'mariadbd') + (Count 'postgres') + (Count 'valkey-server')
     if ($left -ne 0) { Fail "$left php-cgi, Caddy, Mailpit or database processes still running when WM_ENDSESSION returned" }
     if (-not $daemon.WaitForExit(10000)) { Fail 'the daemon did not exit after the sign-out' }
     if (-not (Select-String -Quiet -Path (Join-Path $work 'daemon2.err') -Pattern 'received signal 15; stopping')) {

@@ -477,6 +477,8 @@ pub fn spec(paths: &Paths) -> Spec {
         ready_file: None,
         ready_in_pid_file: false,
         ready_greeting: false,
+        ready_pong: false,
+        cut_off_saves: None,
         restricted: false,
         console: true,
     }

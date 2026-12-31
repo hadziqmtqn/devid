@@ -564,6 +564,15 @@ pub fn doctor_checks(paths: &Paths) -> Result<Vec<Check>, String> {
                     &fix,
                 );
             }
+            // D-073: what a running Valkey itself reports, which `status` does not ask for.
+            let list = request(paths, &Request::DbList { available: false }).unwrap_or_default();
+            for d in list["databases"].as_array().into_iter().flatten() {
+                if d["memory"]["used"].is_u64() {
+                    let warning = d["warning"].as_str();
+                    let what = format!("{} saves its data and has room", d["label"].as_str().unwrap_or("?"));
+                    check(warning.is_none(), &what, warning.unwrap_or_default());
+                }
+            }
         }
         Err(e) => check(false, "daemon answers", &format!("{e}; or `devid setup`")),
     }
