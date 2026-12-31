@@ -1780,4 +1780,5 @@ See ARCHITECTURE, "PHP runtime".
   - **`hz 1`:** Devid's Valkey wakes once a second while idle, instead of 10 to 12 times. A stop then takes a second.
   - **`HORIZON_PREFIX`** joins the lines of `devid db env`, since Horizon does not use `REDIS_PREFIX`.
   - Measured on the owner's M1: 2.9 MB when empty, and 133 MB at the limit.
-- **Status:** accepted on 2026-12-30. C1, the spike, is done. No Devid code is written yet, and the viewer waits for its board (D-026).
+- **C2 (2026-12-31):** Valkey 9.1.5 is in the database release for macOS on both chips, Linux and Windows since db-2026.12.31-31 (`phase-22.md`, "C2 results").
+- **Status:** accepted on 2026-12-30. C1, the spike, and C2, the builds, are done. No Devid code is written yet, and the viewer waits for its board (D-026).

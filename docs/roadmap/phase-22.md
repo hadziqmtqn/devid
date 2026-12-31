@@ -2,7 +2,7 @@
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
 > Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). No Devid code is written yet, and the viewer waits for a board that the owner approves (D-026)
 
 ## Why
 
@@ -278,6 +278,35 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 **D-073 holds,** with `hz 1` and `HORIZON_PREFIX` added.
 
 **Not checked:** a Mac with macOS 12, Smart App Control, Windows on an old processor, and Defender with its cloud on for a file straight from the internet.
+
+## C2 results (2026-12-31)
+
+**Valkey 9.1.5 is in Devid's database release on every platform.** devid-binaries#37 was merged on 2026-12-31 (main 8a7d579) with the owner's word, and `db-latest` moved from db-2026.12.27-27 to db-2026.12.31-31. No released Devid offers it.
+
+1. **One script for every system,** `scripts/build-valkey.sh`. On Windows `scripts/windows-db.py valkey 9.1` starts it in MSYS2.
+
+   | Valkey 9.1.5 | Build and smoke test | Server | Archive | Needs |
+   |---|---|---|---|---|
+   | macOS, Apple silicon | 27 s | 2.6 MB | 1.3 MB | macOS 12 |
+   | macOS, Intel | 67 s | 2.7 MB | 1.4 MB | macOS 12 |
+   | Linux | 50 s | 3.3 MB | 1.8 MB | glibc 2.17 |
+   | Windows | 68 s, with MSYS2's update | 2.4 MB, and 3.4 MB for one DLL | 2.5 MB | nothing else |
+
+   - **One DLL on Windows instead of C1's two:** `msys-2.0.dll`. libgcc is linked into the programs.
+   - **Its license** is the LGPL-3, with an exception for programs that link it. The archive carries that license and the GPL-3, and `BUILDINFO` names the exact source package at MSYS2. The build stops if that package is not there.
+   - **zig,** for the old glibc on Linux, is pinned in `db/versions.json` with a SHA-256, like Valkey's source.
+2. **The smoke test** starts Valkey with Devid's settings in a folder with a space. It writes, runs a Lua script, saves in the background, stops (SIGTERM, or `SHUTDOWN` on Windows) and starts again, and everything must be back. The Linux archive passes it again in Arch, Debian 12 and Ubuntu 22.04, and the Apple silicon build passed it on the owner's M1.
+3. **Defender is part of the release:** it scans the three Windows files with its newest signatures, and a release stops if it reports one. It found nothing, with its cloud off, as in C1.
+4. **New versions:** the Monday check compares the pin with Valkey's own list of checksums. It prints the new version of a series with the SHA-256 to pin, and names a newer series. On 2026-12-31 that was 9.2.2, and 9.1.5 was still the newest 9.1.
+   - **A Valkey fix costs a whole database release:** the workflow builds every engine on the pull request and again after the merge, mostly waiting for macOS runners.
+5. **An older Devid with the new manifest:** Devid 0.28.0, in a home of its own on the owner's M1, lists the same engines as before and answers `devid db start valkey` with "unknown database". Older ones, back to 0.21.0, look engines up by name in the same way (read in their code, not run this time; Phase 20 ran 0.21.0 and 0.26.0 when MariaDB was added).
+6. **For C3:** on Windows `--dir` was tested with forward slashes only (`C:/Users/…`), and `msys-2.0.dll` must stay beside the programs.
+
+**The release, db-2026.12.31-31:**
+- **It has what the pull request tested, built again from the same files:** 56 archives and the sources, each with the SHA-256 that the manifest and `checksums.txt` give. The other engines have the versions they had, so nobody is offered an update for them.
+- **It took one attempt** (run 52888273321, 34 minutes; the pull request's run took 38).
+- **Tried from the release on the owner's M1:** Valkey for Apple silicon passes the smoke test, and Devid 0.28.0 behaves as in 5.
+- **`db-latest` can lag behind:** for two to three minutes after the release, GitHub's public address still gave the manifest before it, from a cache. Nothing breaks meanwhile, since the old manifest points at the old release.
 
 ## Milestones
 
