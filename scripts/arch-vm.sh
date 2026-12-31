@@ -131,7 +131,7 @@ EOF
     # No sudo and a throwaway DEVID_HOME under /tmp, so it does not matter what e2e left. Its
     # checks read JSON and probe ports with python3, which cloud-init already pulls in.
     devid="${2:?usage: arch-vm.sh db-e2e <path to devid>}"
-    scp -q -P "$PORT" "${SSH_OPTS[@]}" "$devid" "$HERE/db-e2e.sh" arch@127.0.0.1:
+    scp -q -P "$PORT" "${SSH_OPTS[@]}" "$devid" "$HERE/db-e2e.sh" "$HERE/valkey-view.py" arch@127.0.0.1:
     "${SSH[@]}" "command -v python3 >/dev/null || sudo pacman -S --noconfirm --needed python >/dev/null
       chmod +x '$(basename "$devid")' && bash db-e2e.sh './$(basename "$devid")'"
     ;;

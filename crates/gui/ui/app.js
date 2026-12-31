@@ -69,6 +69,7 @@ const ICONS = {
   server: '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="4.5" rx="1.3"/><rect x="2" y="9" width="12" height="4.5" rx="1.3"/><circle class="f" cx="4.8" cy="4.75" r=".9"/><circle class="f" cx="4.8" cy="11.25" r=".9"/></svg>',
   mail: '<svg viewBox="0 0 16 16"><rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/><path d="m2.4 4.3 5.6 4.5 5.6-4.5"/></svg>',
   databases: '<svg viewBox="0 0 16 16"><ellipse cx="8" cy="3.9" rx="5.2" ry="2"/><path d="M2.8 3.9v8.2c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V3.9M2.8 8c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2"/></svg>',
+  valkey: '<svg viewBox="0 0 16 16"><path d="M8 1.8 13.4 4.9v6.2L8 14.2 2.6 11.1V4.9z"/><path d="M5.4 6.4 8 7.9l2.6-1.5M8 7.9v3.2"/></svg>',
   logs: '<svg viewBox="0 0 16 16"><rect x="3" y="1.8" width="10" height="12.4" rx="1.6"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>',
   agents: '<svg viewBox="0 0 16 16"><path d="M6.5 2c.45 2.8 1.7 4.05 4.5 4.5-2.8.45-4.05 1.7-4.5 4.5-.45-2.8-1.7-4.05-4.5-4.5 2.8-.45 4.05-1.7 4.5-4.5zM12 9.6c.22 1.3.8 1.88 2.1 2.1-1.3.22-1.88.8-2.1 2.1-.22-1.3-.8-1.88-2.1-2.1 1.3-.22 1.88-.8 2.1-2.1z"/></svg>',
   settings: '<svg viewBox="0 0 16 16"><path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.6"/><circle cx="5" cy="11.5" r="1.6"/></svg>',
@@ -79,6 +80,7 @@ const ICONS = {
   chevron: '<svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>',
   back: '<svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>',
   next: '<svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg>',
   play: '<svg viewBox="0 0 16 16"><path class="f" d="M5 3.2v9.6L12.8 8z"/></svg>',
   stop: '<svg viewBox="0 0 16 16"><rect class="f" x="4" y="4" width="8" height="8" rx="1.2"/></svg>',
   search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>',
@@ -120,7 +122,11 @@ const S = {
   // Databases (D-061): the engine on screen, its accounts (asked again only when its server changes
   // or `stale`), a first start's download, the port being typed, the series the release offers, and
   // the terminal apps on this Mac with the one picked last.
-  db: { eng: null, users: null, usersKey: '', usersErr: null, stale: false, dl: null, port: null, avail: null, terms: null, term: null },
+  db: { eng: null, users: null, usersKey: '', usersErr: null, stale: false, dl: null, port: null, avail: null, builds: {}, terms: null, term: null },
+  // Valkey (D-073): how it is doing with when that was asked, the sites and the one whose .env lines are
+  // copied, the numbers being typed, and the viewer (vkFresh): what is looked for, the names so far, and
+  // the open one with what it holds. `asked` and `reads` count the requests, so a late answer is dropped.
+  vk: { health: null, healthKey: '', healthAt: 0, sites: [], have: null, use: null, typed: {}, asked: 0, reads: 0 },
   // Node.js (D-072): `node_list` with what it was asked for (`nodeKey`) and the request on its way, the
   // release's builds, and this window's running install.
   nd: { list: null, key: '', at: 0, asking: null, askingKey: '', avail: null, availAsking: null, dl: null },
@@ -495,7 +501,10 @@ const PAGES = {
   server: { title: 'Web Server', sub: () => 'Status, engine choice and configuration.', load: () => daemon({ cmd: 'server_list' }), render: serverPage },
   mail: { title: 'Mail', heading: () => (S.mailSettings && S.status?.mail?.state === 'running' ? 'Mail settings' : 'Mail'), sub: mailSub,
     load: loadMail, render: mailRender, patch: mailPatch, tools: mailTools },
-  databases: { title: 'Databases', sub: () => 'MySQL, MariaDB, PostgreSQL and MongoDB, run by Devid on ' + OS.here + '.', load: loadDatabases, render: dbRender },
+  databases: { title: 'Databases', heading: () => (S.vk.shown ? 'What is in Valkey' : 'Databases'),
+    sub: () => !S.vk.shown ? 'MySQL, MariaDB, PostgreSQL, MongoDB and Valkey, run by Devid on ' + OS.here + '.' : vkSub(),
+    load: loadDatabases, render: (d) => (S.vk.shown ? vkPage() : dbRender(d)), patch: () => S.vk.shown && !!$('vk-items') && vkHasList(),
+    tools: () => (S.vk.shown && vkServer().state === 'running' ? [h('button.dv-btn', { type: 'button', onclick: () => vkLook() }, icon('refresh'), 'Refresh')] : []) },
   logs: { title: 'Logs', sub: () => 'Log files in ' + (S.status?.home || '~/.devid') + SEP + 'log.', load: loadLogs, render: logsPage },
   agents: { title: 'AI Agents', sub: () => 'Let your coding agent see your sites, PHP, logs, databases and mail.', load: loadAgents, render: agentsPage,
     about: 'Devid speaks MCP, the protocol coding agents use for tools. The agent starts devid mcp when it needs it and ends it when it stops, so nothing runs in the background. It talks only to Devid on ' + OS.here + '.' },
@@ -612,6 +621,10 @@ const NP_LOGO = {
 };
 const NP_ORDER = ['laravel', 'wordpress', 'symfony', 'codeigniter', 'php', 'static', 'react', 'vue', 'svelte', 'vite', 'next', 'nuxt', 'sveltekit', 'astro', 'express', 'ghost'];
 const NP_ACCOUNT_STEP = 'Making the database account'; // newproject::steps
+const NP_VALKEY_STEP = 'Starting Valkey';
+/** Whether the project keeps its cache, queue and sessions in Valkey (D-073), and whether that comes first. */
+const npValkey = (np) => np.valkey && !!npTemplate(np)?.valkey;
+const npValkeyMissing = (np) => npValkey(np) && !vkServer().installed?.length;
 const npDbName = (name) => name.replace(/-/g, '_');
 const npTemplate = (np) => np.templates?.find((t) => t.template === np.tpl);
 const npWebApp = (np) => np.tpl !== 'symfony' || np.kit !== 'skeleton';
@@ -707,6 +720,11 @@ function npFacts(np) {
   } else if (['laravel', 'ghost'].includes(np.tpl) || (np.tpl === 'symfony' && npWebApp(np))) {
     out.push(['SQLite in the project, no server to run', false]);
   }
+  if (npValkey(np)) {
+    const d = vkServer(), none = npValkeyMissing(np), size = S.db.builds.valkey?.size;
+    out.push([none ? 'Valkey is not installed: Devid downloads it first' + (size ? ' (' + humanSize(size) + ')' : '')
+      : d.state === 'running' ? 'Valkey runs on port ' + d.port : 'Valkey is off: Devid starts it first' + (d.port ? ' (port ' + d.port + ')' : ''), none]);
+  }
   if (np.tpl === 'ghost') out.push(['You make your account at /ghost, once it runs', false]);
   if ((['laravel', 'ghost'].includes(np.tpl) || (np.tpl === 'symfony' && npWebApp(np))) && st.mail?.state === 'running')
     out.push(['Mail goes to Devid’s inbox (127.0.0.1:' + st.mail.port + ')', false]);
@@ -719,7 +737,7 @@ function npFacts(np) {
  *  shows again. */
 async function newProject() {
   if (S.np && (S.np.stage === 'making' || S.np.unseen)) { Object.assign(S.np, { hidden: false, unseen: false }); return npDraw(); }
-  const np = { stage: 'form', tpl: 'laravel', name: '', kit: '', db: '', php: '', multisite: '', folder: '', other: '', error: '',
+  const np = { stage: 'form', tpl: 'laravel', name: '', kit: '', db: '', php: '', multisite: '', valkey: false, folder: '', other: '', error: '',
     pm: 'npm', templates: null, node: null, kits: null, pms: [], pre: [], fix: null, parked: [], sites: [], users: {}, steps: [], times: {}, log: '', dl: null };
   S.np = np;
   if (!S.nd.avail) S.nd.availAsking = null;
@@ -729,7 +747,7 @@ async function newProject() {
     Object.assign(np, npHere(t), { parked: sites.parked || [], sites: (sites.sites || []).map((s) => s.name) });
     np.folder = np.parked[0] || 'sites';
   } catch (e) { np.error = String(e); }
-  np.changed = changedFrom(np, ['tpl', 'name', 'kit', 'db', 'php', 'multisite', 'folder', 'other', 'pm']);
+  np.changed = changedFrom(np, ['tpl', 'name', 'kit', 'db', 'php', 'multisite', 'valkey', 'folder', 'other', 'pm']);
   if (S.np !== np) return;
   npDraw();
   // The accounts of each database that runs, so a taken name shows before Create.
@@ -848,7 +866,7 @@ function npForm(np) {
     NP_ORDER.map((k) => np.templates.find((x) => x.template === k)).filter((x) => x && (NP_TPL[x.template]?.group || 'php') === group).map((x) => {
       const why = npLimits(x).map(capital).join(' ');
       return h('button.np-item', { type: 'button', role: 'radio', 'aria-checked': String(np.tpl === x.template), title: why || null,
-        onclick: () => { np.focus = 'item'; set({ tpl: x.template, kit: '', db: '', php: '', multisite: '' })(); }, onkeydown: npArrow },
+        onclick: () => { np.focus = 'item'; set({ tpl: x.template, kit: '', db: '', php: '', multisite: '', valkey: false })(); }, onkeydown: npArrow },
       tile(x.template), h('span.dv-grow.dv-ellipsis', {}, x.label), why ? h('span.np-flag', { 'aria-label': why }) : null);
     })]) : h('div.dv-sub.np-loading', {}, np.error ? '' : 'Loading the templates…');
   const phpOptions = [{ value: '', label: 'Default (' + st.default_php + ')' }]
@@ -915,6 +933,15 @@ function npForm(np) {
           h('div.dv-seg', { role: 'group', 'aria-labelledby': 'np-pm-l' }, t.pms.map((pm) =>
             h('button', { type: 'button', 'aria-label': NP_PM[pm], 'aria-pressed': String(np.pm === pm), onclick: () => { np.focus = NP_PM[pm]; np.pm = pm; npDraw(); } }, NP_PM[pm])))] : null,
           opts.length ? h('div.np-opts', {}, opts) : null,
+          t.valkey ? h('label.db-checkrow', {}, h('input.dv-check', { type: 'checkbox', checked: np.valkey, 'aria-label': VK_USE,
+            onchange: (e) => {
+              np.focus = VK_USE;
+              np.valkey = e.target.checked;
+              npDraw();
+              // Its size, for what would be downloaded.
+              if (npValkeyMissing(np)) loadDbAvailable().then(() => { if (S.np === np && np.stage === 'form') npDraw(); });
+            } }), VK_USE,
+          tip('Works like Redis. Devid writes its lines in .env, with names of the project’s own, so two projects never mix. Without it, Laravel keeps all three in the database.')) : null,
           h('div.np-facts', {}, npFacts(np).map((f) => {
             const warn = f[f.length - 1];
             return h('div.np-fact' + (warn ? '.is-warn' : ''), {}, icon(warn ? 'info' : 'check'), h('span.dv-grow', {}, f.slice(0, -1)));
@@ -925,7 +952,7 @@ function npForm(np) {
     h('div.np-foot', {},
       h('span.dv-sub.dv-grow.dv-ellipsis.dv-mono', {}, 'The tools’ output goes to ~/.devid/log/new-<name>.log'),
       h('button.dv-btn', { type: 'button', onclick: npClose }, 'Cancel'),
-      h('button.dv-btn.primary', { id: 'np-create', type: 'button', onclick: () => npCreate(np) }, npGets(np).length ? 'Install and create' : 'Create project')),
+      h('button.dv-btn.primary', { id: 'np-create', type: 'button', onclick: () => npCreate(np) }, npGets(np).length || npValkeyMissing(np) ? 'Install and create' : 'Create project')),
   ];
 }
 
@@ -962,7 +989,7 @@ async function npCreate(np, fix = null) {
     np.path = parent + SEP + np.name;
     np.reply = await daemon({ cmd: 'new_project', template: np.tpl, name: np.name, path: np.path, php: np.php || null,
       db: np.db && np.db !== t.dbs[0] ? np.db : null, kit: np.kit || null, pm: t.pms.length ? np.pm : null,
-      multisite: np.tpl === 'wordpress' && np.multisite ? np.multisite : null });
+      multisite: np.tpl === 'wordpress' && np.multisite ? np.multisite : null, valkey: npValkey(np) });
     np.stage = 'ready';
   } catch (e) {
     np.stage = 'failed';
@@ -1043,8 +1070,9 @@ async function npPoll(np) {
     }
     const running = np.steps.find((s) => s.state === 'running');
     np.dl = null;
-    if (running?.label === NP_ACCOUNT_STEP && np.engine) {
-      const d = (await daemon({ cmd: 'status' })).databases?.find((x) => x.engine === np.engine);
+    const eng = running?.label === NP_ACCOUNT_STEP ? np.engine : running?.label === NP_VALKEY_STEP ? 'valkey' : null;
+    if (eng) {
+      const d = (await daemon({ cmd: 'status' })).databases?.find((x) => x.engine === eng);
       np.dl = d?.download ? { ...d.download, label: d.label, series: d.series } : null;
     }
   } catch { /* the next tick asks again */ }
@@ -1083,7 +1111,7 @@ function npJob(np) {
         stepIcon(s),
         h('div.dv-grow', {}, h('div.np-steplabel', {}, s.label),
           s.state === 'running' && s.get && dl ? bar(ndPct(dl), s.get.label) : null,
-          s.state === 'running' && s.label === NP_ACCOUNT_STEP && dl ? bar({ pct, text: (dl.size && dl.got >= dl.size ? 'Setting up ' : 'Downloading ') + dl.label
+          s.state === 'running' && [NP_ACCOUNT_STEP, NP_VALKEY_STEP].includes(s.label) && dl ? bar({ pct, text: (dl.size && dl.got >= dl.size ? 'Setting up ' : 'Downloading ') + dl.label
             + (dl.series ? ' ' + dl.series : '') + (dl.size ? ' · ' + humanSize(dl.got) + ' of ' + humanSize(dl.size) : '') }, dl.label) : null),
         h('span.np-time', {}, npSecs(np, s.label))))),
       h('div.np-sectionh', {}, h('span', { id: 'np-log-l' }, failed ? 'What went wrong' : 'Output'),
@@ -1126,6 +1154,9 @@ function npReady(np) {
         ghost ? row(h('span.np-k', {}, 'Admin'), h('span.dv-grow.dv-ellipsis', {}, h('span.dv-mono', {}, r.url + '/ghost'),
           tip('Ghost asks for your name, email address and a password on the first visit.')),
         btn('Make your account', () => openTarget({ what: 'site', name: r.name, path: '/ghost/' }))) : null,
+        r.valkey ? row(h('span.np-k', {}, 'Valkey'), h('span.dv-grow', {}, 'Cache, queue and sessions',
+          tip('Jobs wait until a worker runs: php artisan queue:work in the project, or as a command on the site’s page.')),
+        btn('Browse', () => { S.np = null; closeDialog(); vkOpen(r.name); })) : null,
         vite ? row(h('span.np-k', {}, 'Command'), h('span.dv-grow', {}, h('span.dv-mono', {}, 'vite'), ' · ', h('span.dv-mono', {}, vite.run),
           tip('Saved for the site, for hot reload while you work. Started from Devid, Vite serves HTTPS with the site’s certificate.')),
         btn('Start', startVite)) : null),
@@ -1721,6 +1752,10 @@ const DB_ENGINES = {
   mariadb: { label: 'MariaDB', usual: 3306, main: 'root', clients: 'mariadb · mariadb-dump', tile: '#8A5A3C' },
   postgresql: { label: 'PostgreSQL', usual: 5432, main: 'postgres', clients: 'psql · pg_dump · pg_restore', tile: '#4A67B0' },
   mongodb: { label: 'MongoDB', usual: 27017, main: 'root', clients: 'mongosh', tile: '#2F9E5B' },
+  // No accounts: whoever reaches the port may use it, and each site's names start with its own (D-073).
+  valkey: { label: 'Valkey', usual: 6379, clients: 'valkey-cli', tile: '#7A4FB0', icon: 'valkey',
+    hero: 'It keeps your sites’ cache, queue and sessions in memory, and works with everything made for Redis.',
+    points: ['See what is in it, without a single command', 'Each site’s names stay apart from the others’'] },
 };
 const DB_STATES = { running: ['Running', 'ok'], starting: ['Starting', 'muted'], off: ['Off', 'muted'], paused: ['Stopped', 'warn'],
   stopped: ['Stopped', 'warn'], failed: ['Failed', 'bad'], 'not installed': ['Not installed', 'bad'] };
@@ -1731,7 +1766,7 @@ const DB_IDLE = { off: 'is off', paused: 'is stopped', stopped: 'is stopped', st
 const DB_NAME = /^[a-z_][a-z0-9_]{0,31}$/;
 /** A password of the user's own (db::check_password). */
 const DB_PASSWORD = /^[A-Za-z0-9._~!@#%^*+=-]{8,64}$/;
-/** The status with the databases this page has a tab for: Valkey's comes with its viewer (D-073, C4). */
+/** The status with the databases this page has a tab for; a newer daemon may run more. */
 const knownDatabases = (st) => st.databases ? { ...st, databases: st.databases.filter((d) => DB_ENGINES[d.engine]) } : st;
 const dbLabel = (eng) => DB_ENGINES[eng]?.label || eng;
 const dbRunning = (st) => (st?.databases || []).filter((d) => d.state === 'running').length;
@@ -1751,6 +1786,16 @@ async function loadDatabases() {
   const d = list.find((x) => x.engine === eng);
   if (!S.db.avail) loadDbAvailable();
   if (!S.db.terms) loadTerminals();
+  if (eng === 'valkey') {
+    const V = S.vk, on = d?.state === 'running';
+    if (V.shown) {
+      if (!on) Object.assign(V, { list: null, error: '', item: null, value: null });
+      else if (!V.list && !V.error) await vkLook();
+      return { list, eng };
+    }
+    if (on) await loadValkey(d);
+    return { list, eng, health: on ? V.health : null, sites: V.sites, builds: S.db.builds };
+  }
   const key = [eng, d?.series, d?.state, d?.port].join(':');
   if (d?.state === 'running' && (S.db.usersKey !== key || S.db.stale)) {
     S.db.stale = false;
@@ -1768,12 +1813,9 @@ async function loadDatabases() {
 }
 
 /** The series Devid's database release offers here, asked once: it reads the release. Offline, the installed ones. */
-let dbAvailAsked = false;
-function loadDbAvailable() {
-  if (dbAvailAsked) return;
-  dbAvailAsked = true;
-  daemon({ cmd: 'db_list', available: true }).then((r) => { S.db.avail = r.available || {}; refresh(true); }, () => { S.db.avail = {}; });
-}
+let dbAvailable = null;
+const loadDbAvailable = () => (dbAvailable ??= daemon({ cmd: 'db_list', available: true })
+  .then((r) => { Object.assign(S.db, { avail: r.available || {}, builds: r.builds || {} }); return refresh(true); }, () => { S.db.avail = {}; }));
 
 /** The terminal apps on this Mac (the app reads the Applications folders), asked once, and the one picked last. */
 const TERM_KEY = 'devid.terminal';
@@ -1785,9 +1827,9 @@ function loadTerminals() {
   invoke('terminals').then((t) => { S.db.terms = t; refresh(true); }, () => { S.db.terms = []; });
 }
 
-const DB_CLIENT = { mysql: 'mysql', mariadb: 'mariadb', postgresql: 'psql', mongodb: 'mongosh' };
+const DB_CLIENT = { mysql: 'mysql', mariadb: 'mariadb', postgresql: 'psql', mongodb: 'mongosh', valkey: 'valkey-cli' };
 
-/** Opens the engine's client as its main account in terminal app `t`, which the page remembers. */
+/** Opens the engine's client, as its main account, in terminal app `t`, which the page remembers. */
 function openDbClient(engine, t) {
   S.db.term = t.path;
   try { localStorage.setItem(TERM_KEY, t.path); } catch (e) { /* kept until the window closes */ }
@@ -1801,7 +1843,7 @@ function dbTerminalBtn(d) {
   if (!t) return null;
   const e = DB_ENGINES[d.engine];
   const open = btn([icon('terminal'), 'Open in ' + t.name], () => openDbClient(d.engine, t), '',
-    { title: 'Opens ' + DB_CLIENT[d.engine] + ' as ' + e.main + ' in ' + t.name });
+    { title: 'Opens ' + DB_CLIENT[d.engine] + (e.main ? ' as ' + e.main : '') + ' in ' + t.name });
   if (terms.length < 2) return open;
   return h('div.dv-split', { role: 'group', 'aria-label': 'Open ' + DB_CLIENT[d.engine] }, open,
     h('button.dv-btn', { type: 'button', 'aria-label': 'Choose the terminal app', 'aria-haspopup': 'menu', 'aria-expanded': 'false', disabled: !!S.busy,
@@ -1810,7 +1852,8 @@ function dbTerminalBtn(d) {
 }
 
 function pickDb(eng) {
-  if (S.db.eng === eng) return Promise.resolve();
+  if (S.db.eng === eng && !S.vk.shown) return Promise.resolve();
+  Object.assign(S.vk, vkFresh());
   S.db.eng = eng;
   S.db.port = null;
   return refresh(true);
@@ -1843,11 +1886,13 @@ function dbRender(data) {
   return [tabs, h('div', { id: 'db-panel', role: 'tabpanel', 'aria-labelledby': 'db-tab-' + eng }, body)];
 }
 
+const dbTile = (e, cls = '') => h('span.db-tile' + cls, { style: 'background: ' + e.tile, 'aria-hidden': 'true' }, icon(e.icon || 'databases'));
+
 /** Another series on its way: its download's progress in the server's card. */
 function dbDownloading(d, dl) {
   const e = DB_ENGINES[d.engine];
   const pct = dl.size ? Math.min(100, Math.round(100 * dl.got / dl.size)) : 0;
-  return h('div.dv-card.db-status', {}, row(h('span.db-tile', { style: 'background: ' + e.tile, 'aria-hidden': 'true' }, icon('databases')),
+  return h('div.dv-card.db-status', {}, row(dbTile(e),
     h('div.dv-grow', {}, h('div.dv-strong', {}, (dl.size && dl.got >= dl.size ? 'Setting up ' : 'Downloading ') + e.label + (dl.series ? ' ' + dl.series : '')),
       h('progress.up-bar', { max: '100', value: pct, 'aria-label': 'Downloading ' + e.label }),
       h('div.up-meta', {}, h('span', {}, dl.size ? humanSize(dl.got) + ' of ' + humanSize(dl.size) : 'Starting…'), h('span', {}, dl.size ? pct + '%' : '')))));
@@ -1855,20 +1900,21 @@ function dbDownloading(d, dl) {
 
 /** Not installed yet: what Devid does, and Start; meanwhile the download's progress. */
 function dbHero(d, dl) {
-  const e = DB_ENGINES[d.engine];
+  const e = DB_ENGINES[d.engine], build = S.db.builds[d.engine];
   const pct = dl?.size ? Math.min(100, Math.round(100 * dl.got / dl.size)) : 0;
   return h('div.ml-hero', {},
-    h('span.db-tile.lg', { style: 'background: ' + e.tile, 'aria-hidden': 'true' }, icon('databases')),
+    dbTile(e, '.lg'),
     h('h2', {}, 'Run ' + e.label + ' on ' + OS.here),
-    h('p.dv-sub', {}, 'Devid sets it up once and runs it whenever Devid runs, on a port of its own.'),
-    h('ul.ml-points', {}, ['On 127.0.0.1, at port ' + e.usual + ' or the next free one', 'An account and its password for each app, in one click',
-      'Your data stays when you stop or uninstall Devid'].map((t) => h('li', {}, icon('check'), t))),
+    h('p.dv-sub', {}, e.hero || 'Devid sets it up once and runs it whenever Devid runs, on a port of its own.'),
+    h('ul.ml-points', {}, ['On 127.0.0.1, at port ' + e.usual + ' or the next free one', ...(e.points || ['An account and its password for each app, in one click',
+      'Your data stays when you stop or uninstall Devid'])].map((t) => h('li', {}, icon('check'), t))),
     dl
       ? h('div.ml-dl', {}, h('div.dv-strong', {}, dl.size && dl.got >= dl.size ? 'Setting up ' + e.label + '…' : 'Downloading ' + e.label),
         h('progress.up-bar', { max: '100', value: pct, 'aria-label': 'Downloading ' + e.label }),
         h('div.up-meta', {}, h('span', {}, dl.size ? humanSize(dl.got) + ' of ' + humanSize(dl.size) : 'Starting…'), h('span', {}, dl.size ? pct + '%' : '')))
       : [h('div.ml-cta', {}, busyBtn('db-start', 'Start ' + e.label, () => startDb(d.engine), 'primary')),
-        h('div.dv-sub.ml-fine', {}, 'Downloads ' + e.label + (d.engine === 'mongodb' ? ' and mongosh' : '') + ' from Devid\'s releases, sha256-checked.')]);
+        h('div.dv-sub.ml-fine', {}, 'Downloads ' + e.label + (d.engine === 'mongodb' ? ' and mongosh' : d.engine === 'valkey' && build ? ' ' + build.version + ' (' + humanSize(build.size) + ')' : '')
+          + ' from Devid\'s releases, sha256-checked.')]);
 }
 
 /** A title with its explanation in a tooltip, over a second line. */
@@ -1881,7 +1927,7 @@ function dbServer(d, data) {
   const stopped = d.state === 'paused' || d.state === 'stopped';
   return [
     h('div.dv-card.db-status', {},
-      row(h('span.db-tile', { style: 'background: ' + e.tile, 'aria-hidden': 'true' }, icon('databases')),
+      row(dbTile(e),
         h('label.dv-grow', { for: 'sw-db' }, h('div.ml-title', {}, h('span.dv-strong', {}, e.label + ' ' + (d.series || '')), h('span.dv-chip.' + tone, {}, label)),
           h('div.dv-sub.dv-mono', {}, [d.version, where].filter(Boolean).join(' · '))),
         stopped ? busyBtn('db-svc', 'Start', () => act('Starting ' + e.label + '…', () => daemon({ cmd: 'service_start', service: d.engine }), 'Started ' + e.label, 'db-svc')) : null,
@@ -1891,22 +1937,22 @@ function dbServer(d, data) {
         moreBtn(e.label + ' actions', () => [
           { label: 'Restart ' + e.label, disabled: d.state !== 'running',
             run: () => act('Restarting ' + e.label + '…', () => daemon({ cmd: 'restart', service: d.engine }), 'Restarted ' + e.label) },
-          { label: 'Copy .env for ' + e.main, disabled: !d.enabled, run: () => copyDb(d.engine, null, false) },
+          e.main ? { label: 'Copy .env for ' + e.main, disabled: !d.enabled, run: () => copyDb(d.engine, null, false) } : null,
           '-',
           { label: 'Show log', run: () => { pickLog(d.engine + '.log'); go('logs'); } },
         ])),
       d.error ? row(h('div.dv-grow.dv-error', { role: 'alert' }, d.error)) : null),
-    d.state === 'running' ? dbAccounts(d, data)
+    d.engine === 'valkey' ? vkTab(d, data.health) : [d.state === 'running' ? dbAccounts(d, data)
       : h('div.db-off.dv-sub', {}, e.label + ' ' + (DB_IDLE[d.state] || 'is off') + '. Its data and accounts stay in ',
         h('span.dv-mono', {}, d.data || S.status.home + SEP + 'data'), '.'),
     h('h2.dv-h2', {}, 'Settings'),
-    card(dbPortRow(d), dbSeriesRow(d, data.avail)),
+    card(dbPortRow(d), dbSeriesRow(d, data.avail))],
     h('h2.dv-h2', {}, 'Storage'),
     card(
-      d.data ? row(titledSub('Data', 'Stopping, updating or uninstalling Devid keeps it. Only devid db remove --delete-data, or devid uninstall --purge --delete-databases, deletes it.',
+      d.data ? row(titledSub('Data', (d.engine === 'valkey' ? 'Valkey works in memory and saves to this folder every five minutes and when it stops. ' : '') + 'Stopping, updating or uninstalling Devid keeps it. Only devid db remove --delete-data, or devid uninstall --purge --delete-databases, deletes it.',
         h('div.dv-sub.dv-mono.dv-ellipsis', {}, d.data)), btn('Show in ' + OS.files, () => openTarget({ what: 'finder', path: d.data }))) : null,
       row(titledSub('Terminal', (S.status.terminal?.on === false ? 'Add to PATH in Settings lets a terminal run these commands by name. They reach'
-        : 'These commands come first on PATH and reach') + ' this server as ' + e.main + ', unless you name another host or port.',
+        : 'These commands come first on PATH and reach') + ' this server' + (e.main ? ' as ' + e.main : '') + ', unless you name another host or port.',
         h('div.dv-sub.dv-mono', {}, e.clients)))),
   ];
 }
@@ -2015,7 +2061,7 @@ async function startDb(engine, series) {
 }
 
 const stopDb = (engine) => act('Stopping ' + dbLabel(engine) + '…', () => daemon({ cmd: 'db_stop', engine }),
-  dbLabel(engine) + ' is off; its data and accounts stay');
+  dbLabel(engine) + (engine === 'valkey' ? ' is off; what was in it stays on ' + OS.here : ' is off; its data and accounts stay'));
 
 /** New account: a name, a database of its own by default, and a generated password (or one typed). */
 function addDbAccount(engine) {
@@ -2132,6 +2178,486 @@ function dbMenu(list) {
       S.db.port = null;
       go('databases');
     } }))];
+}
+
+// ---------- Valkey and what is in it (Phase 22, D-073) ----------
+// As on the canvas page "Fase 22: Valkey": its tab on Databases, and the viewer, laid out as the inbox.
+// The viewer asks when it opens, on Refresh, for more names and for the name that is picked; the time left
+// counts down here. What Valkey holds stays in S.vk until the viewer closes.
+
+const VK_KINDS = [['', 'All'], ['cache', 'Cache'], ['queue', 'Queues'], ['session', 'Sessions'], ['other', 'Other']];
+const VK_GROUPS = ['queue', 'cache', 'session', 'other'];
+const VK_USE = 'Use Valkey for the cache, the queue and sessions';
+/** The viewer as it opens; closing it forgets the names and the values. */
+const vkFresh = () => ({ shown: false, q: '', kind: '', site: null, list: null, error: '', item: null, value: null, rows: {}, folds: {}, det: false });
+Object.assign(S.vk, vkFresh());
+
+const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const many = (n, word) => thousands(n) + ' ' + word + (n === 1 ? '' : 's');
+const vkSize = (bytes) => (bytes < 1024 ? plural(bytes, 'byte') : humanSize(bytes));
+const vkMb = (bytes) => Math.max(1, Math.round(bytes / 1048576));
+const vkMemory = (m) => thousands(vkMb(m.used)) + ' MB of ' + thousands(m.limit) + ' MB';
+const vkServer = () => (S.status?.databases || []).find((x) => x.engine === 'valkey') || { engine: 'valkey', state: 'off' };
+
+/** "12 min", as short as a list needs. */
+function vkShort(s) {
+  return s < 60 ? s + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : s < 86400 ? Math.round(s / 3600) + ' h' : plural(Math.round(s / 86400), 'day');
+}
+function vkWords(s) {
+  if (s < 60) return plural(s, 'second');
+  if (s < 3600) return plural(Math.round(s / 60), 'minute');
+  if (s >= 86400) return plural(Math.round(s / 86400), 'day');
+  const m = Math.round(s / 60);
+  return Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : '');
+}
+/** What a time says now; vkTick writes it again each second. */
+function vkSay(how, at) {
+  const s = Math.ceil((at - Date.now()) / 1000);
+  if (how === 'ago') return 'added ' + (s > -1 ? 'just now' : vkShort(-s) + ' ago');
+  if (how === 'left') return s > 0 ? vkShort(s) + ' left' : 'gone';
+  if (how === 'runs') return s > 0 ? 'runs in ' + vkWords(s) : 'runs once a worker is free';
+  return 'Goes away by itself in ' + vkWords(Math.max(0, s));
+}
+const vkTime = (how, at, tag = 'span') => h(tag, { 'data-say': how, 'data-at': at }, vkSay(how, at));
+
+// The tab.
+
+/** How the server is doing and the sites, asked every 10 s while the tab shows. */
+async function loadValkey(d) {
+  const V = S.vk, key = [d.series, d.port, d.memory?.limit].join(':');
+  if (V.healthKey === key && !S.db.stale && Date.now() - V.healthAt < 10000) return;
+  S.db.stale = false;
+  const [r, sites] = await Promise.all([daemon({ cmd: 'db_list' }), daemon({ cmd: 'sites' })]);
+  const x = r.databases.find((y) => y.engine === 'valkey');
+  V.sites = sites.sites.map((s) => s.name);
+  if (x?.names != null) Object.assign(V, { health: { names: x.names, memory: { ...x.memory, used: vkMb(x.memory.used) * 1048576 }, warning: x.warning }, healthKey: key, healthAt: Date.now() });
+}
+
+function vkTab(d, health) {
+  const on = d.state === 'running';
+  return [
+    on ? [h('h2.dv-h2', {}, 'What is in it', tip('The cache, waiting jobs and sessions of your sites. Devid looks only while you have the list open, so it costs nothing otherwise.')),
+      health ? card(
+        row(h('div.dv-grow', {}, h('div.dv-strong', {}, health.names ? many(health.names, 'item') : 'Empty'),
+          h('div.vk-mem', {}, h('progress.vk-meter' + (health.memory.raise ? '.is-full' : ''), { max: String(health.memory.limit), value: vkMb(health.memory.used), 'aria-label': 'Memory in use' }),
+            h('span.dv-sub', {}, vkMemory(health.memory)))),
+        btn('Browse', () => vkOpen(), 'primary')),
+        health.memory.raise ? h('div.dv-row.is-warn', { role: 'status' }, text(h('span.dv-strong', {}, VK_FULL),
+          'Valkey never removes waiting jobs, or values without an end date. ' + VK_THEN), vkRaiseBtn(health.memory))
+          : health.warning ? h('div.dv-row.is-warn', { role: 'status' }, h('div.dv-grow', {}, health.warning)) : null,
+        S.vk.sites.length ? row(titled('Use it in a site', 'Each site gets names that start with its own, so one site’s worker never runs another’s jobs. '
+          + 'Paste the lines in its .env, then remove the # where Valkey should take over: cache, queue or sessions.'), vkUse()) : null)
+        : card(row(h('div.dv-grow.dv-sub', {}, 'Asking Valkey…')))]
+      : h('div.db-off.dv-sub', {}, 'Valkey ' + (DB_IDLE[d.state] || 'is off') + '. What was in it stays in ',
+        h('span.dv-mono', {}, d.data || S.status.home + SEP + 'data'), '.'),
+    h('h2.dv-h2', {}, 'Settings'),
+    card(
+      vkNumber({ key: 'port', title: 'Port', now: d.port, min: 1024, max: 65535, wrong: 'Use a port from 1024 to 65535.', off: !d.port,
+        about: !d.port ? 'Picked at the first start: 6379, or the next free port. It stays the same, so .env files keep working.'
+          : d.port === 6379 ? 'The usual port, as Redis has it. It stays the same, so .env files keep working.'
+          : 'Redis has 6379 as a rule; this Valkey is at ' + d.port + ', and stays there, so .env files keep working.',
+        save: (port) => act('Moving Valkey…', () => daemon({ cmd: 'db_port', engine: 'valkey', port }),
+          (r) => (r.enabled ? 'Valkey runs on 127.0.0.1:' + port + ' now' : 'Valkey will use port ' + port) + '; update REDIS_PORT in your sites’ .env') }),
+      vkNumber({ key: 'limit', title: 'Memory limit', now: d.memory?.limit, min: 32, max: 8192, wrong: 'Use 32 to 8192 MB.', off: !d.port, unit: 'MB',
+        about: 'When it is reached, Valkey removes what has an end date and was not used lately. Waiting jobs, and values that stay, are never removed by itself.',
+        save: vkLimit })),
+  ];
+}
+
+const VK_FULL = 'Nearly full, mostly with data that stays';
+const VK_THEN = 'Once it is full, sites get errors. Run the queue’s worker, or raise the limit.';
+const vkRaiseBtn = (m) => (m.raise > m.limit ? btn('Raise to ' + thousands(m.raise) + ' MB', () => vkLimit(m.raise)) : null);
+const vkLimit = (megabytes) => act('Changing the limit…', async () => {
+  await daemon({ cmd: 'db_memory', engine: 'valkey', megabytes });
+  if (S.vk.list) S.vk.list.memory = { ...S.vk.list.memory, limit: megabytes, raise: null };
+}, 'The limit is ' + thousands(megabytes) + ' MB now').then(() => { if (S.vk.shown) vkDraw(); });
+
+/** The site whose .env lines are copied. */
+function vkUse(cls = '') {
+  const V = S.vk, site = V.sites.includes(V.use) ? V.use : V.sites[0];
+  return [dropdown('Site for the .env lines', site, V.sites.map((s) => ({ value: s, label: s })), (s) => { V.use = s; renderPage(); }),
+    btn('Copy .env', () => copyDb('valkey', site, false), cls)];
+}
+
+/** A number that Apply saves; Apply shows once the field has another one. */
+function vkNumber({ key, title, about, now, min, max, wrong, unit = '', off, save }) {
+  const id = 'vk-' + key, typed = S.vk.typed;
+  const state = () => {
+    const v = typed[key], bad = v != null && !(/^\d{1,5}$/.test(v) && +v >= min && +v <= max);
+    return { bad, changed: v != null && !bad && +v !== now };
+  };
+  const sync = () => {
+    const s = state();
+    $(id + '-err').textContent = s.bad ? wrong : '';
+    $(id + '-go').hidden = !s.changed;
+    $(id).setAttribute('aria-invalid', String(s.bad));
+  };
+  const apply = () => {
+    if (!state().changed) return;
+    const n = Number(typed[key]);
+    delete typed[key];
+    document.activeElement?.blur();
+    save(n);
+  };
+  const s = state();
+  return row(h('div.dv-grow', {}, h('label', { for: id }, title), tip(about), h('p.dv-error.vk-err', { id: id + '-err', role: 'status' }, s.bad ? wrong : '')),
+    // The field keeps the focus until the click is done: a redraw that waits for it would take the button away.
+    btn('Apply', apply, 'primary', { id: id + '-go', hidden: !s.changed, 'aria-label': 'Apply the ' + title.toLowerCase(), onmousedown: (e) => e.preventDefault() }),
+    h('input.dv-input.port.dv-mono', { id, type: 'text', inputmode: 'numeric', maxlength: '5', spellcheck: 'false', autocomplete: 'off',
+      value: typed[key] ?? String(now ?? ''), disabled: !!S.busy || off, 'aria-invalid': String(s.bad), 'aria-describedby': id + '-err',
+      oninput: (e) => { typed[key] = e.target.value.trim(); sync(); }, onkeydown: (e) => { if (e.key === 'Enter') apply(); } }),
+    h('span.vk-unit', { 'aria-hidden': unit ? null : 'true' }, unit));
+}
+
+// The viewer: its list.
+
+/** Opens the viewer, from any page; `site` lists only what that site keeps. */
+function vkOpen(site = null) {
+  S.db.eng = 'valkey';
+  if (S.page !== 'databases') go('databases');
+  Object.assign(S.vk, vkFresh(), { shown: true, site });
+  $('page').parentElement.scrollTop = 0;
+  refresh(true);
+}
+function vkClose() {
+  Object.assign(S.vk, vkFresh(), { healthAt: 0 });
+  $('page').parentElement.scrollTop = 0;
+  refresh(true);
+}
+
+/** One step of the list, about 200 names, or `more` of it. */
+async function vkLook(more = false) {
+  const V = S.vk, n = ++V.asked, had = more ? V.list : null;
+  const search = { text: V.q.trim(), kind: V.kind || null, site: V.site };
+  let r;
+  try {
+    // Opened from a new project, the tab has not asked for the sites.
+    if (!V.sites.length) V.sites = (await daemon({ cmd: 'sites' })).sites.map((s) => s.name);
+    r = await daemon({ cmd: 'valkey_browse', ...search, from: had?.next || null });
+  } catch (e) {
+    if (n !== V.asked || !V.shown) return;
+    if (more) return toast(String(e), true);
+    Object.assign(V, { list: null, error: String(e) });
+    return vkDraw();
+  }
+  if (n !== V.asked || !V.shown) return;
+  // Valkey may name one twice, and a queue's names may be in two steps.
+  const seen = new Set(had?.items.map((x) => x.key));
+  const items = r.items.map((x) => ({ ...x, key: x.db + ':' + x.id, ends: x.left == null ? null : Date.now() + x.left * 1000 }))
+    .filter((x) => !seen.has(x.key))
+    .sort((a, b) => !a.site - !b.site || (a.site || '').localeCompare(b.site || '') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  V.error = '';
+  V.list = { items: [...had?.items || [], ...items], next: r.next, looked: (had?.looked || 0) + r.looked, names: r.names, memory: r.memory };
+  // The sites that keep something here are known once the whole list is.
+  if (!search.text && !search.kind && search.site === null) V.have = r.next ? null : [...new Set(V.list.items.map((x) => x.site).filter(Boolean))].sort();
+  if (more) return vkDraw();
+  const list = vkListed(), same = list.find((x) => x.key === V.item?.key);
+  if (!same) return vkPick(list[0] || null);
+  V.item = same;
+  vkDraw();
+  return vkRead();
+}
+
+/** The list as it shows: by kind, with Laravel's coded names and Horizon's own folded, unless one looks for them. */
+function vkGroups() {
+  const V = S.vk, q = V.q.trim();
+  return VK_GROUPS.map((kind) => {
+    const mine = V.list.items.filter((x) => x.kind === kind);
+    return { kind, label: VK_KINDS.find((k) => k[0] === kind)[1], items: mine.filter((x) => q || !x.helper), folded: q ? [] : mine.filter((x) => x.helper), open: !!V.folds[kind] };
+  }).filter((g) => g.items.length || g.folded.length);
+}
+const vkListed = () => vkGroups().flatMap((g) => [...g.items, ...(g.open ? g.folded : [])]);
+/** A name may be of any bytes, and even empty. */
+const vkName = (x) => x.name || x.full || '(no name)';
+const vkTitle = (x) => (x.kind === 'session' ? x.name.slice(0, 4) + '…' + x.name.slice(-4) : vkName(x));
+
+function vkRow(x, stop) {
+  const q = S.vk.q.trim(), on = x.key === S.vk.item?.key;
+  const name = q ? vkName(x) : x.helper ? x.name.replace(/[0-9a-f]{32,40}/, (code) => code.slice(0, 8) + '…') : vkTitle(x);
+  const at = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1;
+  const jobs = x.jobs && [thousands(x.jobs.waiting) + ' waiting', x.jobs.later && thousands(x.jobs.later) + ' later', x.jobs.running && thousands(x.jobs.running) + ' running'].filter(Boolean).join(', ');
+  return h('button.vk-item' + (on ? '.is-active' : ''), { type: 'button', role: 'option', 'aria-selected': String(on), tabindex: x.key === stop ? '0' : '-1',
+    'data-key': x.key, title: x.full, onclick: () => vkPick(x, true) },
+  h('span.dv-ellipsis', {}, at < 0 ? name : [name.slice(0, at), h('span.vk-hit', {}, name.slice(at, at + q.length)), name.slice(at + q.length)]),
+  h('span.t', {}, x.jobs ? '' : x.ends ? vkTime('left', x.ends) : 'stays'),
+  h('span.s.dv-ellipsis', {}, [x.site || 'no site', jobs].filter(Boolean).join(' · ')));
+}
+
+function vkItems() {
+  const V = S.vk, groups = vkGroups(), list = vkListed();
+  if (!groups.length) return [vkNone()];
+  // One stop for Tab; the arrow keys move from there (vkKey).
+  const stop = (list.find((x) => x.key === V.item?.key) || list[0])?.key;
+  return groups.map((g) => [
+    V.kind ? null : h('div.vk-group', {}, g.label),
+    g.items.map((x) => vkRow(x, stop)),
+    g.folded.length ? [h('button.vk-fold', { type: 'button', 'aria-expanded': String(g.open), 'data-key': 'fold-' + g.kind, onclick: () => { V.folds[g.kind] = !g.open; vkDraw(); } }, twist(),
+      g.kind === 'cache' ? thousands(g.folded.length) + ' with coded names' : 'Horizon’s own data, ' + many(g.folded.length, 'name')),
+    g.open ? [h('div.vk-why', {}, g.kind === 'cache' ? 'Laravel names its rate limits, tags and locks like this.' : 'The numbers on Horizon’s dashboard. It keeps them up to date by itself.'),
+      g.folded.map((x) => vkRow(x, stop))] : null] : null,
+  ]).flat(Infinity).filter(Boolean);
+}
+/** `next`'s arrow, which turns down while its button is open. */
+const twist = () => { const i = icon('next'); i.classList.add('vk-tw'); return i; };
+
+function vkNone() {
+  const V = S.vk, q = V.q.trim(), where = V.site === null ? '' : V.site ? ' in ' + V.site : ' without a site';
+  return h('div.mx-none', {}, h('div.dv-strong', {}, V.list.next ? 'Nothing found yet' : 'Nothing found'),
+    h('div.dv-sub.vk-none', {}, (q ? 'No name has “' + q + '” in it' : V.kind ? 'Nothing of this kind' : 'Nothing') + where + (V.list.next ? ' so far.' : '.')),
+    btn('Show all', () => { Object.assign(V, { q: '', kind: '', site: null }); if ($('vk-q')) $('vk-q').value = ''; vkLook(); }));
+}
+
+/** Below the list, while there are more names. */
+function vkMore() {
+  const V = S.vk, l = V.list, searching = !!(V.q.trim() || V.kind || V.site !== null);
+  if (!l.next) return [];
+  const far = thousands(Math.min(l.looked, l.names)) + ' of ' + thousands(l.names) + ' names';
+  return [h('div.vk-more', {}, h('span.dv-grow', {}, (searching ? 'Looked through ' : '') + far),
+    h('button.dv-btn.tiny', { type: 'button', 'data-key': 'more', onclick: () => vkLook(true) }, searching ? 'Look further' : 'Show 200 more'))];
+}
+
+function vkBar() {
+  const V = S.vk;
+  // The sites that keep something here, or all of them while the whole list is not known.
+  const sites = [...new Set([...(V.have || V.sites), V.site].filter(Boolean))].sort();
+  return h('div.vk-bar', { id: 'vk-bar' },
+    h('label.dv-search', {}, icon('search'), h('input.dv-input', { id: 'vk-q', type: 'search', placeholder: 'Search by name', 'aria-label': 'Search by name',
+      value: V.q, spellcheck: 'false', autocomplete: 'off', oninput: (e) => vkSearch(e.target.value) })),
+    h('div.dv-seg', { role: 'group', 'aria-label': 'Kind' }, VK_KINDS.map(([k, label]) =>
+      h('button', { type: 'button', 'data-kind': k, 'aria-pressed': String(V.kind === k), onclick: () => { if (V.kind !== k) { V.kind = k; vkLook(); } } }, label))),
+    h('div', { id: 'vk-site' }, dropdown('Site', V.site, [{ value: null, label: 'All sites' }, ...sites.map((s) => ({ value: s, label: s })), { value: '', label: 'No site' }],
+      (s) => { V.site = s; vkLook(); })));
+}
+let vkTimer = null;
+function vkSearch(q) {
+  S.vk.q = q;
+  clearTimeout(vkTimer);
+  vkTimer = setTimeout(vkLook, 250);
+}
+
+function vkKey(e) {
+  const V = S.vk, list = vkListed(), at = list.findIndex((x) => x.key === V.item?.key);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = list[at + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (next) vkPick(next, true);
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && V.item && !V.item.jobs && !V.value?.gone) {
+    e.preventDefault();
+    vkDelete(V.item);
+  }
+}
+
+// The viewer: one name.
+
+/** Shows what a name holds. */
+async function vkPick(x, focus = false) {
+  const V = S.vk, same = x && x.key === V.item?.key;
+  if (!same) Object.assign(V, { item: x, value: null, rows: {}, det: false });
+  vkDraw();
+  if (focus) $('vk-items')?.querySelector('.is-active')?.focus();
+  if (!same || V.value?.gone) await vkRead();
+}
+async function vkRead() {
+  const V = S.vk, x = V.item, n = ++V.reads;
+  if (!x) return;
+  let v;
+  try { v = await daemon({ cmd: 'valkey_read', db: x.db, id: x.id }); } catch (e) { v = { error: String(e) }; }
+  if (n !== V.reads || !V.shown) return;
+  if (v.queue) {
+    x.jobs = { waiting: v.queue.waiting.total, later: v.queue.later.total, running: v.queue.running.total };
+    if (!x.jobs.waiting && !x.jobs.later && !x.jobs.running) v = { gone: true };
+  } else if (!v.gone && !v.error) x.ends = v.left == null ? null : Date.now() + v.left * 1000;
+  V.value = v;
+  vkDraw();
+}
+
+const VK_OF = { cache: 'Cache', session: 'Session', other: 'Other data' };
+const VK_FORMAT = { number: 'A number', text: 'Text', json: 'JSON', php: 'PHP’s own format', 'php text': 'PHP’s own format, a text', odd: 'Not text',
+  list: 'A list', scores: 'Scores', set: 'A set', fields: 'Fields' };
+
+function vkView() {
+  const V = S.vk, x = V.item, v = V.value;
+  const view = (...kids) => h('div.mx-view', { id: 'vk-view', 'data-of': x?.key }, kids);
+  if (!x) return view(h('div.vk-mid.dv-sub', {}, 'Pick a name to see what is in it.'));
+  if (v?.gone) return view(h('div.vk-mid', {}, h('h2', {}, x.jobs ? 'The queue is empty' : 'It is gone'),
+    h('p', {}, x.jobs ? 'Its jobs ran, or were deleted.' : 'Its time was over, or the site removed it.'), btn('Refresh', () => vkLook())));
+  const n = x.jobs && x.jobs.waiting + x.jobs.later + x.jobs.running;
+  const what = x.jobs ? ['Queue', many(n, 'job')] : [VK_OF[x.kind] || 'Queue', v?.bytes == null ? '' : vkSize(v.bytes)];
+  return view(
+    h('div.mx-head', {},
+      h('div.mx-headtop', {}, h('h2.mx-subject', {}, vkTitle(x)), x.jobs ? null : h('div.mx-acts', {}, btn('Delete…', () => vkDelete(x)))),
+      h('div.vk-line', {}, [what[0] + (x.site ? ' of ' + x.site : ', of no site Devid can name'), what[1]].filter(Boolean).join(' · ')),
+      h('div.vk-line', {}, x.jobs ? 'Each job stays until a worker runs it' : x.ends ? vkTime('line', x.ends) : 'Stays until it is deleted')),
+    h('div.mx-content', { id: 'vk-content' }, !v ? null : v.error ? h('div.dv-error', { role: 'alert' }, v.error) : [v.queue ? vkQueue(x, v.queue) : vkValue(v),
+      h('button.vk-det', { type: 'button', 'aria-expanded': String(V.det), 'data-f': 'det', onclick: () => { V.det = !V.det; vkDraw(); } }, twist(), 'Details'),
+      V.det ? h('div.vk-dett', {}, (v.queue ? [['Names', v.queue.names.join('\n')], ['Type', 'list']]
+        : [['Name', x.full], ['Type', v.type], ['Written as', VK_FORMAT[v.format] + (v.class ? ', ' + aOrAn(v.class) + ' object' : '')]])
+        .concat([['Database', String(x.db)]]).map(([k, t]) => vkTr('', k, t))) : null]));
+}
+
+const vkTr = (cls, k, v, faint = false) => h('div.vk-tr' + cls, {}, h('span.k', {}, k), h('span.v' + (faint ? '.is-faint' : ''), {}, v));
+const vkOdd = (bytes) => 'Data that cannot be shown as text, ' + vkSize(bytes);
+/** A value beside its name: [what it says, whether that is Devid's word and not the value's]. */
+function vkCell(node) {
+  if (node === null) return ['null', true];
+  if (typeof node === 'string') return node ? [node, false] : ['empty', true];
+  if (node.odd != null) return [vkOdd(node.odd), true];
+  return [node.total ? many(node.total, node.list ? 'row' : 'field') : 'empty', true];
+}
+
+/** A table's rows; one that holds more opens and closes. Only a short one is open from the start. */
+function vkRows(t, path, depth = 0, cls = '') {
+  const rows = t.rows.flatMap(([k, node], i) => {
+    const here = path + '/' + i, deep = !!node?.rows?.length, open = deep && (S.vk.rows[here] ?? (!depth && node.total <= 4));
+    const name = t.list ? String(Number(k) + 1) : k, [shown, faint] = vkCell(node);
+    const line = vkTr(cls, deep ? h('button.vk-twist', { type: 'button', 'aria-expanded': String(open), 'data-f': here, onclick: () => { S.vk.rows[here] = !open; vkDraw(); } }, twist(), name) : name, shown, faint);
+    if (depth) line.firstElementChild.style.paddingLeft = depth * 16 + 'px';
+    return open ? [line, ...vkRows(node, here, depth + 1)] : [line];
+  });
+  return t.total > t.rows.length ? [...rows, vkCut(t.rows.length, t.total, 'row')] : rows;
+}
+const vkCut = (shown, total, word) => h('div.vk-cut', {}, 'The first ' + thousands(shown) + ' of ' + many(total, word) + '.');
+
+function vkValue(v) {
+  const table = (rows) => h('div.vk-table', {}, rows);
+  const part = v.cut && !(v.value?.total > v.value?.rows?.length) ? h('div.vk-cut', {}, 'Only the first ' + vkSize(v.cut) + ' of ' + vkSize(v.bytes) + '.') : null;
+  const cut = v.total > (v.value?.length ?? 0) && Array.isArray(v.value) ? vkCut(v.value.length, v.total, 'row') : null;
+  if (v.as === 'odd') return h('div.vk-odd', {}, vkOdd(v.cut ? v.bytes : v.value?.odd ?? v.bytes));
+  if (v.as === 'table') return [table(vkRows(v.value, '')), part];
+  if (v.as === 'list') return [table(vkRows({ list: true, total: v.value.length, rows: v.value.map((x, i) => [i, x]) }, '', 0, '.is-num')), cut];
+  if (v.as === 'set') return [table(v.value.map((x) => vkTr('.is-set', vkCell(x)[0], ''))), cut];
+  if (v.as === 'scores') return [table([vkTr('.is-score.is-head', 'Name', 'Score'), v.value.map(([name, score]) => vkTr('.is-score', name, vkCell(score)[0]))]), cut];
+  if (v.as === 'fields') return [table(vkRows({ total: v.value.length, rows: v.value }, '')), cut];
+  const [shown, faint] = vkCell(v.value);
+  return [faint ? h('div.dv-sub', {}, shown) : h('pre.mx-pre', {}, shown), part];
+}
+
+function vkQueue(x, q) {
+  const part = (key, label, word, about) => !q[key].total ? [] : [
+    h('div.vk-jobh', {}, label, h('span.n', {}, thousands(q[key].total)), about ? tip(about) : null),
+    q[key].jobs.map((j, i) => vkJob(x, j, key, key === 'waiting' && !i)),
+    q[key].total > q[key].jobs.length ? vkCut(q[key].jobs.length, q[key].total, word) : null];
+  return [part('running', 'Running', 'running job'),
+    part('waiting', 'Waiting', 'waiting job', 'They run once a worker does: php artisan queue:work in the project, or as a command on the site’s page.'),
+    part('later', 'Later', 'later job')];
+}
+
+const aOrAn = (word) => (/^[aeiou]/i.test(word) ? 'an ' : 'a ') + word;
+const vkJobName = (j) => (j.name ? j.name + ' job' : 'job');
+function vkJob(x, j, key, first) {
+  const open = S.vk.rows[j.id] ?? first, added = j.added ? vkTime('ago', j.added * 1000) : null;
+  const sub = key === 'later' ? vkTime('runs', j.due * 1000) : key === 'waiting' ? added || 'waiting' : [j.tries ? 'try ' + j.tries : 'running', added ? [' · ', added] : null];
+  return [
+    h('div.vk-job', {},
+      h('button.vk-jobt', { type: 'button', 'aria-expanded': String(open), 'data-f': j.id, onclick: () => { S.vk.rows[j.id] = !open; vkDraw(); } }, twist(),
+        h('span.dv-grow', {}, h('span.vk-name.dv-strong', {}, j.name || 'A job'), h('span.vk-name.dv-sub', {}, sub))),
+      // A worker has the running ones already.
+      key === 'running' ? null : h('button.dv-btn.ghost.small-icon', { type: 'button', 'aria-label': 'Delete this ' + vkJobName(j) + '…', title: 'Delete this job…',
+        onclick: () => vkDeleteJob(x, j, key) }, icon('trash'))),
+    open ? h('div.vk-jobd.vk-table', {}, j.data?.rows?.length ? vkRows(j.data, j.id) : h('div.dv-sub', {}, typeof j.data === 'string' && j.data ? j.data : j.data?.odd ? vkOdd(j.data.odd) : 'It carries no data of its own.')) : null];
+}
+
+/** Asks, deletes one name, and shows the next one. */
+async function vkDelete(x) {
+  const V = S.vk, title = vkTitle(x), name = title.length > 60 ? title.slice(0, 59) + '…' : title;
+  const [question, effect] = x.kind === 'session' ? ['Delete this session?', 'Whoever uses this session is signed out' + (x.site ? ' of ' + x.site : '') + '.']
+    : ['Delete ' + name + '?', x.kind === 'cache' ? (x.site || 'The site') + ' makes it again when it needs it.'
+      : 'Devid cannot tell what ' + (x.site || 'your site') + ' uses it for, and it cannot be brought back.'];
+  const focus = () => $('vk-items')?.querySelector('.is-active')?.focus();
+  if (!await ask(question, effect, 'Delete', true)) return focus();
+  let r;
+  try { r = await daemon({ cmd: 'valkey_delete', db: x.db, id: x.id }); } catch (e) { toast(String(e), true); return; }
+  toast(r.deleted ? 'Deleted ' + name : name + ' was gone already');
+  if (!V.list) return;
+  const list = vkListed(), at = list.findIndex((y) => y.key === x.key);
+  vkDrop([x.key]);
+  if (!V.list.items.length) return vkLook();
+  vkPick(list[at + 1] || list[at - 1] || null, true);
+}
+const vkDrop = (keys) => {
+  const l = S.vk.list, left = l.items.filter((x) => !keys.includes(x.key));
+  l.names = Math.max(left.length, l.names - (l.items.length - left.length));
+  l.items = left;
+};
+
+async function vkDeleteJob(x, j, key) {
+  const when = key === 'later' ? (j.due * 1000 > Date.now() ? 'Due in ' + vkWords(Math.ceil(j.due - Date.now() / 1000)) + '. ' : '') : j.added ? capital(vkSay('ago', j.added * 1000)) + '. ' : '';
+  if (!await ask('Delete this ' + vkJobName(j) + '?', when + 'This job will not run.', 'Delete', true)) return;
+  try {
+    const r = await daemon({ cmd: 'valkey_delete', db: x.db, id: x.id, job: j.id });
+    if (r.deleted) toast('Deleted ' + aOrAn(vkJobName(j)), false, 'It will not run.');
+    else toast('That job is gone already', false, 'A worker may have taken it.');
+  } catch (e) { toast(String(e), true); }
+  if (S.vk.item === x) vkRead();
+}
+
+// The viewer: drawing it.
+
+const vkSub = () => {
+  const l = vkServer().state === 'running' && S.vk.list;
+  return !l ? '' : (l.names ? many(l.names, 'item') + ' · ' : '') + vkMemory(l.memory);
+};
+
+/** Whether the list shows, and not a word on why there is none. */
+const vkHasList = () => vkServer().state === 'running' && !!S.vk.list?.names;
+
+function vkPage() {
+  const V = S.vk, d = vkServer(), mid = (title, sub, ...kids) => h('div.vk-mid', {}, h('h2', {}, title), h('p', {}, sub), kids);
+  if (d.state !== 'running') {
+    const start = () => (d.state === 'off' || d.state === 'not installed' ? startDb('valkey', d.series)
+      : act('Starting Valkey…', () => daemon({ cmd: 'service_start', service: 'valkey' }), 'Started Valkey', 'db-start'));
+    return mid('Valkey ' + (DB_IDLE[d.state] || 'is off'), d.error || 'What was in it stays on ' + OS.here + '.', d.state === 'starting' ? null : busyBtn('db-start', 'Start Valkey', start, 'primary'));
+  }
+  if (V.error) return mid('Valkey did not answer', V.error, btn('Try again', () => vkLook()));
+  if (!V.list) return h('div.vk-mid.dv-sub', {}, 'Asking Valkey…');
+  if (!V.list.names) return mid('Nothing in Valkey yet', 'Once a site uses it, its cache, waiting jobs and sessions are listed here.', V.sites.length ? h('div.vk-env', {}, vkUse('primary')) : null);
+  return [h('div', { id: 'vk-warn' }, vkWarn()), vkBar(),
+    h('div.mx-body', {},
+      h('div.vk-list', {}, h('div.vk-items', { id: 'vk-items', role: 'listbox', 'aria-label': 'What is in Valkey', onkeydown: vkKey }, vkItems()),
+        h('div', { id: 'vk-more' }, vkMore())),
+      vkView())];
+}
+const vkWarn = () => {
+  const m = S.vk.list.memory;
+  return m.raise ? [h('div.vk-warn', { role: 'status' }, h('div.dv-grow', {}, h('b', {}, VK_FULL + '.'), ' ' + VK_THEN), vkRaiseBtn(m))] : [];
+};
+
+/** Draws the viewer's parts where they are, so the search field keeps its caret and the list its place. */
+function vkDraw() {
+  const V = S.vk, box = $('vk-items');
+  renderChrome();
+  if (!V.shown || S.page !== 'databases') return;
+  if (!box || !vkHasList()) return renderPage();
+  hideTip();
+  const active = document.activeElement, key = active?.dataset?.key, f = active?.dataset?.f;
+  const at = box.scrollTop, view = $('vk-view'), read = view.dataset.of === V.item?.key ? $('vk-content')?.scrollTop : 0;
+  box.replaceChildren(...vkItems());
+  box.scrollTop = at;
+  $('vk-more').replaceChildren(...vkMore());
+  $('vk-warn').replaceChildren(...vkWarn());
+  for (const b of $('vk-bar').querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed', String(b.dataset.kind === V.kind));
+  if (!menuOpen) $('vk-site').replaceWith(vkBar().querySelector('#vk-site'));
+  view.replaceWith(vkView());
+  if (read && $('vk-content')) $('vk-content').scrollTop = read;
+  // What had the focus is a new element now.
+  const again = (attr, value) => [...document.querySelectorAll('#page [data-' + attr + ']')].find((el) => el.dataset[attr] === value)?.focus({ preventScroll: true });
+  if (key) again('key', key);
+  else if (f) again('f', f);
+}
+
+/** Each second while the viewer shows: the times, and what is over by them. */
+function vkTick() {
+  const V = S.vk, now = Date.now(), over = (x) => x.ends && x.ends <= now;
+  if (!V.list || !vkHasList()) return;
+  for (const el of document.querySelectorAll('#page [data-say]')) {
+    const say = vkSay(el.dataset.say, Number(el.dataset.at));
+    if (el.textContent !== say) el.textContent = say;
+  }
+  const gone = V.list.items.filter((x) => over(x) && x.key !== V.item?.key).map((x) => x.key);
+  const mine = V.item && over(V.item) && V.value && !V.value.gone && !V.value.error;
+  if (mine) V.value = { gone: true };
+  if (gone.length) vkDrop(gone);
+  if (mine || gone.length) vkDraw();
 }
 
 // ---------- site detail (Phase 8 A5: app type D-035, local port D-037, commands D-036) ----------
@@ -3692,7 +4218,8 @@ function renderChrome() {
   if (PAGES[S.page].about) $('title').append(tip(PAGES[S.page].about));
   const back = (label, run) => [h('button.dv-btn.ghost.icon', { type: 'button', 'aria-label': label, title: label, onclick: run }, icon('back'))];
   $('lead').replaceChildren(...(S.page === 'sites' && S.site ? back('Back to Sites', () => openSite(null))
-    : S.page === 'mail' && S.mailSettings && st?.mail?.state === 'running' ? back('Back to Inbox', () => showMailSettings(false)) : []));
+    : S.page === 'mail' && S.mailSettings && st?.mail?.state === 'running' ? back('Back to Inbox', () => showMailSettings(false))
+    : S.page === 'databases' && S.vk.shown ? back('Back to Databases', vkClose) : []));
   $('subtitle').textContent = PAGES[S.page].sub();
   $('tools').replaceChildren(...(PAGES[S.page].tools?.() || []));
 
@@ -3729,7 +4256,8 @@ function renderPage() {
   if (document.activeElement?.matches('#page input.dv-input')) { S.dirty = true; return; }
   S.dirty = false;
   const page = $('page');
-  page.parentElement.classList.toggle('is-panes', !!S.status && (S.page === 'logs' || (S.page === 'mail' && inboxShown() && !!S.data.mail?.list)));
+  page.parentElement.classList.toggle('is-panes', !!S.status && (S.page === 'logs' || (S.page === 'mail' && inboxShown() && !!S.data.mail?.list)
+    || (S.page === 'databases' && S.vk.shown)));
   const data = S.data[S.page];
   if (S.status && !data) return;
   shownStatus = status;
@@ -3774,8 +4302,9 @@ function portsBanner() {
 }
 
 function go(key) {
-  if (S.page === key && !S.site && !S.mailSettings) return;
+  if (S.page === key && !S.site && !S.mailSettings && !S.vk.shown) return;
   S.page = key;
+  Object.assign(S.vk, vkFresh());
   S.site = null;
   S.mailSettings = false;
   S.logPanel = null;
@@ -3829,6 +4358,7 @@ function poll() {
   timer = setInterval(() => {
     ticks++;
     if (S.log.name && (S.page === 'logs' || (S.page === 'sites' && S.logPanel))) readLog();
+    if (S.vk.shown) vkTick();
     if (ticks % 2 === 0 && !S.busy) refresh();
   }, 1000);
   refresh(true);

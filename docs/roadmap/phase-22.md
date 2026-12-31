@@ -2,7 +2,7 @@
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
 > Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). C3, the server in the daemon, the CLI, the TUI and `devid mcp`, is built ("C3 results") and in no release yet. The viewer and `devid new --valkey` (C4) wait for a board that the owner approves (D-026)
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). C3, the server in the daemon, the CLI, the TUI and `devid mcp`, is built ("C3 results"). C4, the viewer and `devid new --valkey`, is built to the board that the owner approved on 2026-12-31 ("C4 results"), and the owner has not tried it yet. Neither is in a release
 
 ## Why
 
@@ -337,6 +337,33 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 - **`db-e2e.sh`** ran all five engines on macOS, Ubuntu and Arch.
 - **`windows-e2e.ps1`** ran Valkey on Windows: next to another server on 6379, PHP through the `.env` lines, a new limit, a stop, a cut-off `dump.rdb`, a kill, a restart of the daemon and a sign-out. Its first two runs failed at the cut-off file, which led to 6's fixes.
 - **Not tried there:** a Windows user name with letters outside ASCII, and phpredis with Devid's own server. C1 tried phpredis on Windows with a Valkey it started itself.
+
+## C4 results (2026-12-31)
+
+**The app has a Valkey tab and the viewer, and `devid new laravel --valkey` works** in the CLI, the TUI, `devid mcp` and the app. The owner approved the board, the canvas page "Fase 22: Valkey", as it was. None of it is in a release yet.
+
+1. **Three requests,** in `valkey_view.rs`: `valkey_browse`, `valkey_read` and `valkey_delete`. The daemon decides the kind and the site, so the app only draws them. A name travels as hex, since it may hold any bytes.
+2. **A step of the list ends at 200 names or half a second,** and gives a place to go on from. SCAN answers in batches, so a step may have a few more than 200.
+3. **PHP's own format** is read by `readable.rs`, which makes no objects. It stops at the first 100 rows of a table and at 64 KB of a value, and says so. What it cannot read is shown as "Data that cannot be shown as text".
+4. **A queue is one row,** made of Laravel's four names for it. Its jobs are listed as Running, Waiting and Later. One job can be deleted while it waits; a running one cannot, since a worker has it already, and a whole queue cannot either.
+5. **Laravel's coded names** (rate limits, tags and locks) and Horizon's own data are folded. A search shows them.
+6. **When the app asks Valkey something:**
+   - on the tab: how full it is, when the tab opens and every 10 seconds after that;
+   - in the viewer: when it opens, on Refresh, for more names, for the name that is picked and after a deletion. The time left counts down in the page.
+7. **`devid new laravel --valkey`** starts Valkey first, with a download if it is not there. A project it cannot have it for is not made. The checkbox in the app says which of these will happen.
+
+**What differs from the board,** each time because the board said more than Devid can know:
+- A running job shows which try it is and when it was added. Laravel does not store when it started.
+- The warning about a full memory names what stays: waiting jobs, and values without an end date. The board blamed the jobs alone.
+- The site filter offers every site until the whole list is loaded, and then only those with something in it.
+- The first start says "port 6379 or the next free one", as for the other engines.
+
+**Checked on the owner's M1,** in throwaway homes and on ports of their own:
+- **All tests** of the daemon, the CLI and the app. The app's page test covers the tab, each kind of value, the folds, a search, the questions before a deletion, a name that ends while it is open, and the checkbox.
+- **`scripts/valkey-view.py`,** which `db-e2e.sh` now runs against the real Valkey 9.1.5: each kind of value, a name of any bytes, the deletion of one name and of one job, and that no value is in a log. With a million names, a page took 9 ms, a search through all of them 0.4 seconds in one step, and another client waited at most 0.3 ms meanwhile.
+- **`scripts/new-e2e.sh laravel-valkey`,** new: a real Laravel 13 keeps its session, a cached list and a job in Valkey, and `queue:work` runs that job.
+- **By hand,** the app's page with this daemon, in Chromium and in macOS's WebKit, light and dark, also at 860 by 560: a project made with the checkbox, its cache, session and queue in the viewer, deletions, another port, a new limit, and Valkey off.
+- **Not tried yet:** the built app itself, and the page on Linux and Windows.
 
 ## Milestones
 

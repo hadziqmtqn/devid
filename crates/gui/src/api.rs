@@ -70,6 +70,8 @@ fn is_read(req: &Request) -> bool {
             | Request::DbList { .. }
             | Request::DbUserList { .. }
             | Request::DbEnv { .. }
+            | Request::ValkeyBrowse { .. }
+            | Request::ValkeyRead { .. }
             | Request::NodeList
             | Request::NodeAvailable
             | Request::NodePlan { .. }
@@ -731,5 +733,12 @@ mod tests {
         assert!(!is_read(&Request::StopAll) && !is_read(&Request::Update { check: false }));
         assert!(is_read(&Request::MailList { query: String::new(), unread: false, limit: None }));
         assert!(!is_read(&Request::MailMessage { id: "a1".into() }), "opening a message marks it read");
+        // The viewer looks without changing anything; a deletion does.
+        for look in ["valkey_browse", "valkey_read"] {
+            let r = serde_json::json!({ "cmd": look, "db": 0, "id": "61" });
+            assert!(is_read(&serde_json::from_value(r).unwrap()), "{look}");
+        }
+        let delete = serde_json::json!({ "cmd": "valkey_delete", "db": 0, "id": "61" });
+        assert!(!is_read(&serde_json::from_value(delete).unwrap()));
     }
 }

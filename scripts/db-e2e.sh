@@ -8,9 +8,11 @@
 # throwaway DEVID_HOME under /tmp, short enough for MySQL's and MariaDB's socket paths (103 bytes).
 # MariaDB (D-071) runs next to MySQL, and stops cleanly even when the stop comes as it starts.
 # Valkey (D-073) has no accounts, and checks of its own: another server on 6379, its memory limit, a
-# kill, data it cannot read, and the warning before its memory is full.
+# kill, data it cannot read, the warning before its memory is full, and what the app's viewer asks:
+# each kind of value, a million names, names that are no text, and deletions.
 #   scripts/db-e2e.sh <path to devid> [engine…]     (default: all five)
 set -euo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 DEVID="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 DEVID_HOME="$(mktemp -d /tmp/dbe2e.XXXXXX)"
 export DEVID_HOME
@@ -257,6 +259,18 @@ s.bind(("127.0.0.1", 6379)); s.listen(); signal.pause()' &
   "$DEVID" db start valkey >/dev/null || fail "Valkey with its data back"
   [ "$(vk get blog:greeting)" = hello ] || fail "Valkey's data after its file came back"
   echo "ok: valkey after a kill, and with data it cannot read"
+  viewer
+}
+
+# What the app's viewer asks (C4), over Devid's own socket, next to the commands of a client.
+viewer() {
+  mkdir -p "$DEVID_HOME/sites/shop" "$DEVID_HOME/sites/blog"
+  "$DEVID" park "$DEVID_HOME/sites" >/dev/null || fail "devid park"
+  "$DEVID" db memory valkey 1024 >/dev/null || fail "devid db memory valkey 1024"
+  python3 "$(dirname "$SELF")/valkey-view.py" "$DEVID_HOME/run/devid.sock" "$(field valkey port)" || fail "the viewer"
+  # What it read is in no log.
+  ! grep -rq "s3cret-value" "$DEVID_HOME/log" "$DEVID_HOME/daemon.log" || fail "a value is in a log"
+  "$DEVID" db memory valkey 128 >/dev/null || fail "devid db memory valkey 128"
 }
 
 mkdir -p "$DEVID_HOME"

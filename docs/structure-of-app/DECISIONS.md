@@ -1785,4 +1785,7 @@ See ARCHITECTURE, "PHP runtime".
   - **The memory limit** can be 32 to 8192 MB, and changes without a restart.
   - **Devid asks the running server** for its memory and its last save, only in `devid db`, the doctor and `devid mcp`, and never reads what it holds. To tell a full cache from a full queue it looks at the size of some names with an end date.
   - **The app** leaves Valkey out until its tab comes with the viewer.
-- **Status:** accepted on 2026-12-30. C1, the spike, C2, the builds, and C3, the server, are done, in no release yet. The viewer and `devid new --valkey` wait for the board (D-026).
+- **C4 (2026-12-31):** the viewer is built to the board that the owner approved on that day, and `devid new laravel --valkey` works in the CLI, the TUI, `devid mcp` and the app (`phase-22.md`, "C4 results"). What it adds to the decision:
+  - **A whole queue cannot be deleted,** only one job at a time, and not one that a worker has.
+  - **While its tab is open,** the app asks Valkey every 10 seconds how full it is. The viewer asks nothing by itself once it is open.
+- **Status:** accepted on 2026-12-30. C1, the spike, C2, the builds, C3, the server, and C4, the viewer, are done, in no release yet. The owner tries the viewer before the release.

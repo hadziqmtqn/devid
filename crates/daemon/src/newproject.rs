@@ -169,6 +169,11 @@ pub const TEMPLATES: [Template; 16] = [
 ];
 
 impl Template {
+    /// Whether `devid new` can set it up with Devid's Valkey (D-073).
+    pub fn takes_valkey(&self) -> bool {
+        self.key == "laravel"
+    }
+
     /// Whether `--pm` picks what installs its packages. Ghost's own installer takes pnpm only.
     pub fn takes_pm(&self) -> bool {
         self.node.is_some() && self.key != "ghost"
@@ -296,6 +301,8 @@ pub struct Options {
     pub multisite: Option<&'static str>,
     /// What installs a Node.js template's packages (D-072).
     pub pm: Pm,
+    /// The cache, the queue and the sessions in Devid's Valkey (D-073).
+    pub valkey: bool,
 }
 
 /// A project name: a site name (D-011) that also works as a database and account name once `-`
@@ -368,6 +375,14 @@ pub fn package_manager(t: &Template, value: Option<&str>) -> Result<Pm, String> 
     }
 }
 
+/// D-073: `--valkey`, for Laravel only.
+pub fn check_valkey(t: &Template, wanted: bool) -> Result<(), String> {
+    match wanted && !t.takes_valkey() {
+        true => Err(format!("{} takes no --valkey; that is for Laravel", t.label)),
+        false => Ok(()),
+    }
+}
+
 /// The project folder must not exist, or be empty; its parent must exist.
 pub fn check_dir(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute() {
@@ -385,6 +400,10 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+const VALKEY_STEP: &str = "Starting Valkey";
+const LARAVEL_ENV: &str = "Setting .env: URL, database, Mail";
+const LARAVEL_ENV_VALKEY: &str = "Setting .env: URL, database, Valkey, Mail";
+
 /// The steps of a template, in order; their labels are what the progress shows.
 pub fn steps(o: &Options) -> Vec<String> {
     let mut steps: Vec<&str> = Vec::new();
@@ -395,6 +414,9 @@ pub fn steps(o: &Options) -> Vec<String> {
             if !o.kit.is_empty() {
                 steps.push("Checking Node.js");
             }
+            if o.valkey {
+                steps.push(VALKEY_STEP);
+            }
             if o.db.is_some() {
                 steps.push("Making the database account");
             }
@@ -403,7 +425,7 @@ pub fn steps(o: &Options) -> Vec<String> {
             } else {
                 "Creating Laravel and its starter kit (composer create-project, npm install, npm run build)"
             });
-            steps.push("Setting .env: URL, database, Mail");
+            steps.push(if o.valkey { LARAVEL_ENV_VALKEY } else { LARAVEL_ENV });
             if o.db.is_some() {
                 steps.push("Migrating the database");
             }
@@ -595,6 +617,8 @@ pub struct Made {
     pub notes: Vec<String>,
     /// The Node.js series the project was made on, when it is not the default one (D-072).
     pub node: Option<String>,
+    /// The port of the Valkey it uses (D-073).
+    pub valkey: Option<u16>,
 }
 
 /// Runs the tools: Devid's PHP with its ini (D-008) for Composer, WP-CLI and artisan, everything
@@ -868,6 +892,10 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
                     &on_kits_node
                 }
             };
+            if o.valkey {
+                host.step(VALKEY_STEP);
+                made.valkey = Some(host.database(Engine::Valkey)?.1);
+            }
             let account = account(o, host, &mut made)?;
             let package = match o.kit.as_str() {
                 "" => "laravel/laravel".to_string(),
@@ -880,7 +908,7 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
             }
             host.step(&steps(o).into_iter().find(|s| s.starts_with("Creating Laravel")).unwrap_or_default());
             r.composer(&parent, &args)?;
-            host.step("Setting .env: URL, database, Mail");
+            host.step(if o.valkey { LARAVEL_ENV_VALKEY } else { LARAVEL_ENV });
             let mut pairs = vec![pair("APP_URL", &o.url)];
             if let Some(a) = &account {
                 let name = db_name(&o.name);
@@ -889,6 +917,9 @@ pub fn run(o: &Options, r: &Runner, host: &dyn Host) -> Result<Made, String> {
                         pairs.push(pair(k, v));
                     }
                 }
+            }
+            if let Some(port) = made.valkey {
+                pairs.extend(crate::valkey::project_env(port, &o.name));
             }
             pairs.extend(mail_pairs(o));
             edit_env(&o.dir.join(".env"), &pairs, EnvStyle::Dotenv)?;
@@ -1445,6 +1476,7 @@ pub fn templates_json(
             let pm = (t.key == "ghost").then_some(Pm::Pnpm.name());
             json!({
                 "template": t.key, "label": t.label, "kits": kits, "dbs": dbs, "no_dbs": no_dbs, "pms": pms, "pm": pm,
+                "valkey": t.takes_valkey(),
                 "limits": limits,
             })
         })
@@ -1581,6 +1613,7 @@ mod tests {
             port: None,
             multisite: None,
             pm: Pm::Npm,
+            valkey: false,
         }
     }
 
@@ -1657,6 +1690,28 @@ mod tests {
     }
 
     #[test]
+    fn valkey_is_for_laravel() {
+        for t in &TEMPLATES {
+            assert_eq!(check_valkey(t, true).is_ok(), t.key == "laravel", "{}", t.key);
+            assert!(check_valkey(t, false).is_ok());
+        }
+        // Laravel's example .env has these lines for its database; they say Valkey now, each once.
+        let example = "SESSION_DRIVER=database\nQUEUE_CONNECTION=database\nCACHE_STORE=database\n# CACHE_PREFIX=\n\nREDIS_CLIENT=phpredis\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n";
+        let env = set_env(example, &crate::valkey::project_env(6380, "shop"), EnvStyle::Dotenv);
+        for line in [
+            "SESSION_DRIVER=redis",
+            "QUEUE_CONNECTION=redis",
+            "CACHE_STORE=redis",
+            "REDIS_PORT=6380",
+            "REDIS_PREFIX=shop:",
+            "HORIZON_PREFIX=shop:horizon:",
+        ] {
+            assert_eq!(env.lines().filter(|l| *l == line).count(), 1, "{line} in {env}");
+        }
+        assert!(!env.contains("=database") && !env.contains("6379"), "{env}");
+    }
+
+    #[test]
     fn steps_follow_the_choices() {
         assert_eq!(steps(&options("php", "", None)), ["Writing the first page", "Serving the site"]);
         let plain = steps(&options("laravel", "", None));
@@ -1665,6 +1720,10 @@ mod tests {
         assert_eq!(kit[0], "Checking Node.js");
         assert_eq!(kit[1], "Making the database account");
         assert!(kit.contains(&"Migrating the database".to_string()));
+        // D-073: the server first, so that a project it cannot have is not made.
+        let valkey = steps(&Options { valkey: true, ..options("laravel", "", None) });
+        assert_eq!((valkey[0].as_str(), valkey.len()), (VALKEY_STEP, plain.len() + 1));
+        assert!(valkey.contains(&LARAVEL_ENV_VALKEY.to_string()) && !plain.iter().any(|s| s.contains("Valkey")));
         assert!(!steps(&options("symfony", "skeleton", None)).iter().any(|s| s.contains("webapp")));
         assert_eq!(steps(&options("wordpress", "", Some(Engine::Mysql))).len(), 7);
         assert_eq!(
