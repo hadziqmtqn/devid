@@ -110,11 +110,11 @@ pub fn answers(port: u16) -> bool {
 }
 
 /// Why Valkey did not start, when the cause is its saved data: it ends with 1 then (C1). From the last
-/// start in its log.
+/// start in its log: lines that Valkey logs itself, since on Windows what it prints is lost (`args`).
 pub fn damaged(paths: &Paths, series: &str) -> Option<String> {
     let log = tail(&db::log(paths, Engine::Valkey), 16 * 1024)?;
     let last = &log[log.rfind("Server initialized")?..];
-    let refused = ["Wrong signature trying to load DB", "Check RDB returned error code", "Can't handle RDB format"];
+    let refused = ["Internal error in RDB reading", "Wrong signature trying to load DB", "Can't handle RDB format"];
     refused.iter().any(|line| last.contains(line)).then(|| {
         format!(
             "Valkey cannot read its saved data: {} is damaged, or from a newer Valkey. Move that file away and run \
@@ -444,8 +444,11 @@ mod tests {
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         assert_eq!(damaged(&p, "9.1"), None, "no log");
         let start = "33202:M 31 Dec 2026 11:22:16.829 * Server initialized\n";
-        let cut =
-            format!("{start}[info] 2 keys read\n[offset 103] Check RDB returned error code 1 (0 means success)\n");
+        let cut = format!(
+            "{start}650:M 31 Dec 2026 04:52:59.776 # Short read or OOM loading DB. Unrecoverable error, aborting now.\n\
+             650:M 31 Dec 2026 04:52:59.777 # Internal error in RDB reading offset 0, function at rdb.c:3649 -> \
+             Unexpected EOF reading RDB file\n"
+        );
         let other = format!(
             "{start}33202:M 31 Dec 2026 11:22:16.829 # Wrong signature trying to load DB from file: this is n\n\
              33202:M 31 Dec 2026 11:22:16.829 # Fatal error loading the DB, check server logs. Exiting.\n"

@@ -321,7 +321,7 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
    - the memory is at least 90 % full, and less than a tenth of the limit can be removed. A full cache is normal and gives no warning; a full queue does, before its writes start to fail.
    - **They are asked for only there.** `devid status` runs every few seconds while the app or the TUI is open, so it sends Valkey nothing.
 6. **On Windows** the daemon stops it with `SHUTDOWN` on its port, after a look at which program holds that port, so it can never stop somebody else's Redis. `maxclients` is 1000 there, which MSYS2 can give.
-   - **It writes its log itself there** (`--logfile`). MSYS2 drops what a program prints to a file that is open only for appending, which is how the daemon opens a service's log, so `valkey.log` stayed empty and Devid could not say why Valkey did not start. The first CI run found it.
+   - **It writes its log itself there** (`--logfile`). MSYS2 drops what a program prints to a file that is open only for appending, which is how the daemon opens a service's log, so `valkey.log` stayed empty and Devid could not say why Valkey did not start. The first CI run found it. For the same reason Devid recognizes damaged data only by lines that Valkey logs itself, on every system. That was tried with seven kinds of damage.
 7. **`.env` lines** are a site's: the named one, or the one of the current folder. In `devid mcp`, `db_env` has a `site` for that.
 8. **`valkey-cli`** goes to Devid's port unless it is told where to go. `redis-cli` is not touched.
 9. **The TUI** has the server with its switch, its port, its memory limit and a site's `.env` lines to copy. Its menu has no Accounts and no New database.
