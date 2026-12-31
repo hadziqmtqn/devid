@@ -1788,4 +1788,4 @@ See ARCHITECTURE, "PHP runtime".
 - **C4 (2026-12-31):** the viewer is built to the board that the owner approved on that day, and `devid new laravel --valkey` works in the CLI, the TUI, `devid mcp` and the app (`phase-22.md`, "C4 results"). What it adds to the decision:
   - **A whole queue cannot be deleted,** only one job at a time, and not one that a worker has.
   - **While its tab is open,** the app asks Valkey every 10 seconds how full it is. The viewer asks nothing by itself once it is open.
-- **Status:** accepted on 2026-12-30. C1, the spike, C2, the builds, C3, the server, and C4, the viewer, are done, in no release yet. The owner tries the viewer before the release.
+- **Status:** accepted on 2026-12-30. C1, the spike, C2, the builds, C3, the server, and C4, the viewer, are done, in no release yet. C5, the guide and 0.29.0, is under way.

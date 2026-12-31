@@ -2,7 +2,7 @@
 
 > Scope: Valkey, a server compatible with Redis, as Devid's fifth server for projects on macOS, Linux and Windows, in the daemon, the CLI, the TUI, `devid new` and `devid mcp`, and a viewer of its contents in the desktop app for people without technical knowledge (D-073)
 > Verified against: 2026-12-30 (Devid main f4be76e; Valkey's releases, release policy, docs and the source of 9.1.5 and 9.2.2; Laravel's and phpredis's default branches; the Windows builds and alternatives named below). The plan was read from those, not run; what was run since is in "C1 results" (2026-12-30: the owner's M1, GitHub's runners for macOS, Linux and Windows, and the Windows VPS)
-> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). C3, the server in the daemon, the CLI, the TUI and `devid mcp`, is built ("C3 results"). C4, the viewer and `devid new --valkey`, is built to the board that the owner approved on 2026-12-31 ("C4 results"), and the owner has not tried it yet. Neither is in a release
+> Status: accepted 2026-12-30 (D-073), with the owner's answers in "Owner's answers". C1, the spike, passed on macOS, Linux and Windows on 2026-12-30 ("C1 results"). C2, the builds, is done: `db-latest` has Valkey since 2026-12-31 ("C2 results"). C3, the server in the daemon, the CLI, the TUI and `devid mcp`, is built ("C3 results"). C4, the viewer and `devid new --valkey`, is built to the board that the owner approved, and was merged on 2026-12-31 ("C4 results"). C5, the guide, 0.29.0-rc.1 and the release, is under way ("C5"). No full release has any of it yet
 
 ## Why
 
@@ -363,7 +363,29 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 - **`scripts/valkey-view.py`,** which `db-e2e.sh` now runs against the real Valkey 9.1.5: each kind of value, a name of any bytes, the deletion of one name and of one job, and that no value is in a log. With a million names, a page took 9 ms, a search through all of them 0.4 seconds in one step, and another client waited at most 0.3 ms meanwhile.
 - **`scripts/new-e2e.sh laravel-valkey`,** new: a real Laravel 13 keeps its session, a cached list and a job in Valkey, and `queue:work` runs that job.
 - **By hand,** the app's page with this daemon, in Chromium and in macOS's WebKit, light and dark, also at 860 by 560: a project made with the checkbox, its cache, session and queue in the viewer, deletions, another port, a new limit, and Valkey off.
-- **Not tried yet:** the built app itself, and the page on Linux and Windows.
+- **The built app:** the owner had a test copy of it from 2026-12-31, with a home, a daemon and sample data of its own, and then gave the word to merge devid#275.
+- **Not tried yet:** the page on Linux and Windows.
+
+**Checked in CI** (devid#275, 2026-12-31): every job passed. `valkey-view.py` ran on macOS, Ubuntu and Arch, and `new-e2e.sh laravel-valkey` on macOS and Ubuntu.
+
+## C5: the guide, the rc and the release
+
+**The guide** is a pull request in `devid-site`, in English and Indonesian: a page for Valkey, the pages that list Devid's databases, `--valkey` on the New project page, the landing page's copy of the app, and 0.29 on the roadmap. The site is live, so it is merged with 0.29.0 and not before. The README changes in the 0.29.0 pull request for the same reason.
+
+**0.29.0-rc.1** comes first, as a pre-release: `devid-latest`, `devid self-update` and every install stay on 0.28.0. Its release run is the first to try Valkey on an Intel Mac with Devid (`db-e2e.sh` in `release.yml`).
+
+**On the owner's M1 next to DBngin, on one Linux VM and on the Windows VPS,** with a record of the machine before and after:
+
+1. rc.1 goes over the installed 0.28.0 with `DEVID_VERSION=0.29.0-rc.1`. `devid doctor` says "all good". Sites, settings, databases and accounts are as before, and Valkey is off with nothing downloaded.
+2. `devid db start valkey` takes 6379, or the next free port next to another server. `devid db env valkey <site>`, `devid db memory valkey` and `valkey-cli` answer, and DBngin's servers keep their processes.
+3. `devid new laravel <name> --valkey`: the page, a value in the cache, a session, and a job that `queue:work` runs.
+4. The app: the Valkey tab, Browse, a search, each kind of value and both deletions. On Linux and Windows this is the page's first try.
+5. A stop, a restart of the daemon and a restart of the computer: what was in Valkey is back.
+6. On Windows: Defender with its cloud on, for the files straight from the release, and phpredis with Devid's own server.
+7. An on-demand site keeps its setting while its folder is away (devid#270, which 0.29.0 also brings).
+8. `devid self-update` from rc.1 to 0.29.0 once that is out.
+
+**Then 0.29.0:** its version pull request with the README, the release, the guide, and the closing docs.
 
 ## Milestones
 
