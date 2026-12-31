@@ -333,6 +333,11 @@ On GitHub's runners, the owner's M1 and, for session 0, the Windows VPS, with a 
 - **`scripts/db-e2e.sh`** with the released Valkey 9.1.5, MariaDB and PostgreSQL. For Valkey: another server on 6379, the settings, the memory limit with the same process, both cases of a full memory, a kill, a cut-off `dump.rdb`, a restart of the daemon, and stops while it starts. It takes 13 seconds for Valkey alone.
 - **By hand:** Devid's PHP 8.5 with phpredis and the `.env` lines, `devid mcp` with the real server, and the doctor with a save that failed and then one that worked.
 
+**Checked in CI** (devid#274, 2026-12-31, run 52905103890): every job passed.
+- **`db-e2e.sh`** ran all five engines on macOS, Ubuntu and Arch.
+- **`windows-e2e.ps1`** ran Valkey on Windows: next to another server on 6379, PHP through the `.env` lines, a new limit, a stop, a cut-off `dump.rdb`, a kill, a restart of the daemon and a sign-out. Its first two runs failed at the cut-off file, which led to 6's fixes.
+- **Not tried there:** a Windows user name with letters outside ASCII, and phpredis with Devid's own server. C1 tried phpredis on Windows with a Valkey it started itself.
+
 ## Milestones
 
 | # | Milestone | Done when |
