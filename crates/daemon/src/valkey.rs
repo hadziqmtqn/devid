@@ -79,6 +79,9 @@ pub fn args(paths: &Paths, series: &str, port: u16, socket: Option<&Path>) -> Ve
     }
     if cfg!(windows) {
         args.extend(["--maxclients", WINDOWS_MAX_CLIENTS].map(OsString::from));
+        // MSYS2 drops what a program prints to a file that is open only for appending, as the
+        // supervisor's log is, so there Valkey opens its log itself.
+        args.extend(["--logfile".into(), arg(&db::log(paths, Engine::Valkey))]);
     }
     args.extend(["--dir".into(), arg(&db::data(paths, Engine::Valkey, series))]);
     args.extend(["--save", "300 1", "--maxmemory-policy", "volatile-lru"].map(OsString::from));
@@ -383,10 +386,10 @@ mod tests {
         let p = Paths { home: PathBuf::from("/h/.devid") };
         let text = |args: Vec<OsString>| args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let spec = db::spec(&p, Engine::Valkey, "9.1", 6380);
-        let a = text(spec.args).join(" ").replace("/h/.devid/run\\", "/h/.devid/run/");
+        let a = text(spec.args).join(" ");
         assert!(a.starts_with("--bind 127.0.0.1 --port 6380 "), "{a}");
         assert_eq!(a.contains(" --unixsocket /h/.devid/run/valkey.sock "), cfg!(unix), "{a}");
-        assert_eq!(a.contains(" --maxclients 1000 "), cfg!(windows), "{a}");
+        assert_eq!(a.contains(" --maxclients 1000 --logfile /h/.devid/log/valkey.log "), cfg!(windows), "{a}");
         for part in [
             " --dir /h/.devid/data/valkey-9.1 ",
             " --save 300 1 ",
